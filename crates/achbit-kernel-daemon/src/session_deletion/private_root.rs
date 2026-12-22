@@ -4,6 +4,9 @@ use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
+
 pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -16,6 +19,7 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
 
 pub(crate) enum Action<'a> {
     Identify,
+    Verify(&'a str),
     Remove(Option<&'a str>),
 }
 
@@ -27,12 +31,11 @@ fn changed() -> io::Error {
 }
 
 fn verify(actual: &str, action: &Action<'_>) -> io::Result<()> {
-    if let Action::Remove(expected) = action {
-        if Some(actual) != *expected {
-            return Err(changed());
-        }
+    match action {
+        Action::Identify => Ok(()),
+        Action::Verify(expected) | Action::Remove(Some(expected)) if actual == *expected => Ok(()),
+        _ => Err(changed()),
     }
-    Ok(())
 }
 
 pub(crate) fn access(
@@ -114,8 +117,21 @@ mod platform {
         };
         let directory = File::from(child);
         let initial = at::fstat(&directory)?;
-        let key = format!("{}:{}", initial.st_dev, initial.st_ino);
-        verify(&key, &action)?;
+        #[cfg(target_os = "macos")]
+        let key = {
+            if at::fstat(&anchor)?.st_dev != initial.st_dev
+                || at::fstat(&store)?.st_dev != initial.st_dev
+            {
+                return Err(changed());
+            }
+            macos::verified_key(&directory, initial.st_dev, initial.st_ino, &action)?
+        };
+        #[cfg(not(target_os = "macos"))]
+        let key = {
+            let key = format!("{}:{}", initial.st_dev, initial.st_ino);
+            verify(&key, &action)?;
+            key
+        };
         if matches!(action, Action::Remove(_)) {
             clear(&directory)?;
             let now = at::statat(&store, name, AtFlags::SYMLINK_NOFOLLOW)?;

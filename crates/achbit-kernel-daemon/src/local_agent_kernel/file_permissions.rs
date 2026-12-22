@@ -348,9 +348,10 @@ pub(super) fn prepare_file_access(
             .sandbox_backend
             .as_deref()
             .unwrap_or_else(|| achbit_kernel_runtime::workspace_sandbox::native_backend_id());
+        let transaction = cfg!(all(windows, feature = "windows-mxc")) && backend == "windows-mxc";
         if !cfg!(windows)
             || config.wsl.is_some()
-            || backend != "windows-lpac"
+            || !(backend == "windows-lpac" || transaction)
             || !is_shell_tool(&prepared.operation)
             || prepared.is_host_process()
             || !prepared.workspace_policy.as_ref().is_some_and(|p| {
@@ -360,7 +361,7 @@ pub(super) fn prepare_file_access(
             })
             || !project_roots.iter().any(|p| p == root)
         {
-            return Err(invalid("Git metadata authority requires the selected, bound project root and native Windows LPAC. No alternate execution target was selected."));
+            return Err(invalid("Git metadata authority requires a bound project root and a supported native Windows backend. No alternate execution target was selected."));
         }
         if prepared.file_requests.git_metadata_write.as_slice() != ["refs/tags"]
             || !prepared.file_requests.read.is_empty()
@@ -375,6 +376,17 @@ pub(super) fn prepare_file_access(
                 "Request only refs/tags and a reason. Request other file access separately.",
             ));
         }
+        let creation = if transaction {
+            let parsed = match &prepared.input {
+                PreparedToolInput::Builtin(input) if prepared.network_request.is_none() => {
+                    achbit_kernel_runtime::file_access::GitTagCreation::from_invocation(input)
+                }
+                _ => None,
+            };
+            Some(parsed.ok_or_else(||invalid("MXC accepts only offline, non-terminal workspace read calls of the form git tag NAME FULL_COMMIT_SHA1. Other Git metadata writes are unsupported."))?)
+        } else {
+            None
+        };
         let metadata = root.join(".git");
         if !files.read_only.contains(&metadata)
             || !metadata.join("HEAD").is_file()
@@ -396,20 +408,31 @@ pub(super) fn prepare_file_access(
             {
                 return Err(invalid("Select only the existing, non-redirected refs/tags directory. Other refs, objects, config, hooks, credentials and parent directories stay protected."));
             }
-            prepared.file_requests.write.push(path);
+            if let Some(tag) = &creation {
+                // The preview describes the complete mutation. Neither path
+                // is added to any sandbox's write policy.
+                prepared.file_requests.write.push(path.join(&tag.name));
+                prepared
+                    .file_requests
+                    .write
+                    .push(path.join(format!("{}.lock", tag.name)));
+            } else {
+                prepared.file_requests.write.push(path);
+            }
         }
         prepared.file_requests.write.sort();
         prepared.file_requests.write.dedup();
         #[cfg(windows)]
         {
-            files.git_tag_grant = Some(
+            let mut grant =
                 achbit_kernel_runtime::workspace_sandbox::windows::capture_tag_grant(&metadata)
                     .map_err(|_| {
                         invalid(
                             "Cannot bind the approved tag directory to its ordinary repository.",
                         )
-                    })?,
-            );
+                    })?;
+            grant.creation = creation;
+            files.git_tag_grant = Some(grant);
         }
     }
     if matches!(
@@ -528,6 +551,9 @@ impl PreparedEffect {
         if let Some(grant) = &self.file_access.git_tag_grant {
             // The journal compares this Kernel-only context again on dispatch.
             context["gitTagDirectoryIds"] = json!(grant.directory_ids);
+            if let Some(tag) = &grant.creation {
+                context["gitTagCreation"] = json!(tag);
+            }
         }
         Some(context)
     }
@@ -544,6 +570,13 @@ impl PreparedEffect {
 
     pub(super) fn execution_file_access(&self) -> FileAccessScope {
         let mut files = self.file_access.clone();
+        if files
+            .git_tag_grant
+            .as_ref()
+            .is_some_and(|g| g.creation.is_some())
+        {
+            return files;
+        }
         self.file_requests.apply(&mut files);
         if self.git_write_requested && self.file_requests.git_metadata_write.is_empty() {
             files.read_only.retain(|path| {

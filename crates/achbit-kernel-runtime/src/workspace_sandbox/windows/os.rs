@@ -81,7 +81,7 @@ pub(super) fn random_text() -> String {
 }
 /// Windows command-line encoding for native argv. User scripts remain files or
 /// individual Bash arguments, rather than being reinterpreted by cmd.exe.
-pub(super) fn quote(value: &str) -> String {
+pub(in crate::workspace_sandbox) fn quote(value: &str) -> String {
     // Leave simple switches unquoted, including cmd.exe's /d and /c used by
     // the capability probe. Quotes/backslashes still follow native argv rules.
     if !value.is_empty() && !value.chars().any(|ch| ch.is_whitespace() || ch == '"') {

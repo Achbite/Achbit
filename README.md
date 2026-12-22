@@ -122,26 +122,27 @@ Already have the app? [Quick start](#quick-start) covers connecting a model and 
 <details>
 <summary>Development environment, build commands, and required checks</summary>
 
-Install Docker and GNU Make. On Windows, use WSL2 with Docker integration. Native macOS packaging also needs Xcode Command Line Tools, the repository’s Rust toolchain, and Node.js. For Windows packages, configure [Windows signing](docs/development.md#windows-authenticode-signing) first.
+Install Git, GNU Make and Docker with Buildx. Start Docker in Linux container mode. On Windows, run the commands in a WSL2 terminal with Docker integration. On macOS, the host build bridge also needs Python 3.
 
-Enter the development environment from the host.
+Clone the development branch and open the shell from the checkout root.
 
 ```sh
-git clone https://github.com/Achbite/Achbit.git
+git clone --branch Achbite-dev https://github.com/Achbite/Achbit.git
 cd Achbit
-# Run the next line once on macOS only
-bash scripts/setup-macos-signing.sh
 make shell
 ```
 
-Build and run checks inside the container.
+`make shell` checks the host, builds the image on first use and opens `/workspace`. It installs Rust, Node.js and pnpm in the image. Run the same command to return. For startup problems, use `make docker-check` on the host. If port 31246 is busy, try `make shell ACHBIT_HOST_PORT=31346`.
+
+Run the [required checks](docs/development.md#checks) inside the container.
 
 ```sh
-bash ./build.sh
 bash ./test.sh required
 ```
 
-Open the program in your platform directory under `bin/` on the host. Run `bash ./build.sh --stage package` for archives and installers. See the [development guide](docs/development.md).
+To build the local app, run `bash ./build.sh` in the container and open the result under `bin/` on the host. Before the first native macOS build on Apple Silicon, install Xcode Command Line Tools, the repository's Rust toolchain and Node.js on the Mac, then run `bash scripts/setup-macos-signing.sh` once **on the Mac**.
+
+For installers and archives, see [build targets](docs/development.md#build-and-update) and [Windows signing](docs/development.md#windows-authenticode-signing). The [container guide](docs/development.md#development-container) covers mirrors, caches and multiple checkouts.
 
 </details>
 

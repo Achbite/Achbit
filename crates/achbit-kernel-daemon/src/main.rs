@@ -111,6 +111,20 @@ pub(crate) use state::*;
 pub(crate) use workspace_api::*;
 
 fn main() {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--windows-workspace-owner"))
+    {
+        std::process::exit(local_agent_kernel::windows_owner::run());
+    }
+    #[cfg(all(windows, feature = "windows-mxc"))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mxc-terminal-worker"))
+    {
+        // A single ConPTY owner. Do not start a second daemon or load user settings.
+        std::process::exit(
+            achbit_kernel_runtime::workspace_sandbox::windows::run_mxc_terminal_worker(),
+        );
+    }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Err(error) = achbit_kernel_runtime::executors::initialize_workspace_shell_owner() {
         eprintln!("workspace_shell_owner: {error}");
@@ -146,6 +160,23 @@ fn main() {
     runtime.block_on(run());
 }
 
+/// Host, native execution owners and reset must use the same capability
+/// namespace and persistent grant ledger, even when TEMP differs.
+#[cfg(windows)]
+pub(crate) fn configure_workspace_sandbox(
+    directories: &achbit_host_connection::UserDirectories,
+    cancellation: Option<achbit_kernel_runtime::executors::KernelCancellationToken>,
+) -> Result<(), String> {
+    achbit_kernel_runtime::executors::suppress_error_dialogs();
+    achbit_kernel_runtime::workspace_sandbox::windows::configure_with_cancellation(
+        &directories
+            .data_dir
+            .join("agent-runtime")
+            .join("windows-sandbox"),
+        cancellation,
+    )
+}
+
 async fn run() {
     if std::env::args().nth(1).as_deref() == Some("--kernel-tool-worker") {
         if let Err(error) = kernel_tool_worker::run() {
@@ -178,17 +209,8 @@ async fn run() {
         .expect("Resolve Achbit user directories");
     achbit_host_connection::startup::timing("kernel.directories");
     #[cfg(windows)]
-    {
-        achbit_kernel_runtime::executors::suppress_error_dialogs();
-        // Sandbox identities and recorded grants belong to this data root.
-        achbit_kernel_runtime::workspace_sandbox::windows::configure(
-            &user_directories
-                .data_dir
-                .join("agent-runtime")
-                .join("windows-sandbox"),
-        )
+    configure_workspace_sandbox(&user_directories, None)
         .expect("Initialize Windows workspace sandbox state");
-    }
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--workspace-sandbox-init") {
         if let Err(error) = achbit_kernel_runtime::workspace_sandbox::windows::request_setup() {
@@ -298,10 +320,16 @@ async fn run() {
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--workspace-sandbox-status") {
+        let registry = achbit_kernel_runtime::workspace_sandbox::SandboxBackendRegistry::default();
+        let backend = session_environment::workspace_backend()
+            .and_then(|id| registry.resolve(id).map_err(|err| err.to_string()))
+            .unwrap_or_else(|error| {
+                eprintln!("{error}");
+                std::process::exit(1)
+            });
         println!(
             "{}",
-            serde_json::to_string(&achbit_kernel_runtime::workspace_sandbox::probe())
-                .expect("Sandbox status")
+            serde_json::to_string(&backend.probe()).expect("Sandbox status")
         );
         return;
     }

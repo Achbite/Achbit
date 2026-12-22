@@ -201,8 +201,16 @@ pub(super) async fn control_preview(
 }
 
 fn preview_target(page: &Page) -> Value {
+    // The existing run-scoped roster can retire a timeout after a late layout.
+    // A visible frame alone is not an acknowledgement of this activation.
+    let surface = &page.surface;
+    let visible_activation = (page.visible
+        && surface.reason == "visible"
+        && surface.activation_id != 0
+        && surface.activation_id == surface.activation_ack)
+        .then_some(surface.activation_ack);
     json!({"previewId":page.preview_id,"title":page.navigation.title,"url":page.url,"hostInstanceId":page.binding.host_instance_id,
-        "windowLabel":page.binding.window_label,"sessionId":page.session_id})
+        "windowLabel":page.binding.window_label,"sessionId":page.session_id,"visibleActivationId":visible_activation})
 }
 
 async fn capture_control_page(app: &tauri::AppHandle, page: &Page) -> Result<Value, String> {

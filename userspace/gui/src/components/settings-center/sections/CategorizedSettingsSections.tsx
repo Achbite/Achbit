@@ -50,6 +50,8 @@ const STYLE_KEYS = Object.keys(RESPONSE_STYLE_OPTIONS).map(field => `agent.respo
 const ADVANCED_STYLE_KEYS = ['agent.responseStyle.detail', 'agent.responseStyle.emphasis'];
 const AGENT_RESPONSE_KEYS = ['agent.responseLanguage', ...STYLE_KEYS.filter(key => !ADVANCED_STYLE_KEYS.includes(key))];
 const AGENT_SHELL_KEYS = ['agent.windows.shell', 'agent.windows.gitBashPath'] as const;
+const windowsShellKeys = (selectable: boolean) =>
+  selectable ? [...AGENT_SHELL_KEYS, 'agent.windows.sandbox'] : AGENT_SHELL_KEYS;
 const AGENT_WORKFLOW_KEYS = ['agent.minimalMode', 'agent.permissions.workspaceMutation', 'agent.permissions.engineeringDecisions'] as const;
 const EXECUTION_KEYS = [
   'agent.permissions.shell',
@@ -86,14 +88,14 @@ function definitionsFor(
   });
 }
 
-export function settingsSearchDefinitions(language: ReturnType<typeof normalizeUiLanguage>, os: unknown) {
+export function settingsSearchDefinitions(language: ReturnType<typeof normalizeUiLanguage>, os: unknown, selectable = false) {
   const available = [...guiDefinitions(), ...agentSettingDefinitions()];
   const groups = {
     general: PREFERENCES.general.flatMap(group => group.keys),
     files: PREFERENCES.files.flatMap(group => group.keys),
     gui: APPEARANCE_KEYS,
     agent: [...AGENT_RESPONSE_KEYS, ...ADVANCED_STYLE_KEYS, ...CONTEXT_MANAGEMENT_KEYS, ...AGENT_INSTRUCTION_KEYS, ...AGENT_WORKFLOW_KEYS],
-    permissions: [...(os === 'windows' ? AGENT_SHELL_KEYS : []), ...EXECUTION_KEYS, ...RESOURCE_KEYS],
+    permissions: [...(os === 'windows' ? windowsShellKeys(selectable) : []), ...EXECUTION_KEYS, ...RESOURCE_KEYS],
     llm: AGENT_WEB_KEYS,
   };
   return [
@@ -243,7 +245,7 @@ export const AgentSettingsSection: React.FC<AgentSettingsSectionProps> = ({ cate
   const language = normalizeUiLanguage(effectiveSettings['workbench.language']);
   const available = useMemo(() => agentSettingDefinitions(), []);
   const environment = useSettingsStore((state) => state.environment);
-  const shellSettings = useMemo(() => definitionsFor(AGENT_SHELL_KEYS, available, language).map(definition =>
+  const shellSettings = useMemo(() => definitionsFor(windowsShellKeys(environment?.windowsSandboxSelectable === true), available, language).map(definition =>
     definition.key === 'agent.windows.shell' ? {
       ...definition,
       options: [...windowsShellOptions(definition.options ?? [], String(effectiveSettings[definition.key] ?? 'auto'), environment)],

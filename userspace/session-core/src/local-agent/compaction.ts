@@ -1,6 +1,6 @@
 import type { NewSessionEvent } from '@achbit/protocol';
 import type { LoopSnapshot } from './loopTypes.js';
-import { conversationBudget, estimateContextInput } from './contextBudget.js';
+import { conversationBudget, estimateContextInput, pressureReached } from './contextBudget.js';
 import type {
   ContextCompositionReceipt,
   ContextManagementSettings,
@@ -184,8 +184,8 @@ export function pressureCompactionCutoff(
   budget = runtime.provider.contextWindowTokens,
   pressureRatio = 1,
 ): number | null {
-  const { pressureAt } = conversationBudget(runtime.provider, budget, pressureRatio);
-  if (estimateContextInput(snapshot, currentReceipt, runtime) < pressureAt) return null;
+  const limits = conversationBudget(runtime.provider, budget, pressureRatio);
+  if (!pressureReached(snapshot, currentReceipt, runtime, limits)) return null;
   const latestCheckpoint = snapshot.events.findLast(event => event.type === 'context.compacted');
   const input = runInputMessageEvent(snapshot.events, runId);
   if (!input) return null;

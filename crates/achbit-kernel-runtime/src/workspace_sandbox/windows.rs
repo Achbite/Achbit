@@ -22,15 +22,23 @@ mod member_bridge;
 pub mod member_release;
 pub mod member_stdio;
 mod os;
+#[cfg(feature = "windows-mxc")]
+pub(super) use os::quote;
 pub mod private_temp;
 mod profile;
 mod runner;
+#[cfg(feature = "windows-mxc")]
+pub use runner::mxc_terminal::run_mxc_terminal_worker;
+#[cfg(feature = "windows-mxc")]
+pub(crate) use runner::mxc_terminal::MxcTerminal;
 mod state;
 mod token;
 
 pub use acl::capture_tag_grant;
+#[cfg(feature = "windows-mxc")]
+pub(crate) use acl::TagTransaction;
 pub(crate) use runner::Child;
-pub use state::configure;
+pub use state::{configure, configure_with_cancellation};
 
 pub(crate) struct Sandbox {
     profile: profile::Profile,
@@ -71,7 +79,9 @@ impl Sandbox {
         let profile_name = state.profile_name(files.network_access);
         state.record_profile(&profile_name).map_err(unavailable)?;
         trace.at(Phase::Launch, "profile");
-        let profile = profile::Profile::open_traced(&profile_name, trace).map_err(unavailable)?;
+        let profile =
+            profile::Profile::open_traced(&profile_name, trace, state.cancellation.as_ref())
+                .map_err(unavailable)?;
         trace.at(Phase::Policy, "capabilities");
         let mut names: Vec<String> = windows_policy::capabilities(files.network_access)
             .into_iter()
@@ -141,6 +151,7 @@ impl Sandbox {
             trace,
             |token, _job| {
                 *warnings = acl::ensure(&grants, token, state)?;
+                state.check_launch()?;
                 match (binding, tag.as_slice()) {
                     (None, []) => {}
                     (Some(b), [(g, sid)]) if g.path == b.metadata.join("refs/tags") => {

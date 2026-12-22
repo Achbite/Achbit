@@ -12,6 +12,21 @@ test('Windows and macOS enable desktop and browser preview', async t => {
   assert.deepEqual(computerPreviewSources('Linux x86_64'), { desktop: false, browser: false });
 });
 
+test('only a visible matching acknowledgement retires a late browser activation timeout', async t => {
+  const { previewActivationRecovered: recovered } = await loadGuiModule(t, '/src/services/computerPreview.ts');
+  const page = { previewId:'page:1', sessionId:'session:2', visibleActivationId:37 };
+  const timeout = 'native_browser_page_not_visible: page:1; reason=surfaceNotMounted; session=session:2; activationId=37';
+  assert.ok(recovered(page, timeout));
+  assert.ok(recovered(page, `Error: ${timeout}`));
+  assert.ok(!recovered(target, timeout));
+  for (const change of [{ previewId:'page:2' }, { sessionId:'session:3' }, { visibleActivationId:null }, { visibleActivationId:38 }]) {
+    assert.ok(!recovered({ ...page, ...change }, timeout));
+  }
+  for (const other of ['focus failed', 'native_browser_preview_target_changed', timeout.replace('surfaceNotMounted', 'covered')]) {
+    assert.ok(!recovered(page, other));
+  }
+});
+
 test('preview keeps an unchanged target frame but never carries it across target generations or inactive/error states', async t => {
   const { acceptPreview } = await loadGuiModule(t, '/src/services/computerPreview.ts');
   const active = { state: 'active', target, frame };

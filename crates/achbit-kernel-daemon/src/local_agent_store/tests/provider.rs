@@ -26,12 +26,18 @@ fn local_context_target_survives_replay_without_replacing_model_capacity() {
         assert!(validate_provider_runtime_snapshot(provider).is_err());
     }
     provider["minimumOutputTokens"] = json!(1025);
+    for invalid in [Value::Null, json!(0), json!(1_000_001), json!(1.25)] {
+        provider["maxInputTokens"] = invalid;
+        assert!(validate_provider_runtime_snapshot(provider).is_err());
+    }
+    provider["maxInputTokens"] = json!(922_000);
     journal.append(&json!({"type":"run.started", "sessionId":"session:window", "runId":"run:window",
         "payload":{"inputMessageId":"message:window", "workspaceBindings":[], "runtimeSnapshot":runtime}})).unwrap();
     let events = journal.read_events("session:window", 0).unwrap();
     let saved = &events.last().unwrap()["payload"]["runtimeSnapshot"]["provider"];
     assert_eq!(saved["contextTargetTokens"], 512_000);
     assert_eq!(saved["minimumOutputTokens"], 1025);
+    assert_eq!(saved["maxInputTokens"], 922_000);
     let frozen = journal
         .run_provider_runtime("session:window", "run:window", "agent")
         .unwrap();

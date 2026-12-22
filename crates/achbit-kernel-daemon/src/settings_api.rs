@@ -77,10 +77,13 @@ pub(crate) async fn user_settings_get(ReadyState(state): ReadyState) -> Json<Api
     };
     // Environment probes can launch a login shell. Keep the runtime transition
     // stable without holding the catalog's GUI lock while those probes finish.
-    let environment = match crate::session_environment::prepare(&settings, None, false) {
+    let mut environment = match crate::session_environment::prepare(&settings, None, false) {
         Ok(value) => value,
         Err(message) => return ApiResponse::error("session_environment_invalid", message),
     };
+    if crate::session_environment::selectable_windows_sandbox() {
+        environment["windowsSandboxSelectable"] = Value::Bool(true);
+    }
     ApiResponse::ok(json!({
         "environment": environment,
         "settings": settings,
@@ -600,6 +603,7 @@ pub(crate) fn default_user_settings() -> Value {
         "agent.contextManagement.thresholdTokens": 500_000,
         "agent.responseLanguage": "auto",
         "agent.windows.shell": "auto",
+        "agent.windows.sandbox": "windows-lpac",
         "agent.windows.gitBashPath": "",
         "agent.environmentRevision": 0,
         "agent.projectEnvironments": "{}",

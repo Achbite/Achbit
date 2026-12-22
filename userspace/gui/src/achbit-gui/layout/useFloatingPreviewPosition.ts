@@ -6,7 +6,7 @@ import { constrainPreviewPosition, previewPlacement, previewRailElements } from 
 import { previewStack } from './previewStack';
 
 /** The existing rail/Reader/composer geometry remains the authority for one card's position. */
-export function useFloatingPreviewPosition(readerLayout:ConversationReaderLayout, index:number, count:number, aspect:number|undefined, concealed:boolean, overlay:RefObject<HTMLDivElement|null>) {
+export function useFloatingPreviewPosition(readerLayout:ConversationReaderLayout, index:number, count:number, aspect:number|undefined, concealed:boolean, overlay:RefObject<HTMLDivElement|null>, diagnostics:boolean) {
   const boundary=useRef<HTMLDivElement>(null), manual=useRef<PreviewPoint|null>(null), alignRef=useRef<(()=>void)|null>(null);
   useLayoutEffect(()=>{
     const el=boundary.current,layer=overlay.current,shell=layer?.parentElement;
@@ -34,7 +34,11 @@ export function useFloatingPreviewPosition(readerLayout:ConversationReaderLayout
       const safe=freeCrossing?{left:bounds.left,right:r!.right,top:Math.max(bounds.top,tail),bottom:Math.min(bounds.bottom,r!.bottom),width:r!.right-bounds.left,height:bounds.height}
         :onRail?{left:r!.left,top:tail,right:r!.right,bottom:r!.bottom,width:r!.width,height:r!.bottom-tail}:bounds;
       const bottom=onRail&&!freeCrossing?screen.height:inputTop;
-      const limit=constrainPreviewPosition(want,{width:w,height:0},safe,screen,bottom);
+      // Keep the picture's anchor and hit area. Only its disclosure may extend sideways.
+      const picture=constrainPreviewPosition(want,{width:w,height:0},safe,screen,bottom);
+      const limit=diagnostics ? constrainPreviewPosition(want,{width:Math.max(240,w),height:0},safe,screen,bottom) : picture;
+      el.style.setProperty('--preview-picture-width',`${picture.width}px`);
+      el.style.setProperty('--preview-picture-offset',`${picture.left-limit.left}px`);
       Object.assign(el.style,{width:`${limit.width}px`,maxHeight:`${limit.maxHeight}px`,visibility:limit.maxHeight<24?'hidden':''});
       const fit=constrainPreviewPosition(want,{width:limit.width,height:el.offsetHeight},safe,screen,bottom);
       el.style.left=`${fit.left-page.left}px`;el.style.top=`${fit.top-page.top}px`;
@@ -48,7 +52,11 @@ export function useFloatingPreviewPosition(readerLayout:ConversationReaderLayout
     const viewport=panel.querySelector('.local-agent__viewport');if(viewport)mutation.observe(viewport,{childList:true});
     rail?.addEventListener('scroll',align);window.addEventListener('resize',align);
     return()=>{alignRef.current=null;observer.disconnect();mutation.disconnect();rail?.removeEventListener('scroll',align);window.removeEventListener('resize',align);};
-  },[readerLayout.visible,readerLayout.expanded,readerLayout.conversationBounds,index,count,aspect,concealed,overlay]);
-  return { boundary, getPosition:()=>boundary.current?.getBoundingClientRect()??null,
+  },[readerLayout.visible,readerLayout.expanded,readerLayout.conversationBounds,index,count,aspect,concealed,overlay,diagnostics]);
+  return { boundary, getPosition:()=>{
+      const card=boundary.current;
+      const anchor=diagnostics ? card?.querySelector('.computer-target-preview__media') : card;
+      return anchor?.getBoundingClientRect()??null;
+    },
     onMove:(p:PreviewPoint)=>{manual.current=p;alignRef.current?.();} };
 }

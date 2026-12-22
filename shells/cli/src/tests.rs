@@ -2,6 +2,50 @@ use super::*;
 use crate::conversation_input::fixtures::{pending_decisions, waiting_projection};
 
 #[test]
+fn session_management_rejects_implicit_or_conflicting_targets() {
+    let parse = |words: &[&str]| Args::parse(words.iter().map(|s| s.to_string()).collect());
+    for bad in [
+        &["delete"][..],
+        &["delete", "--yes"],
+        &["delete", "--last", "--yes"],
+        &["delete", "--session", "session:a", "session:b", "--yes"],
+        &["delete", "--session", "session:a", "--session", "session:b"],
+        &["delete", "session:a", "-C", "."],
+        &["delete", "session:x/background", "--yes"],
+        &["delete", "1", "--yes"],
+        &["rename", "session:a", " "],
+        &["move", "session:a", "maybe"],
+        &["resume", "--last", "session:x"],
+        &["fork", "--last", "--session", "session:x"],
+        &["config", "set", "mcp.servers", "secret"],
+        &["config", "list", "--yes"],
+        &["config", "list", "--session", "session:a"],
+    ] {
+        assert!(parse(bad).is_err(), "{bad:?}");
+    }
+    assert!(matches!(
+        parse(&["delete", "--yes", "Exact title"]).unwrap().command,
+        Command::Manage(manage::Change {
+            operation: manage::Operation::Delete { yes: true },
+            ..
+        })
+    ));
+    assert_eq!(
+        parse(&["fork", "--last"]).unwrap().command,
+        Command::Fork("--last".into())
+    );
+    assert_eq!(
+        parse(&["resume", "--last"]).unwrap().session_id.as_deref(),
+        Some("--last")
+    );
+    assert_eq!(
+        parse(&["sessions", "--json"]).unwrap().command,
+        Command::ListJson
+    );
+    assert_eq!(parse(&["new", "--json"]).unwrap().command, Command::NewJson);
+}
+
+#[test]
 fn branch_requires_session_and_reply_and_never_rebinds() {
     let parse = |args: &[&str]| Args::parse(args.iter().map(|s| s.to_string()).collect());
     assert_eq!(

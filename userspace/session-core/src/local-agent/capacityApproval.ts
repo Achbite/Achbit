@@ -2,7 +2,7 @@ import { LOCAL_AGENT_PROTOCOL_VERSION, providerRuntimeForPurpose, type JsonObjec
 import { capacityTicket, CapacityStartUnknown, delegatedCapacity, type CapacityCall, type CapacityTicket } from './agentCapacity.js';
 import { APPROVAL_REVIEW_SCHEMA, decodeApprovalReview } from './approvalReview.js';
 import { buildContextCompositionReceipt } from './contextComposer.js';
-import { estimateContextInput } from './contextBudget.js';
+import { estimateContextInput, fitsReviewBudget } from './contextBudget.js';
 import { createApprovalReviewScope, latestApproval } from './loopTools.js';
 import { errorFact, LoopFailure } from './loopFailure.js';
 import { failedProviderTurnFacts, providerTurnSettledEvent, runRuntimeSnapshot, runWorkspaceContext } from './loopFacts.js';
@@ -45,7 +45,7 @@ function reviewRequest(s: LoopSnapshot, runtime: RunRuntimeSnapshot, call: Capac
     workspaceBindings:runWorkspaceContext(s,call.runId).workspaceBindings, tools:[], hostedTools:[], messages:contributions.map(c=>c.message)};
   const receipt={...buildContextCompositionReceipt(requestId,'approvalReview','answerOnly',contributions,[],[],[],[],runtime,request.workspaceBindings,s.events),
     reviewInput:{instructions:INSTRUCTIONS,content}};
-  if (estimateContextInput(s,receipt,{...runtime,provider:reviewer})+reviewer.maxOutputTokens>=reviewer.contextWindowTokens) {
+  if (!fitsReviewBudget(reviewer, estimateContextInput(s, receipt, { ...runtime, provider: reviewer }))) {
     throw new LoopFailure('capacity_review_context_too_large','The original requirements do not fit the reviewer window; human review is required.');
   }
   return {request,receipt};

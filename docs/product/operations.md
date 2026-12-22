@@ -125,6 +125,44 @@ In the conversation, routine subagent updates are folded into a summary. Expand 
 
 Reader's Subagents view inspects recorded work without resuming it. Closing that view does not cancel the task. Review a child's actual pending decision rather than treating its report as approval.
 
+## CLI sessions and preferences
+
+Run `achbit-cli help delete`, `help config` or `help chat` for offline help.
+Use `sessions --json` to find a session ID and `new --json` to create one without opening chat.
+With no argument, `resume` displays the list and prompts on a terminal. Use `resume --last`
+for the most recently updated session on this Host, or supply an exact title or full ID.
+
+```sh
+achbit-cli status --session 'session:...'
+achbit-cli rename 'session:...' 'Build notes'
+achbit-cli fork 'Build notes'
+achbit-cli move 'session:...' none
+achbit-cli config list
+achbit-cli config get agent.windows.sandbox
+achbit-cli config set agent.windows.sandbox=windows-mxc
+achbit-cli config set agent.windows.sandbox windows-lpac
+```
+
+`fork` branches from the most recent assistant reply. Use `branch` for a particular message.
+`move` changes the project classification, leaving directory bindings intact. Use a project ID
+or `none` to move a session to the independent list.
+
+`delete <session>` permanently removes the selected session and its children after confirmation.
+Use the full ID or an exact, unique title. Use IDs for numeric, duplicate or option-like titles.
+Scripts must pass `--yes` explicitly. The Host can refuse a deletion, including when a session
+is active. Inspect `status --session <id>` and `sessions` after an interrupted request.
+The CLI never forces a cleanup or edits the store directly.
+
+In chat, `/status`, `/rename <title>` and `/move <project-id|none>` use the current session.
+`/delete <session>` always needs an explicit target and confirmation on a separate line.
+Use titles without quotes in chat. `/resume` also accepts a number from the last displayed
+list. Use `/fork [message-id]` to open the new branch.
+
+`config` and `/config` expose the same common scalar preferences. `settings` is an alias.
+Only keys returned by `config list` are supported. The Host validates and persists a single
+change and returns its activation timing. A Windows sandbox preference affects subsequent
+native runs. Use the existing connection commands for credentials.
+
 ## Host lifetime
 
 ```sh

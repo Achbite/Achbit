@@ -59,16 +59,29 @@ export async function checkFileAttachmentCards({ navigate, evaluate, cmd, until,
     assert.deepEqual(await evaluate('window.readerWorkbench.opened.slice('+editor+')'),[text,html,pdf].map(n=>owner+n));
     assert.equal(await visible('.local-agent__reader'),false,'VS Code must not also open a tab');
     await pref('reader');
-    // A thumbnail may be outside the horizontally scrolling attachment rail.
-    for (const [name,state] of [[text,'text'],[html,'text'],[pdf,'page'],['损坏.pdf','error'],['不可读.bin','unsupported'],['编码损坏.txt','error'],['较大.txt','large']]) {
-      const b = card(name); await evaluate(`document.querySelector('${b}').scrollIntoView({block:'nearest',inline:'nearest'})`);
-      try { await until(`document.querySelector('${b}').parentElement.dataset.previewState==='${state}'`); }
-      catch (error) { throw new Error(`${mode}/${name}: `+await evaluate(`document.querySelector('${b}').title`), {cause:error}); }
+    if (mode === 'sent') {
+      const layout = await evaluate(`(() => {
+        const track = document.querySelector('.local-agent__attachment-scroll');
+        const items = [...track.querySelector('.local-agent__message-attachments').children];
+        return { count:items.length, rows:new Set(items.map(n=>n.offsetTop)).size, scrolls:track.scrollWidth>track.clientWidth,
+          metadata:document.querySelector('${card(pdf)} small').textContent,
+          pages:track.querySelectorAll('.attachment-card__page').length };
+      })()`);
+      assert.ok(layout.count >= 8 && layout.scrolls && layout.rows === 1, JSON.stringify(layout));
+      assert.equal(layout.pages, 0); assert.match(layout.metadata, /^PDF · /);
+      await record('sent-attachment-metadata', layout, true);
+    } else {
+      // Draft and recovered cards keep bounded, visibility-gated document previews.
+      for (const [name,state] of [[text,'text'],[html,'text'],[pdf,'page'],['损坏.pdf','error'],['不可读.bin','unsupported'],['编码损坏.txt','error'],['较大.txt','large']]) {
+        const b = card(name); await evaluate(`document.querySelector('${b}').scrollIntoView({block:'nearest',inline:'nearest'})`);
+        try { await until(`document.querySelector('${b}').parentElement.dataset.previewState==='${state}'`); }
+        catch (error) { throw new Error(`${mode}/${name}: `+await evaluate(`document.querySelector('${b}').title`), {cause:error}); }
+      }
+      const pageFits=await evaluate(`(() => {const b=document.querySelector('${card(pdf)}'), p=b.querySelector('.attachment-card__page').getBoundingClientRect(), label=b.querySelector('.attachment-card__caption').getBoundingClientRect();return p.height>0 && p.bottom<=label.top+0.5})()`);
+      assert.ok(pageFits,'PDF raster stays above the filename');
+      assert.ok(!(await texts(card(html))).includes('unexpected')); assert.match(await texts(card(html)),/只读 HTML 正例/);
+      await record('attachment-cards-'+mode,{mode,folder:owner+folder,vscode:[text,html,pdf],thumbnails:['text','inert HTML','PDF first page','decode/size error'],lightbox:true},true);
     }
-    const pageFits=await evaluate(`(() => {const b=document.querySelector('${card(pdf)}'), p=b.querySelector('.attachment-card__page').getBoundingClientRect(), label=b.querySelector('.attachment-card__caption').getBoundingClientRect();return p.height>0 && p.bottom<=label.top+0.5})()`);
-    assert.ok(pageFits,'PDF raster stays above the filename');
-    assert.ok(!(await texts(card(html))).includes('unexpected')); assert.match(await texts(card(html)),/只读 HTML 正例/);
-    await record('attachment-cards-'+mode,{mode,folder:owner+folder,vscode:[text,html,pdf],thumbnails:['text','inert HTML','PDF first page','decode/size error'],lightbox:true},true);
     await hit(card(text)); await until(`document.querySelector('${pane} .cm-content')?.textContent.includes('保留输入区原文')`);
     if (mode === 'sent') {
       // Opening a neighbouring file narrows the transcript. A tail correction must

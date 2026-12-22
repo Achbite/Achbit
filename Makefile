@@ -8,7 +8,10 @@ IMAGE_TAG        ?= latest
 IMAGE            := $(IMAGE_NAME):$(IMAGE_TAG)
 DOCKERFILE       ?= Dockerfile.dev
 WORKDIR_IN_CTNR  ?= /workspace
-ACHBIT_PROJECT_ROOT := $(realpath $(CURDIR))
+# Make's realpath treats a path containing spaces as a list of files.
+ACHBIT_PROJECT_ROOT := $(shell pwd -P)
+shell_arg = '$(subst ','"'"',$(1))'
+PROJECT_ROOT_ARG := $(call shell_arg,$(ACHBIT_PROJECT_ROOT))
 UI_PLUGIN ?= ui-plugins/template
 UI_PACKAGE ?=
 CONTAINER_NAME ?= achbit-dev
@@ -32,7 +35,8 @@ ACHBIT_CONTAINER_CARGO_TARGET_DIR ?= $(WORKDIR_IN_CTNR)/target
 ACHBIT_CONTAINER_TMPDIR ?= /tmp/achbit-build
 ACHBIT_CONTAINER_SCCACHE_DIR ?= $(WORKDIR_IN_CTNR)/target/.sccache
 WINDOWS_SIGNING_DIR := $(or $(ACHBIT_WINDOWS_SIGNING_DIR),$(HOME)/.config/achbit/windows-signing)
-WINDOWS_SIGNING_SOURCE := $(shell if test -d "$(WINDOWS_SIGNING_DIR)"; then cd "$(WINDOWS_SIGNING_DIR)" && pwd -P; fi)
+WINDOWS_SIGNING_SOURCE := $(shell if test -d $(call shell_arg,$(WINDOWS_SIGNING_DIR)); then cd $(call shell_arg,$(WINDOWS_SIGNING_DIR)) && pwd -P; fi)
+SIGNING_SOURCE_ARG := $(call shell_arg,$(WINDOWS_SIGNING_SOURCE))
 BUILD_ARGS := \
 	--build-arg ACHBIT_RUST_VERSION=$(ACHBIT_RUST_VERSION) \
 	--build-arg ACHBIT_APT_MIRROR=$(ACHBIT_APT_MIRROR) \
@@ -46,7 +50,11 @@ BUILD_ARGS := \
 # Persistent dependency and build volumes removed by make clean
 VOL_PNPM_STORE        ?= achbit-pnpm-store
 VOL_CARGO_REGISTRY    ?= achbit-cargo-registry
-ACHBIT_CACHE_SCOPE  ?= $(notdir $(ACHBIT_PROJECT_ROOT))
+# Independent checkouts can have the same basename. Use the physical path
+# without putting any of its characters into Docker volume names.
+ifeq ($(origin ACHBIT_CACHE_SCOPE),undefined)
+ACHBIT_CACHE_SCOPE := worktree-$(shell printf '%s' $(PROJECT_ROOT_ARG) | cksum | awk '{print $$1}')
+endif
 VOL_CARGO_TARGET      ?= achbit-$(ACHBIT_CACHE_SCOPE)-cargo-target
 VOL_NODE_MODULES      ?= achbit-$(ACHBIT_CACHE_SCOPE)-node-modules
 VOLUMES_ALL := $(VOL_PNPM_STORE) $(VOL_CARGO_REGISTRY) $(VOL_CARGO_TARGET) $(VOL_NODE_MODULES)
@@ -90,10 +98,10 @@ RUN_ARGS := \
 	--security-opt=apparmor=unconfined \
 	--security-opt=seccomp=unconfined \
 	--security-opt=systempaths=unconfined \
-	--label "com.achbit.project.root=$(ACHBIT_PROJECT_ROOT)" \
+	--label com.achbit.project.root=$(PROJECT_ROOT_ARG) \
 	-w "$(WORKDIR_IN_CTNR)" \
 	-p 127.0.0.1:$(ACHBIT_HOST_PORT):$(ACHBIT_CONTAINER_PORT) \
-	-v "$(ACHBIT_PROJECT_ROOT):$(WORKDIR_IN_CTNR)" \
+	-v $(PROJECT_ROOT_ARG):"$(WORKDIR_IN_CTNR)" \
 	-v $(VOL_PNPM_STORE):/root/.local/share/pnpm/store \
 	-v $(VOL_CARGO_REGISTRY):/usr/local/cargo/registry \
 	-v $(VOL_CARGO_TARGET):$(WORKDIR_IN_CTNR)/target \
@@ -114,10 +122,10 @@ RUN_ARGS := \
 	$(NETWORK_ENV_ARGS)
 
 ifneq ($(WINDOWS_SIGNING_SOURCE),)
-RUN_ARGS += -v "$(WINDOWS_SIGNING_SOURCE):/run/secrets/achbit-windows-signing:ro"
+RUN_ARGS += -v $(SIGNING_SOURCE_ARG):/run/secrets/achbit-windows-signing:ro
 endif
 
-.PHONY: help docker-info branch-audit branch-hooks shell build package ui ui-update native-gui dev-achbit-gui reset-dev clean package-macos _validate_config _print_image _ensure_image _ensure_container
+.PHONY: help docker-info docker-check branch-audit branch-hooks shell build package ui ui-update native-gui dev-achbit-gui reset-dev clean package-macos _validate_config _print_image _ensure_image _ensure_container
 
 # Environment settings are forwarded to the sole build orchestrator.
 export CONTAINER_NAME WORKDIR_IN_CTNR
@@ -128,6 +136,7 @@ dev_text = $(if $(filter zh-CN,$(ACHBIT_DEV_LANGUAGE)),$(2),$(1))
 help:
 	@echo "make shell / docker-info / reset-dev: $(call dev_text,Docker environment for this worktree. macOS also prepares host packaging.,当前 worktree 的 Docker 环境；Mac 自动准备宿主打包通道)"
 	@echo "make shell: $(call dev_text,Refresh image inputs and reuse cached layers.,自动检查镜像输入；有改动时更新，未变化层直接复用 Docker 缓存)"
+	@echo "make docker-check: $(call dev_text,Check startup requirements without building or starting a container.,只检查启动条件，不构建镜像或启动容器)"
 	@echo "make build: $(call dev_text,Update the local runtime. macOS writes bin/macos-arm64.,编译并更新本机可运行目录；macOS 更新 bin/macos-arm64，不生成安装器或压缩包)"
 	@echo "make package: $(call dev_text,Build runtimes and distribution archives and installers for available platforms.,编译并打包全部可用平台，生成运行目录、压缩包及安装器)"
 	@echo "make package-macos: $(call dev_text,Build shared resources in Docker and assemble the Darwin package on the host.,Docker 共享构建 + 宿主 Darwin 编译/组装，支持容器内 build.sh 发起)"
@@ -138,8 +147,7 @@ help:
 	@echo "make clean: $(call dev_text,Remove the configured container and its image and cache volumes.,删除当前配置的容器、镜像和缓存 volumes)"
 
 docker-info:
-	@echo "projectRoot=$(ACHBIT_PROJECT_ROOT)"
-	@echo "macosOutputRoot=$(ACHBIT_PROJECT_ROOT)/bin/macos-arm64"
+	@printf 'projectRoot=%s\nmacosOutputRoot=%s/bin/macos-arm64\n' $(PROJECT_ROOT_ARG) $(PROJECT_ROOT_ARG)
 	@echo "rustToolchain=$(ACHBIT_RUST_TOOLCHAIN)"
 	@echo "rustVersion=$(ACHBIT_RUST_VERSION)"
 	@echo "image=$(IMAGE)"
@@ -158,12 +166,12 @@ branch-hooks:
 	@bash ./scripts/branch-flow.sh install-hooks
 
 _validate_config:
-	@if [ -n "$(ACHBIT_WINDOWS_SIGNING_DIR)" ] && [ -z "$(WINDOWS_SIGNING_SOURCE)" ]; then echo "$(call dev_text,Windows signing directory not found: $(ACHBIT_WINDOWS_SIGNING_DIR),找不到 Windows 签名目录：$(ACHBIT_WINDOWS_SIGNING_DIR))" >&2; exit 1; fi
-	@case "$(WINDOWS_SIGNING_SOURCE)/" in "$(ACHBIT_PROJECT_ROOT)/"*) echo '$(call dev_text,Keep the Windows signing profile outside the checkout.,请将 Windows 签名配置放在工作树之外。)' >&2; exit 1;; esac
-	@if [ ! -d "$(ACHBIT_PROJECT_ROOT)" ]; then \
-		echo "$(call dev_text,[make][error] Project root is unavailable: $(ACHBIT_PROJECT_ROOT),[make][error] 项目根目录不可用: $(ACHBIT_PROJECT_ROOT))" >&2; \
+	@if [ ! -d $(PROJECT_ROOT_ARG) ]; then \
+		printf '%s %s\n' '$(call dev_text,[make][error] Project root is unavailable:,[make][error] 项目根目录不可用：)' $(PROJECT_ROOT_ARG) >&2; \
 		exit 1; \
 	fi
+	@if [ -n $(call shell_arg,$(ACHBIT_WINDOWS_SIGNING_DIR)) ] && [ -z $(SIGNING_SOURCE_ARG) ]; then printf '%s %s\n' '$(call dev_text,Windows signing directory not found:,找不到 Windows 签名目录：)' $(call shell_arg,$(ACHBIT_WINDOWS_SIGNING_DIR)) >&2; exit 1; fi
+	@case $(SIGNING_SOURCE_ARG)/ in $(PROJECT_ROOT_ARG)/*) echo '$(call dev_text,Keep the Windows signing profile outside the checkout.,请将 Windows 签名配置放在工作树之外。)' >&2; exit 1;; esac
 	@if [ -z "$(ACHBIT_RUST_TOOLCHAIN)" ] || [ -z "$(ACHBIT_RUST_VERSION)" ]; then \
 		echo "$(call dev_text,[make][error] rust-toolchain.toml has no valid channel,[make][error] rust-toolchain.toml 缺少有效 channel)" >&2; \
 		exit 1; \
@@ -177,11 +185,17 @@ _validate_config:
 package-macos:
 	@bash ./build.sh --stage package-macos
 
-# Refresh the image from its build inputs before opening a shell.
 _print_image:
 	@printf '%s\n' '$(IMAGE)'
 
-_ensure_image: _validate_config
+docker-check: _validate_config
+	@bash scripts/dev-preflight.sh "$(ACHBIT_BUILD_HOST_OS)" "$(CONTAINER_NAME)" "$(ACHBIT_HOST_PORT)" "$(ACHBIT_CONTAINER_PORT)" $(PROJECT_ROOT_ARG)
+ifneq ($(filter docker-check,$(MAKECMDGOALS)),)
+	@echo "$(call dev_text,[make] Startup checks passed for $(CONTAINER_NAME).,[make] $(CONTAINER_NAME) 启动预检通过。)"
+endif
+
+# Refresh the image from its build inputs before opening a shell.
+_ensure_image: docker-check
 	@echo "$(call dev_text,[make] Checking development image $(IMAGE) and reusing cached layers...,[make] 检查开发镜像 $(IMAGE)（变更自动更新，未变化层使用 Docker 缓存）...)"
 	@docker build --provenance=false $(BUILD_ARGS) -f $(DOCKERFILE) -t $(IMAGE) .
 
@@ -203,8 +217,8 @@ _ensure_container: _ensure_image
 		container_security=$$(docker container inspect -f '{{range .HostConfig.SecurityOpt}}{{println .}}{{end}}' $(CONTAINER_NAME)); \
 		container_system_paths=$$(docker container inspect -f '{{len .HostConfig.MaskedPaths}} {{len .HostConfig.ReadonlyPaths}}' $(CONTAINER_NAME)); \
 		reason=""; \
-		if [ "$$mounted_root" != "$(ACHBIT_PROJECT_ROOT)" ]; then reason="$(call dev_text,Source mount changed,源码挂载已变化)"; \
-		elif [ "$$signing_source" != "$(WINDOWS_SIGNING_SOURCE)" ]; then reason="$(call dev_text,Windows signing mount changed,Windows 签名目录挂载已变化)"; \
+		if [ "$$mounted_root" != $(PROJECT_ROOT_ARG) ]; then reason="$(call dev_text,Source mount changed,源码挂载已变化)"; \
+		elif [ "$$signing_source" != $(SIGNING_SOURCE_ARG) ]; then reason="$(call dev_text,Windows signing mount changed,Windows 签名目录挂载已变化)"; \
 		elif [ "$$container_image" != "$$current_image" ]; then reason="$(call dev_text,Development image updated,开发镜像已更新)"; \
 		elif [ "$$container_host_os" != "$(ACHBIT_BUILD_HOST_OS)" ]; then reason="$(call dev_text,Build host platform changed or is missing,构建宿主平台已变化或缺失)"; \
 		elif [ "$$actual_host_port" != "$(ACHBIT_HOST_PORT)" ]; then reason="$(call dev_text,Port configuration changed,端口配置已变化)"; \

@@ -82,8 +82,9 @@ pub(super) fn plan(root: &FsPath, db: &Connection) -> StorageResult<Plan> {
             .optional()
             .map_err(error)?
             .flatten();
-        if let Ok(Some(key)) = access(root, &shell.join(package), Action::Identify) {
-            if recorded.as_deref() == Some(&key) {
+        if let Some(recorded) = recorded {
+            let path = shell.join(package);
+            if let Ok(Some(key)) = access(root, &path, Action::Verify(&recorded)) {
                 result.live.insert(package.to_owned(), key);
             }
         }

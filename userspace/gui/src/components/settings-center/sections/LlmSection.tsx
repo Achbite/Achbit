@@ -155,7 +155,7 @@ export function ConnectionDetail({ current, adapters, profiles, defaultId, mode,
       {current.credentialKind === 'oauth' && <SubscriptionAuth connection={current} onChanged={() => onSaved()} />}
       <UiSettingsContributions slot="settings.connection.detail" onConnectionChanged={() => onSaved()} input={{ kind: 'settings.connection', connection: current, locale: language, theme }} />
       <div className="model-heading model-divider"><h3>{t(language, 'model.connection.model')}</h3><button type="button" onClick={() => { setModelAdded(false); setPickerOpen(true); }}>{t(language, 'model.connection.addModel')}</button></div>
-      {models.map(profile => <ModelEditor key={profile.id} profile={profile} adapter={adapter} defaultId={defaultId} reveal={targetProfileId === profile.id} onSaved={() => onSaved()} />)}
+      {models.map(profile => <ModelEditor key={profile.id} profile={profile} adapter={adapter} contextWindows={current.contextWindows} defaultId={defaultId} reveal={targetProfileId === profile.id} onSaved={() => onSaved()} />)}
       {modelAdded && <p className="model-feedback" role="status">{t(language, 'model.connection.added')}</p>}
       {pickerOpen && <ModelPickerDialog connection={current} adapter={adapter} onClose={() => setPickerOpen(false)}
         onSaved={async () => { await onSaved(); setModelAdded(true); setPickerOpen(false); }} />}

@@ -440,6 +440,55 @@ test('only sidebar deletion and explicit cleanup retries opt in to background ac
   ]);
 });
 
+test('read markers follow confirmed deletions and complete status reads, including archived chats', async t => {
+  const key = 'achbit.gui.read-run-markers';
+  const initial = { [parent]: 'run:1:completed', [other]: 'run:2:failed', [child]: 'run:3:cancelled' };
+  const saved = new Map([[key, JSON.stringify(initial)]]);
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: name => saved.get(name) ?? null, setItem: (name, value) => saved.set(name, value),
+    removeItem: name => saved.delete(name),
+  } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  });
+  const markers = () => JSON.parse(saved.get(key) ?? '{}');
+  const store = await openStore(t, null, [parent]);
+  let statuses = null, rejectDelete = true;
+  installGuiFetch(t, (url, init) => {
+    if (url.pathname.endsWith('/statuses')) return okFixture(statuses);
+    if (url.pathname === catalogPath) return okFixture(catalog(parent));
+    if (init.method === 'DELETE' && !rejectDelete) return okFixture(catalog());
+    return new Response('offline', { status: 503 });
+  });
+  await store.getState().refresh();
+  assert.deepEqual(markers(), initial, 'a rejected status snapshot cannot authorize cleanup');
+  statuses = [parent, other].map(sessionId => ({ sessionId, revision: 4, run: null }));
+  await store.getState().refresh();
+  assert.deepEqual(markers(), { [parent]: initial[parent], [other]: initial[other] }, 'retain archived, remove stale');
+  await assert.rejects(store.getState().deleteSession(parent, 'sidebar'));
+  assert.equal(markers()[parent], initial[parent]);
+  rejectDelete = false;
+  await store.getState().deleteSession(parent, 'sidebar');
+  assert.deepEqual(markers(), { [other]: initial[other] });
+  await store.getState().refresh();
+  assert.deepEqual(markers(), { [other]: initial[other] }, 'a late status cannot recreate a marker');
+  store.setState({ catalog: catalog(other) });
+  statuses = [];
+  await store.getState().refresh();
+  assert.deepEqual(markers(), { [other]: initial[other] }, 'a visible chat can be newer than the response');
+  store.setState({ catalog: catalog() });
+  await store.getState().refresh();
+  assert.deepEqual(markers(), {});
+  store.setState({ projection: history(other, 1), sessionId: other });
+  store.getState().markRunRead(other, initial[other]);
+  assert.deepEqual(markers(), { [other]: initial[other] });
+  await store.getState().deleteSession(other, 'archived');
+  store.getState().markRunRead(other, initial[other]);
+  assert.deepEqual(markers(), {}, 'an old visibility listener cannot restore a retired marker');
+});
+
 test('catalog rejects malformed background cleanup errors', async t => {
   const [{ decodeCatalog }] = await loadGuiModules(t, ['/src/services/local-agent/catalog.ts']);
   for (const deletionFailures of [null, {}, [{ sessionId: parent, title: 'Parent', message: '' }]]) {

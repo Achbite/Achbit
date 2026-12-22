@@ -256,6 +256,9 @@ try {
   } else if (process.argv.includes('--artifact-opening-checks')) {
     await checkArtifactOpening(controls);
     if (process.argv.includes('--delivered-sample')) await checkArtifactOpening(controls, true);
+  } else if (process.argv.includes('--attachment-checks')) {
+    await checkAttachmentThumbnails(controls);
+    await checkFileAttachmentCards(controls);
   } else if (process.argv.includes('--live-window-checks')) {
     await checkLiveWindows(controls, process.argv.includes('--baseline'));
   } else if (process.argv.includes('--composer-overlays')) {

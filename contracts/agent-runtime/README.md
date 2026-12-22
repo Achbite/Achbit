@@ -68,6 +68,10 @@ The input/output budget is part of every Loop request, including `compaction=non
 
 `ProviderRuntimeSnapshot.contextWindowTokens` records the capacity used for Provider usage validation. When the Host knows a larger route capacity than the saved working window, it records that smaller window in `contextTargetTokens`. The optional target must exceed the frozen output ceiling and stay below capacity. Without it, the window serves both roles. Explicit context budgets still bound the request. A completed answer can cross the working target. Pressure is checked between requests, before starting the next model call.
 
+For a 512,000-token target with additional model capacity, the default pressure threshold is 500,000 tokens. Session checks both the next input estimate and the last compatible completed measurement since the checkpoint. The model's optional `maxInputTokens` bounds input independently of the output allowance. Output limits and any narrower child budget still apply. At 1,000,000 tokens, routes with output ceilings up to 20% of the window reserve the full output within the model's input and total limits. Larger adjustable ceilings keep the adaptive reserve. A smaller supported window takes precedence.
+
+The optional `ContextUsageProjection.contextTargetTokens` comes from the matching run snapshot. GUI percentages use that target when present and may exceed 100%. The capacity and the original Provider token counts remain available. Replay without a target uses the measured window.
+
 `ProviderRuntimeSnapshot.maxOutputTokens` is the frozen ceiling. The Session may lower `ProviderRequest.maxOutputTokens` for an agent or summary call based on the estimated input. The optional frozen `minimumOutputTokens` sets a positive floor up to the ceiling. It defaults to one for older snapshots. Manual Anthropic thinking requires at least 1,025 tokens. Routes that omit the wire limit reserve the full configured ceiling. The Session schedules compaction before a request would fall below this floor. If no history can be compressed, it reports the budget error and preserves the original input. The limit stays stable across retries of that call. Approval reviews retain the frozen value. The Host applies the limit to a request-local profile. The saved profile, run snapshot and measured usage remain unchanged.
 
 ## Project attempt activity
@@ -80,8 +84,17 @@ Native attempts read their exact Session and run journal. External attempts reta
 
 - If the file does not exist or the database is empty, execute its current creation contract.
 - Catalog and ToolRecord require their respective `user_version` and validate the required schema.
+- ToolRecord creates its schema and sets its version in one transaction. For version 1, it can restore missing indexes and the immutability trigger when the existing definitions match. A missing table requires evidence of an interrupted first initialization, including a pristine database header and no retained outputs or journal references. Conflicting definitions or evidence of prior use block that recovery. Recovery never replaces rows.
 - Session checks the fields it reads from sessions, workspace bindings, events and commands. It preserves the stored `user_version`, including historical values. Event admission checks the event kind.
 - Reject a store that fails its checks. Keep user data in place and surface the original error.
+
+## Journal storage and maintenance
+
+The Session API always publishes a complete `context.composed.messages` array. The SQLite representation can also hold a prefix descriptor in this field. Its `baseV1` identifies one preceding full receipt of the same Session and purpose. `take` and `suffix` reconstruct the array after checking the snapshot digest. Consumers that need individual contributions must resolve that snapshot within the same read transaction. Full rows remain valid. A missing, modified or chained base is a read error. Older binaries without this decoder cannot replay compact rows.
+
+The execution store builds the partial request index on first open. New Session and ToolRecord databases allow incremental vacuum. Existing files keep their vacuum mode until a user confirms maintenance on a reviewed database. Storage totals include free pages once. The Host reports these pages separately from discardable caches. Reclamation never deletes records or targets the usage store.
+
+Historical compression requires explicit selection, a reviewed file set, a settled owner and a completed Provider timeline. Revalidate identities and compare the decompressed bytes before replacing the original. Leave active, incomplete and unowned files in place.
 
 ## Deletion and history boundaries
 

@@ -4,17 +4,28 @@ Use the Docker development environment for dependencies, shared TypeScript, GUI 
 
 ## Development container
 
-On the host, run `make shell` from the checkout you intend to build. It checks and updates the development image, creates or reuses the configured container, and opens a shell in `/workspace`. The checkout is mounted into that directory. Dependencies and compiler caches use Docker volumes; `bin/` contains the outputs visible on the host.
+On the host, run `make shell` from the checkout you intend to build. It checks the host, updates the development image, creates or reuses the configured container and opens a shell in `/workspace`. That directory is your checkout. Build outputs in `bin/` are visible on the host. On macOS the command also starts the native build bridge. Set up signing before your first native macOS build.
 
-`make shell` uses Docker's incremental build checks: changes to `Dockerfile.dev`, `entrypoint.sh` or image build arguments automatically rebuild affected layers; unchanged layers use the existing cache. Ordinary application source changes are not image inputs. Image build failures stop entry into the container. APT downloads are retained in a BuildKit cache mount for reuse when a dependency layer needs rebuilding. Mirror overrides can be set in the local, ignored `.achbit-worktree.mk` using `ACHBIT_APT_MIRROR` and `ACHBIT_APT_SECURITY_MIRROR`.
+### Startup troubleshooting
 
-For a separate worktree, select a distinct container name and unused host port to keep an existing development container intact:
+- Run `make docker-info` to see the selected checkout, container, ports and cache volumes even when Docker is offline.
+- Run `make docker-check` to repeat the automatic startup checks without building an image or starting a container. Check `docker buildx version` and `docker info` in the same terminal if Docker is unavailable. The selected engine must run Linux containers. On macOS, check `python3 --version` as well.
+- If port 31246 is busy, choose a free one with `make shell ACHBIT_HOST_PORT=31346`. The port check uses Python 3 or `nc` when available. Docker checks the final binding when it starts the container.
+- The first build needs network access. If Docker cannot fetch `docker/dockerfile` or the Rust base image, check the engine's DNS, proxy and registry mirror settings. For later package download failures, set the relevant overrides in the ignored `.achbit-worktree.mk` and rerun `make shell`. APT uses `ACHBIT_APT_MIRROR` and `ACHBIT_APT_SECURITY_MIRROR`, Node.js and npm use `ACHBIT_NODE_DIST_BASE` and `ACHBIT_NPM_REGISTRY`, and rustup uses `ACHBIT_RUSTUP_DIST_SERVER` and `ACHBIT_RUSTUP_UPDATE_ROOT`.
+
+Docker rebuilds affected layers when image inputs or build arguments change. BuildKit retains APT downloads across rebuilds. Editing application source alone reuses the existing image layers. A failed build stops before opening the shell.
+
+### Multiple checkouts and caches
+
+Each checkout needs a distinct container name and a free host port. To keep another checkout's container running, use the following command in the second checkout.
 
 ```bash
 make shell CONTAINER_NAME=achbit-my-task CONTAINER_HOSTNAME=achbit-my-task ACHBIT_HOST_PORT=31346
 ```
 
-Reuse those settings for host-side entrypoints. `make docker-info` prints the selected checkout, container, port, and cache volume names. macOS `make shell` also prepares the checkout's native build bridge.
+Reuse the same settings for other host commands. To save them, copy [the example](../.achbit-worktree.mk.example) to `.achbit-worktree.mk` in the second checkout and adjust the name and port.
+
+New containers share the pnpm store and Cargo registry. The default `target` and `node_modules` volume names use a checksum of the physical checkout path, so two directories named `Achbit` can have separate build caches. Existing volumes stay on disk. To keep using the old `achbit-Achbit-cargo-target` and `achbit-Achbit-node-modules` volumes, set `ACHBIT_CACHE_SCOPE := Achbit` in `.achbit-worktree.mk` before creating the container. Substitute the previous scope for your checkout.
 
 ### Routine cache maintenance
 
@@ -245,7 +256,9 @@ python3 scripts/package-updates.py manifest \
   --output bin/latest.json
 ```
 
-For Linux AppImage creation, `package-updates.py` first uses `ACHBIT_APPIMAGE_RUNTIME` when explicitly set, otherwise an architecture-matching `.build-cache/*/runtime-<arch>` file if present. With neither, appimagetool retains its normal download behavior. An invalid explicit path fails instead of silently selecting another runtime. For host activation of the submission script, the explicit runtime must be inside the mounted checkout; the script maps it to its container path.
+The development image installs a launcher for `appimagetool`. Only its first use for Linux packaging downloads the pinned binary. The launcher resumes interrupted downloads and verifies the SHA-256 digest before use. The cache lives in `$CARGO_TARGET_DIR/appimagetool/<version>/` and survives development container recreation. Run `appimagetool --version` inside the container to populate it ahead of time.
+
+The AppImage runtime is a separate input. `package-updates.py` first uses `ACHBIT_APPIMAGE_RUNTIME` when explicitly set, otherwise an architecture-matching `.build-cache/*/runtime-<arch>` file if present. With neither, appimagetool retains its normal download behavior. An invalid explicit path fails instead of silently selecting another runtime. For host activation of the submission script, the explicit runtime must be inside the mounted checkout; the script maps it to its container path.
 
 Keep the private signing key outside the checkout. The local signing command reads `TAURI_SIGNING_PRIVATE_KEY` or `TAURI_SIGNING_PRIVATE_KEY_PATH`; its macOS default is `~/Library/Application Support/Achbit-build/updater.key`. CI can supply the same key and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` through secrets. Back up the existing key: changing the compiled public key does not make already-installed clients trust a new private key.
 
@@ -287,6 +300,146 @@ Function-tool usage travels with the active wire declaration and its prepared bi
 Product guides are ordinary Markdown files under `productDocsPath`. When selected, the product operations component contributes an on-demand documentation index using the run’s actual product guide directory, including the plugin interface guide under `../plugins/README.md`. The component also supplies Shell resource details on a successful built-in file read of the installed operations.md guide. Search and read the guides with Shell; packaging copies `docs/product` into runtime resources. Built-in Skills/references remain registered in `local_agent_product_tools.rs`. Rebuild/restart the owning Host after changing bundled resources. Keep long-lived guidance separate from task receipts.
 
 Project Skills need no registration: `local_agent_plugins.rs` scans each bound workspace directory and its ancestors for `.agents/skills` and `.achbit/skills`, nearest directory first, and admits `<name>/SKILL.md` bundles or flat `<name>.md` files whose frontmatter declares `name` and `description`. Run preparation captures the bound directories on the prepared record so a tool-view refresh resolves the same catalog; files are re-read per catalog build, so an edit applies to the next search. The GUI plugin picker and Settings list user-level registrations only.
+
+### Windows workspace Shell backends
+
+[Issue #154](https://github.com/Achbite/Achbit/issues/154) compares LPAC with [MXC 1.2.0](https://github.com/microsoft/mxc/releases/tag/v1.2.0) ProcessContainer. LPAC remains the default. Normal and Debug Windows builds both include MXC. Only experimental Debug packages may add the private MSYS2 runtime. The SDK uses file locking APIs unavailable in the default Rust 1.88 toolchain. The development image installs Rust 1.93.0 alongside the default. For an older image install it once before building.
+
+```bash
+rustup toolchain install 1.93.0 --profile minimal --target x86_64-pc-windows-gnu --no-self-update
+bash ./build.sh -debug --stage package-windows
+```
+
+On Windows, use a disposable account for acceptance. The following comparison starts a fresh headless Debug Host for each backend, uses a local fixture provider and the same temporary repository, and writes private receipts under the printed QA directory. It resets the fixture LPAC grants when done. Run from the checkout in PowerShell.
+
+```powershell
+python -B scripts/tests/windows-mxc-debug.py --artifact bin/debug/win64 --commit (git rev-parse HEAD)
+```
+
+Use `--shell windowsPowerShell` for Windows PowerShell 5.1. Add `--installed-tools` to compare the local Git for Windows, Git Bash as a subprocess, Node and .NET SDKs. The fixture requires PowerShell 7 for DACL observations. It records DACLs before the run, after Host shutdown and after fixture cleanup. A difference after cleanup fails the comparison even if all Shell commands pass.
+
+On Windows, select the backend in Settings under Permissions. `agent.windows.sandbox` defaults to `windows-lpac`. Changes apply to new native runs. Restores use the recorded backend. WSL projects continue using the Linux worker. In Debug only, setting `$env:ACHBIT_DEBUG_WINDOWS_SANDBOX = 'windows-mxc'` or `'windows-lpac'` before launching a new isolated Host pins the backend for that Host and hides the selector. Remove the variable and restart to use the preference again. The command-line status probe uses the environment or platform default. Verify the actual backend in the individual Shell receipts.
+
+Test the preference through a fresh local Host using PowerShell 7. This checks the default and rejects invalid values, selects MXC, starts a second Host, runs one offline workspace command, then switches back to LPAC. The test accepts either a normal runtime or an extracted Debug archive. It uses synthetic data and a local provider.
+
+```powershell
+python -B scripts/tests/windows-sandbox-settings.py --artifact bin/win64 --commit (git rev-parse HEAD)
+python -B scripts/tests/windows-sandbox-settings.py --artifact bin/debug/win64 --commit (git rev-parse HEAD)
+```
+
+For the optional [private Git Bash runtime](../third-party/windows-git/experiments/README.md), set `ACHBIT_DEBUG_MSYS2_DIR` to the absolute path of the staged input in the container, together with `ACHBIT_DEBUG_WINDOWS_MXC=1`. Test the extracted Debug ZIP with the following command. It sets the backend through a disposable profile, leaves the Bash path empty, exercises Git, jobs, terminal input and timeout cleanup, and counts 32 MiB in a paced pipeline.
+
+```powershell
+python -B scripts/tests/windows-mxc-msys2-debug.py --artifact bin/debug/win64 --commit (git rev-parse HEAD)
+```
+
+PowerShell needs Win32k for startup on the tested system. This experiment keeps the MXC container desktop isolated with clipboard and input injection disabled. When PowerShell cannot resolve the ancestors of an approved working directory, the launcher initializes a process-local `Workspace:\` drive there. The OS working directory and `$PWD.ProviderPath` still identify the real directory. Scripts relying on `$PWD.Path`, parent traversal or drive-qualified paths may behave differently.
+
+MXC requires native ProcessContainer with explicit deny paths and no DACL augmentation. The policy denies the workspace parent and admits the more specific authorized paths. The PowerShell drive maps absolute locations inside its root back to the FileSystem provider. For a native program, launch it in the selected directory. An existing process can still encounter [Windows error 5 on read-only directory changes](https://github.com/microsoft/mxc/issues/1467). Unsupported requests fail without retrying on LPAC, Host or WSL.
+
+The [PowerShell 7 helper](product/execution-environments.md) supplies `ProcessStartInfo.WorkingDirectory` and a literal argument vector inside the existing MXC process tree. It does not change policy or grant access. The native test records the OS result separately from the checks for child startup, argument preservation, ConPTY input, timeout cleanup and denied paths.
+
+LPAC retains its existing one-call tag directory lease. MXC uses a separate create-only transaction. The reviewer sees the command, ref and lock paths. The approval binds the four directory identities and an exact commit. A disposable Git database in offline MXC uses only the packaged Git executable and read access to the object store. After successful verification the kernel publishes one new loose ref by renaming an exclusive lock without replacement. It never runs the supplied shell text for this operation. The transaction does not run repository hooks, write reflogs, sign tags or fetch missing objects. Use a repository with ordinary SHA-1 files refs and no requirements for those features. See [the accepted inputs](product/execution-environments.md).
+
+Run the following checks against an extracted MXC Debug ZIP. The fixture swaps its tags directory while approval is pending and denies the new decision. The LPAC reset comparison above also checks inheritance and cleanup after a real session.
+
+```powershell
+python -B scripts/tests/windows-mxc-tag-debug.py --artifact bin/debug/win64 --commit (git rev-parse HEAD)
+python -B scripts/tests/windows-mxc-tag-debug.py --artifact bin/debug/win64 --commit (git rev-parse HEAD) --shell gitBash
+```
+
+The external agent CLI has its own execution contract.
+
+For a single `terminal.stdin` call the kernel owns a ConPTY and launches a short-lived copy of itself in an invocation Job. A private pipe carries the prepared request. The worker starts the Shell through MXC using inherited console handles and returns startup and exit results separately from the merged terminal output. Ordinary calls use MXC pipes with stdin closed.
+
+The terminal owner catches its own Ctrl+C event so it can report the child's exit. MSYS dispatches terminal signals to the foreground job. Pasting Ctrl+C as the first input byte can interrupt startup before a script installs its trap. To test interactive signal handling, send the key after observing the foreground process's output on a live pseudoconsole. The one-call input field cannot synchronize on a prompt.
+
+Build the opt-in [foreground signal test](../crates/achbit-kernel-runtime/tests/windows_mxc_terminal.rs) in the container. Use the exact executable printed by Cargo, copied to a temporary Windows directory. In PowerShell set `$probe` to that executable and `ACHBIT_MXC_TEST_PACKAGE` to the extracted package root. The test connects to the short-lived terminal worker and checks the private control replies separately from terminal output. This complements the full Host session test.
+
+```bash
+cargo +1.93.0 test --target x86_64-pc-windows-gnu -p achbit-kernel-runtime --test windows_mxc_terminal --no-run
+```
+
+```powershell
+$env:ACHBIT_MXC_TEST_PACKAGE = (Resolve-Path bin/debug/win64).Path
+& $probe --ignored --exact foreground_signals --nocapture
+```
+
+Normal builds ignore the Debug proxy and backend environment overrides. To test a trusted local HTTP proxy in Debug, set `$env:ACHBIT_DEBUG_MXC_PROXY = 'http://127.0.0.1:PORT'` with the actual listener port before starting a new MXC Debug Host. This opts approved workspace network calls into [MXC proxy-only mode](https://github.com/microsoft/mxc/blob/v1.2.0/docs/backends/process-container/networking.md). Only a numeric port from 1 through 65535 is accepted. URLs containing credentials, paths other than a trailing slash, queries or fragments fail before launch. Offline calls stay offline. Remove the variable before starting another Host to restore the previous direct policy.
+
+For a listener with a Windows identity, also set `$env:ACHBIT_DEBUG_MXC_PROXY_PEER` to the proxy's package family name or AppContainer profile. The Debug Host sends it as `allowedProxyPeer`, keeps `hostLoopback` denied and retains the exact destination address and port. A peer without an endpoint, an empty peer or a peer containing whitespace is rejected. A mismatched identity can result in a connection timeout. There is no retry with a different policy. Remove both variables before returning to direct mode.
+
+Omitting the peer selects the identity-less development mode, which requires the corresponding MXC capability and requests host loopback. Windows couples private network client and server capability. In both modes MXC restricts outbound connections to the proxy endpoint. The proxy is responsible for destination policy. Use a trusted, isolated listener. A family or profile identifies a group of processes and does not pin a particular executable or PID. The Host does not start a proxy or change system settings. The SDK supplies HTTP_PROXY and HTTPS_PROXY and clears competing proxy and bypass variables for the call.
+
+Run the following checks in PowerShell from the checkout root. The first two use temporary local HTTP services. The third exercises cancellation, cleanup and restart of a managed terminal job in the Debug GUI.
+
+```powershell
+python -B scripts/tests/windows-mxc-proxy-debug.py --artifact bin/debug/win64 --commit (git rev-parse HEAD)
+python -B scripts/tests/windows-mxc-proxy-debug.py --artifact bin/debug/win64 --commit (git rev-parse HEAD) --invalid
+python -B scripts/tests/windows-mxc-proxy-debug.py --artifact bin/debug/win64 --commit (git rev-parse HEAD) --peer-mismatch
+# Optional, requires Microsoft Store PowerShell and its pwsh app execution alias
+python -B scripts/tests/windows-mxc-proxy-debug.py --artifact bin/debug/win64 --commit (git rev-parse HEAD) --packaged-peer
+python -B scripts/tests/windows-process-recovery-debug.py --artifact bin/debug/win64 --commit (git rev-parse HEAD) --mxc-terminal
+```
+
+#### Windows endurance and background job recovery
+
+Use a separate extracted MXC Debug package. These headless tests use synthetic inputs and a loopback provider. The endurance test creates 100,000 tracked files and runs LPAC first, then MXC on the same tree. Allow over an hour for the two 30-minute workloads, setup, checks and ACL restoration. Read `evidence/endurance.json` under the printed test root for timings, handle samples and DACL comparisons. A cold measurement is the first shell request after Host startup. Timings include dispatch through the terminal receipt. They do not measure a cold disk cache. Keep detailed receipts local.
+
+```powershell
+$pkg = @('--artifact', 'bin/debug/win64', '--commit', (git rev-parse HEAD))
+python -B scripts/tests/windows-mxc-native-debug.py @pkg
+python -B scripts/tests/windows-mxc-stability-debug.py @pkg --files 100000 --seconds 1800 --repeats 12
+foreach ($backend in 'windows-lpac', 'windows-mxc') {
+    python -B scripts/tests/windows-process-interleavings-debug.py @pkg --headless --backend $backend
+    python -B scripts/tests/windows-process-recovery-debug.py @pkg --headless --backend $backend --descendant
+    python -B scripts/tests/windows-process-recovery-debug.py @pkg --headless --backend $backend --descendant --terminal
+}
+```
+
+The recovery test stalls the control path, retries cancellation on the original Host, observes both workers exiting and checks the archive after a clean restart.
+
+For managed native Windows workspace shells, a dedicated process holds the sandbox handles. It claims a single authorized invocation over a private pipe. Closing the Host end cancels the job. The owner can finish process cleanup, archive the output and remove scratch after an ungraceful Host exit. A subsequent Host can use this result only while finalizing an accepted cancellation. It matches the original session, run, call, attempt, job, backend and latest active journal revision against the immutable ToolRecord. A successful release retires the temporary record. History reads perform no recovery. Commands and grants are never replayed.
+
+The following fixture deliberately terminates its own disposable headless Host while a job is parked. It checks both original process handles, one terminal update and release before settlement. Add `--terminal` for ConPTY. With `--fault missing`, `--fault wrong` or `--fault incomplete` the fixture deletes, mismatches or removes a cleanup fact from its own transient record. Each fault must yield `managed_process_cleanup_unconfirmed` and keep the run in `releaseFailed`. Loss of both the Host and its execution owner can also leave an unconfirmed run. WSL and Host-scope commands keep their existing lifecycle.
+
+```powershell
+python -B scripts/tests/windows-process-host-loss-debug.py @pkg --simulate-host-loss --backend windows-mxc
+python -B scripts/tests/windows-process-host-loss-debug.py @pkg --simulate-host-loss --backend windows-lpac --terminal
+foreach ($fault in 'missing', 'wrong', 'incomplete') {
+    python -B scripts/tests/windows-process-host-loss-debug.py @pkg --simulate-host-loss --backend windows-mxc --fault $fault
+}
+```
+
+#### WSL execution and loopback checks
+
+Build the Linux worker for the distribution's architecture. For an x86-64 Ubuntu project the following commands run in the development container. The standalone Linux product also includes the worker, CLI and Node runtime.
+
+```bash
+cargo build --release -p achbit-kernel-daemon
+install -Dm755 target/release/achbit-kernel-daemon bin/debug/wsl-x64/achbit-kernel
+# Optional complete Linux runtime in a separate output directory
+ACHBIT_OUTPUT_DIR="$PWD/bin/wsl-experiment" bash ./build.sh --stage runtime-linux
+```
+
+Use a WSL2 distribution with working Bubblewrap, Git, Python 3 and bidirectional IPv4 loopback. From PowerShell at the checkout root, set the worker path to the Linux view of the built executable.
+
+```powershell
+$worker = wsl.exe -d Ubuntu --exec wslpath -u (Resolve-Path bin/debug/wsl-x64/achbit-kernel).Path
+python -B scripts/tests/windows-wsl-debug.py --artifact bin/debug/win64 --commit (git rev-parse HEAD) --distribution Ubuntu --worker $worker
+```
+
+The fixture uses a temporary Windows Host and an explicit WSL project. Add `--native-backend windows-mxc` to check that an MXC-enabled Host still selects the Linux worker for that project. It verifies Git at the root and in a Unicode subdirectory, an offline call, one approved HTTP request through a Windows loopback proxy with a callback to WSL, the next offline call, terminal input and timeout handling. Both listeners use dynamic ports on `127.0.0.1`. The fixture does not change the system proxy, firewall, WSL configuration or port forwarding.
+
+To run the Host and CLI in Ubuntu as well, use the complete runtime. Run this existing local-provider integration check in the distribution, at the repository root.
+
+```bash
+runtime="$PWD/bin/wsl-experiment/linux-x64"
+PATH="$runtime/node/bin:$PATH" ACHBIT_E2E_SCRATCH=/tmp \
+  ACHBIT_E2E_DAEMON="$runtime/achbit-kernel" ACHBIT_E2E_CLI="$runtime/achbit-cli" \
+  ACHBIT_E2E_TUI="$runtime/achbit-tui" ACHBIT_E2E_SESSION_BRIDGE="$runtime/session-core/dist/sessionServiceBridge.js" \
+  python3 -B scripts/tests/workspace-shell-cli.py
+```
 
 ### Loop assembly
 

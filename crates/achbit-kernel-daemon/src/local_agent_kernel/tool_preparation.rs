@@ -164,6 +164,16 @@ impl LocalAgentKernel {
         }
 
         if is_shell_tool(&prepared.operation) && !prepared.is_host_process() {
+            if prepared
+                .file_access
+                .git_tag_grant
+                .as_ref()
+                .is_some_and(|g| g.creation.is_some())
+            {
+                // A separate run/session network grant does not apply to a tag transaction.
+                prepared.file_access.network_access = false;
+                return Ok(prepared);
+            }
             for scope in ["runNetwork", "sessionNetwork"] {
                 if let Some(authority) =
                     self.execution_authority(request, scope, &prepared.file_environment())?

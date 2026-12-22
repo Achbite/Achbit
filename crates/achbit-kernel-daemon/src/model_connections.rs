@@ -217,30 +217,48 @@ const DEEPSEEK_MODELS: [(&str, &str, &str); 2] = [
 ];
 const DEEPSEEK_CONTEXT: u64 = 1_000_000;
 
-/// Only known direct endpoints share the catalog capacity. A proxy can expose
-/// the same model name with an entirely different limit.
-pub(crate) fn direct_context_capacity(adapter: &str, base_url: &str, model: &str) -> Option<u64> {
-    (adapter == "deepseek"
-        && matches!(
-            base_url.trim_end_matches('/'),
-            "https://api.deepseek.com"
-                | "https://api.deepseek.com/v1"
-                | "https://api.deepseek.com/anthropic"
-        )
-        && DEEPSEEK_MODELS.iter().any(|(_, id, _)| *id == model))
-    .then_some(DEEPSEEK_CONTEXT)
+struct ModelCatalog {
+    adapters: Value,
+    windows: HashMap<String, HashMap<String, u64>>,
 }
 
-pub(crate) fn adapter_descriptors() -> Value {
+static CATALOG: std::sync::LazyLock<ModelCatalog> = std::sync::LazyLock::new(build_catalog);
+
+pub(crate) fn adapter_descriptors() -> &'static Value {
+    &CATALOG.adapters
+}
+
+/// Proxies can reuse a model ID with a different limit. Resolve the endpoint
+/// once here for both runtime bindings and the settings shown for a connection.
+pub(crate) fn direct_context_windows(
+    adapter: &str,
+    base_url: &str,
+) -> Option<&'static HashMap<String, u64>> {
+    let url = base_url.trim_end_matches('/');
+    let descriptor = adapter_descriptors()
+        .as_array()?
+        .iter()
+        .find(|entry| entry["id"] == adapter)?;
+    let deepseek_alias = adapter == "deepseek"
+        && matches!(
+            url,
+            "https://api.deepseek.com/v1" | "https://api.deepseek.com/anthropic"
+        );
+    if descriptor["defaultBaseUrl"] != url && !deepseek_alias {
+        return None;
+    }
+    CATALOG.windows.get(adapter)
+}
+
+fn build_catalog() -> ModelCatalog {
     let model = |name: &str, id: &str, kind: &str, flavor: &str, context: u64, output: u64| {
         json!({
             "name": name, "model": id, "kind": kind, "providerFlavor": flavor,
-            "contextWindowTokens": context.min(512_000), "maxOutputTokens": output,
+            "contextWindowTokens": context, "maxOutputTokens": output,
             "enabled": true,
             "imageInput": matches!(id, "gpt-6-astra" | "deepseek-flash")
         })
     };
-    // Cap only new drafts. The account and saved profile remain independent.
     let astra = ("GPT-6.3 Astra", "gpt-6.3-astra");
     let openai_catalog = [
         astra,
@@ -251,8 +269,10 @@ pub(crate) fn adapter_descriptors() -> Value {
         ("GPT-6 Astra", "gpt-6-astra"),
         ("GPT-6.1 Sol", "gpt-6.1-sol"),
     ];
-    let openai_preset = |name, id, effort| {
-        let mut preset = model(name, id, "responses", "openai", 1_050_000, 128_000);
+    let openai_preset = |name, id, effort, codex| {
+        // Codex exposes a configurable maximum distinct from the public API window.
+        let window = if codex { 872_000 } else { 1_050_000 };
+        let mut preset = model(name, id, "responses", "openai", window, 128_000);
         preset["imageInput"] = json!(true);
         preset["thinking"] = json!("enabled");
         preset["reasoningEffort"] = json!(effort);
@@ -267,13 +287,13 @@ pub(crate) fn adapter_descriptors() -> Value {
                 } else {
                     "medium"
                 };
-                let mut preset = openai_preset(name, id, effort);
+                let mut preset = openai_preset(name, id, effort, codex);
                 preset["hostedWebSearch"] = json!("web_search");
                 preset
             })
             .collect::<Vec<_>>()
     };
-    let custom_astra = openai_preset(astra.0, astra.1, "medium");
+    let custom_astra = openai_preset(astra.0, astra.1, "medium", false);
     let deepseek_models = DEEPSEEK_MODELS.map(|(name, id, effort)| {
         let mut preset = model(name, id, "responses", "deepseek", DEEPSEEK_CONTEXT, 384_000);
         preset["thinking"] = json!("enabled");
@@ -591,7 +611,8 @@ pub(crate) fn adapter_descriptors() -> Value {
                 preset
             })
             .chain([model(
-                model_id, model_id, protocol, flavor, 1_000_000, 16_000,
+                // 3.8 publishes an input limit. Keep the output inside it conservatively.
+                model_id, model_id, protocol, flavor, 1_048_576, 16_000,
             )])
             .collect(),
             "zai" => glm_models(false),
@@ -645,7 +666,21 @@ pub(crate) fn adapter_descriptors() -> Value {
             "pricing":false, "quota":false, "source":"builtin"
         }));
     }
-    adapters
+    // Keep route metadata out of the presets copied into saved profiles.
+    let mut windows = HashMap::new();
+    for adapter in adapters.as_array_mut().unwrap() {
+        let id = adapter["id"].as_str().unwrap().to_owned();
+        let mut capacities = HashMap::new();
+        for preset in adapter["models"].as_array_mut().unwrap() {
+            let capacity = preset["contextWindowTokens"].as_u64().unwrap();
+            capacities.insert(preset["model"].as_str().unwrap().to_owned(), capacity);
+            preset["contextWindowTokens"] = json!(capacity.min(512_000));
+        }
+        if id != "custom" && !capacities.is_empty() {
+            windows.insert(id, capacities);
+        }
+    }
+    ModelCatalog { adapters, windows }
 }
 
 pub(crate) fn summary(gui: &GuiState) -> Result<Value, String> {
@@ -654,6 +689,11 @@ pub(crate) fn summary(gui: &GuiState) -> Result<Value, String> {
         .iter()
         .map(|connection| {
             let mut value = serde_json::to_value(connection).map_err(|e| e.to_string())?;
+            if let Some(windows) =
+                direct_context_windows(&connection.adapter_id, &connection.base_url)
+            {
+                value["contextWindows"] = json!(windows);
+            }
             let key = connection
                 .credential_ref
                 .as_deref()
@@ -926,6 +966,10 @@ mod tests {
     #[test]
     fn new_presets_respect_shorter_windows_and_billing_routes() {
         for adapter in adapter_descriptors().as_array().unwrap() {
+            let route = adapter["id"].as_str().unwrap();
+            let url = adapter["defaultBaseUrl"].as_str().unwrap();
+            let windows = direct_context_windows(route, url);
+            assert!(direct_context_windows(route, "https://proxy.example/v1").is_none());
             for preset in adapter["models"].as_array().unwrap() {
                 let id = preset["model"].as_str().unwrap();
                 let expected = match id {
@@ -933,6 +977,23 @@ mod tests {
                     _ => 512_000,
                 };
                 assert_eq!(preset["contextWindowTokens"], expected, "{id}");
+                let capacity = match (route, id) {
+                    ("custom", _) => None,
+                    ("openai-codex", _) => Some(872_000),
+                    ("openai", _) => Some(1_050_000),
+                    (_, "k3-256k" | "kimi-for-coding-highspeed") => Some(262_144),
+                    (
+                        "gemini" | "moonshot" | "moonshot-cn" | "kimi-coding"
+                        | "kimi-coding-global",
+                        _,
+                    ) => Some(1_048_576),
+                    _ => Some(1_000_000),
+                };
+                assert_eq!(
+                    windows.and_then(|map| map.get(id).copied()),
+                    capacity,
+                    "{route}/{id}"
+                );
                 if id == "glm-5.3-flashx" {
                     assert_eq!(adapter["billingModes"][0], "metered");
                 }

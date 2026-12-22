@@ -258,6 +258,9 @@ impl LocalAgentKernel {
         self.jobs
             .release_run(&request.session_id, &request.run_id)
             .map_err(|e| LocalAgentKernelError::new("managed_process_cleanup_failed", e))?;
+        #[cfg(windows)]
+        self.records
+            .release_windows_owners(&request.session_id, &request.run_id)?;
         self.release_run_containers(&request.session_id, &request.run_id)?;
         self.desktop
             .release_run(&request.session_id, &request.run_id)

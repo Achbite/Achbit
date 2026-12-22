@@ -10,7 +10,7 @@ Use the run's recorded target, shell and PATH, plus the project's build instruct
 | Test/build outputs | Plan `writablePaths` for specific output directories, not the project root. An empty list grants no project write directory to the workspace shell. |
 | Optional temporary scripts and logs | Session scratch space retains files across calls. Each shell call has its own temporary directory. |
 | Additional outside files | `requestFileAccess` with exact paths and a reason |
-| Tag entries in an ordinary bound repository (native Windows LPAC only) | Shell `requestFileAccess.gitMetadataWrite: ["refs/tags"]` plus a reason; user approval for this call only |
+| Git tags in an ordinary bound repository on native Windows | Shell `requestFileAccess.gitMetadataWrite: ["refs/tags"]` with a reason and approval for this call only. LPAC supports directory entry access. MXC supports creating one lightweight tag. |
 | Network in the sandbox | `requestNetworkPermission`; file scope stays unchanged |
 | Host execution | `requestHostPermission`; obtain approval before executing |
 
@@ -26,13 +26,13 @@ Workspace Shell is offline by default, including loopback access. Network grants
 
 On macOS, discovered commands contribute read-only access to their executable symlink chain. An entry inside an installed Node package also contributes that package's directory for sibling modules. This does not grant the enclosing `node_modules`, user home, writes or network. Other runtime dependencies retain the normal explicit file-access path. Normal runs and direct Debug tools use the same resolver.
 
-Native workspace Shell uses macOS `sandbox-exec`, Linux Bubblewrap or Windows LPAC. Select an independent execution target explicitly. For example, a configured WSL2 project runs through its Linux worker and Bubblewrap, which requires supported namespaces. WSL1 lacks this support. A native workspace limits local operations but does not provide a separate virtual machine. A controlled operation such as Debug Git fetch has its own policy and grants no additional Shell access.
+Native workspace Shell uses macOS `sandbox-exec`, Linux Bubblewrap or Windows LPAC by default. Windows also offers experimental MXC. Select an independent execution target explicitly. For example, a configured WSL2 project runs through its Linux worker and Bubblewrap, which requires supported namespaces. WSL1 lacks this support. A native workspace limits local operations but does not provide a separate virtual machine. A controlled operation such as Debug Git fetch has its own policy and grants no additional Shell access.
 
 An unknown execution target, inconsistent saved target or unavailable selected backend never authorizes a switch to another backend, target or Host. Resumed runs retain their recorded target. Changing project settings applies to new runs. Host and independent file tools retain their own permission checks.
 
 On macOS the environment check runs the selected shell with the production profile builder in a disposable project. It must read an allowed file, write an authorized output, fail to change a read-only file and fail to open a readable file outside the project. The Host verifies the samples and the current check's output after exit. Within a process, the environment revision, shell, PATH and file identities of both the shell and system launcher determine whether the result can be reused. If isolation cannot be confirmed, the workspace command does not launch. A report of `sandbox_apply: Operation not permitted` during this check can warrant checking restrictions on the parent process. Refresh the environment after resolving the cause.
 
-Windows enforces the actual token and required grants while each process is still suspended. A cached startup warning does not replace that call's result. The one-call Git tag grant requires native Windows LPAC.
+Windows LPAC checks the actual token and required grants while each process is still suspended. A cached startup warning does not replace that call's result.
 
 Native macOS and Windows workspace Shell records may carry `output.details.sandbox` (v1). `phase` and `operation` report the observed boundary; `networkGranted` describes the admission, not a connection. Starting a wrapper or resuming a Windows interpreter does not prove the first user instruction ran: `commandStarted` can be `unknown` even when an exit code is known. `processReaped`, `outputArchived` and `tempCleanup` describe only those resources, never rollback of files or revocation of persistent ACLs. Old records without these facts are not reclassified. Script errors, policy errors and unavailable backends remain distinct; stderr alone cannot identify the enforcing rule.
 
@@ -44,15 +44,34 @@ On macOS, `macos_git_tag_lock_reported` means that a standalone `git update-ref`
 
 Settings → Tool permissions → Execution environment selects PowerShell 7, Windows PowerShell or Git Bash. Automatic prefers PowerShell 7, then Windows PowerShell 5.1. An explicit choice does not silently fall back. `System32/bash.exe` is WSL, not Git Bash.
 
-In an **offline native Windows workspace** the packaged Kernel puts `libexec/workspace-git/bin` first for that process only. `Get-Command git.exe` identifies the executable; `git --version` distinguishes the `.achbit.1` build. It is the native local-command Git, not Git Bash or a transport/credential package. The workspace still has its isolated `HOME`: the user's Git config, SSH keys and credential store are not imported. Network-authorized workspace calls and explicitly approved Host calls retain their prepared PATH. No failure automatically moves work to another scope. A missing or redirected package component is an installation error, not a reason to run Git elsewhere.
+In an **offline native Windows workspace** the packaged Kernel puts `libexec/workspace-git/bin` first for that process only. `Get-Command git.exe` identifies the executable and `git --version` distinguishes the `.achbit.4` build. It provides local Git commands. Git Bash and network transports use separately installed tools. The workspace has an isolated `HOME` without the user's Git configuration, SSH keys or credential store. Network-authorized workspace calls and explicitly approved Host calls retain their prepared PATH. If a package component is missing or redirected, repair the installation. No failure automatically moves work to another scope.
 
 In automatic mode, the selector shows the detected shell name. After installing a shell, select **Refresh environment** to detect it.
+
+Both normal and Debug Windows builds offer a Windows workspace sandbox selector under Permissions. LPAC is the default. MXC applies to new native runs. An unavailable backend fails the call without switching backends. Existing runs keep the original backend on restore. A Host pinned by the Debug environment variable hides the selector. For an experimental Debug package with the [private MSYS2 runtime](../../third-party/windows-git/experiments/README.md), choose MXC and Git Bash and leave the Bash path empty. A custom path takes precedence. Installed Git Bash can fail during MSYS startup. WSL projects use their own Linux environment.
+
+On [affected Windows builds](https://github.com/microsoft/mxc/issues/1467), a program calling `SetCurrentDirectoryW` in a read-only workspace can receive error 5. Use PowerShell 7 `Set-Location -LiteralPath` or the private Bash `cd` before launching a new program. The native child starts in the selected directory. Neither method changes the system policy for an already running program.
+
+In a native MXC PowerShell 7 command you can also start one executable in a workspace subdirectory and keep the shell at its original location. Use an absolute executable path and pass each argument separately.
+
+```powershell
+Invoke-AchbitNative -WorkingDirectory 'src' -FilePath (Get-Command tool.exe).Source -ArgumentList @('check', 'file with spaces.txt')
+exit $LASTEXITCODE
+```
+
+The directory is relative to the original working directory or an absolute path beneath it. Parent traversal and junctions are rejected. The child inherits the same sandbox and console. If the tool changes directories again internally, it may still encounter [error 5](https://github.com/microsoft/mxc/issues/1823). This includes Git searching upward for its worktree. For Git, start from the repository root and use the supported `-C` forms below.
+
+In an ordinary worktree, packaged Git can use a verified subdirectory prefix for `git -C path rev-parse --show-prefix`, `ls-files`, `status`, [simple repository diffs and local config reads](../../third-party/windows-git/README.md) from the workspace root. Private Bash also handles these offline commands after `cd`. Use the real worktree root for other operations. This compatibility path excludes redirected or nested repositories, reparse points and aliases.
+
+MXC Debug accepts one-call terminal input through ConPTY. Output and error text share one terminal stream. An explicitly configured [local Debug proxy](../development.md) applies only to approved MXC network calls. An unavailable proxy does not trigger a direct retry.
+
+For a new lightweight tag, request only `gitMetadataWrite: ["refs/tags"]` with a reason on an offline, non-terminal workspace read call. Use exactly `git tag NAME COMMIT` or `git update-ref refs/tags/NAME COMMIT 0000000000000000000000000000000000000000`. Use a full 40-digit hexadecimal commit ID and a single ASCII name of up to 128 characters starting with a letter or digit. Letters, digits, periods, underscores and hyphens are allowed subject to Git and Windows filename rules. MXC presents the exact tag and lock paths for a single decision. The kernel validates the object offline and creates only that ref. Existing loose or packed tags, lock conflicts, missing objects, expressions and additional permissions stop the operation. This limited transaction does not support hooks, reflogs, signing or shared Git directories.
 
 Use the recorded shell dialect. PowerShell 5.1 has no `&&` / `||`; after a native command, capture `$LASTEXITCODE` and explicitly return it. Achbit runs PowerShell scripts as temporary UTF-8 files without changing machine execution policy.
 
 The recorded `workspaceSandbox` status checks basic startup of the selected Windows shell inside LPAC. Changing the selected shell or refreshing the environment repeats the check. **Check Windows support** also checks the platform's LPAC launch support. Neither check establishes that every child tool or service is compatible. For `*_workspace_sandbox_unavailable`, inspect `workspaceSandbox.reason` and the command's actual error.
 
-A workspace Shell may request the **existing** `.git/refs/tags` directory of its selected ordinary repository. The user reviews the exact command and tag directory for this call; this is directory-entry access, not authorization for just one ref name. Other refs, objects, config, hooks, root lock files (`index.lock`, `FETCH_HEAD`) and redirected/shared metadata are not included. Network requires its own decision. This does not establish that the installed Git can resolve its current directory, or that fetch/commit/push work.
+On LPAC a workspace Shell may request the **existing** `.git/refs/tags` directory of its selected ordinary repository. The user reviews the exact command and tag directory for this call. Entry access applies to the entire tag directory. Other refs, objects, config, hooks, root lock files (`index.lock`, `FETCH_HEAD`) and redirected/shared metadata are not included. Network requires its own decision. This does not establish that the installed Git can resolve its current directory, or that fetch/commit/push work.
 
 `windows_git_cwd_reported` preserves the process's failure to resolve its working directory on the two native read probes and on a standalone `git update-ref refs/tags/<literal-name> <full-object-id>`. This reports Git's exact error, not an ACL decision. A matching access-denied error while creating that literal tag's lock is reported separately as `windows_git_tag_lock_reported`; it is not evidence of a particular ACL rule. Scripts, pipelines, truncated results, lock contention, and a bare exit 128 are not classified from that alone. The original stderr and native exit code are retained. `windows_msys_init_reported` preserves the distinct MSYS startup report. Neither proves a denied metadata write. The startup probe requires a marker emitted by the selected interpreter, not merely a zero launcher exit.
 
@@ -65,6 +84,10 @@ Some native tools require Windows object namespaces that LPAC does not expose. S
 Project → Manage workspace → Runtime shell: select WSL, the distribution, and its installed Linux `achbit-kernel` executable, for example `/opt/achbit/achbit-kernel`. The distribution, compatible Linux worker and files must already exist; a Windows `.exe` is not a Linux worker.
 
 Filesystem tools and Bash use that distribution. Windows paths are translated; WSL UNC paths must belong to it. Conversation and permissions remain with the original Host. Missing workers or paths are errors, not permission to install WSL, move files or use native execution instead.
+
+Offline workspace shells omit the HTTP, HTTPS, ALL and NO proxy variables in both cases. With network approval, a Windows Host can pass proxy names to WSL Bash through per-process [WSLENV mappings](https://learn.microsoft.com/en-us/windows/wsl/filesystems#share-environment-variables-between-windows-and-wsl-with-wslenv). Existing mappings take precedence. Automatic forwarding accepts HTTP(S) and SOCKS endpoints without embedded credentials, paths, queries or fragments. `NO_PROXY` carries the bypass list. Distribution settings and explicit user mappings also apply. Network approval is independent of file access.
+
+In [WSL mirrored mode](https://learn.microsoft.com/en-us/windows/wsl/networking#mirrored-mode-networking), a Windows proxy and WSL service can communicate over IPv4 loopback. In NAT mode, supply an endpoint reachable from the distribution. Achbit does not rewrite loopback to a gateway, open firewall ports or create a system-wide relay. Native MXC has a separate loopback policy. A Windows proxy variable alone does not grant a connection to a Host listener.
 
 ## Docker test environments
 

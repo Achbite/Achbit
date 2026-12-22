@@ -991,6 +991,33 @@ pub(crate) struct PreparedCatalogBinding {
     binding_ref: String,
 }
 
+pub(crate) fn builtin_failure(
+    invocation_id: &str,
+    error: achbit_kernel_abi::KernelError,
+) -> KernelToolExecutionResult {
+    let (code, output) = match &error {
+        achbit_kernel_abi::KernelError::Structured {
+            code,
+            stage,
+            details,
+            ..
+        } => (
+            (*code).to_string(),
+            json!({"stage":stage,"details":details}),
+        ),
+        _ => ("tool_execution_failed".to_string(), Value::Null),
+    };
+    KernelToolExecutionResult {
+        invocation_id: invocation_id.to_string(),
+        outcome: KernelToolExecutionOutcome::Failed,
+        output,
+        error: Some(KernelToolExecutionFailure {
+            code,
+            message: error.to_string(),
+        }),
+    }
+}
+
 impl PreparedCatalogBinding {
     fn entry(&self) -> &CatalogToolEntry {
         let name = self
@@ -1380,29 +1407,7 @@ impl PreparedCatalogBinding {
                         }
                         _ => result,
                     })
-                    .or_else(|error| {
-                        let (code, output) = match &error {
-                            achbit_kernel_abi::KernelError::Structured {
-                                code,
-                                stage,
-                                details,
-                                ..
-                            } => (
-                                (*code).to_string(),
-                                json!({"stage": stage, "details": details}),
-                            ),
-                            _ => ("tool_execution_failed".to_string(), Value::Null),
-                        };
-                        Ok(KernelToolExecutionResult {
-                            invocation_id: invocation_id.to_string(),
-                            outcome: KernelToolExecutionOutcome::Failed,
-                            output,
-                            error: Some(KernelToolExecutionFailure {
-                                code,
-                                message: error.to_string(),
-                            }),
-                        })
-                    })
+                    .or_else(|error| Ok(builtin_failure(invocation_id, error)))
             }
             (
                 ToolExecutorBinding::Product(product),

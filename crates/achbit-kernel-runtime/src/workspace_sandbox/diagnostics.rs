@@ -32,6 +32,9 @@ pub(crate) struct Trace<'a> {
     operation: &'static str,
     command_started: &'static str,
     network_granted: bool,
+    #[cfg(all(windows, feature = "windows-mxc"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mxc_probe: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_error: Option<NativeError>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,6 +81,8 @@ impl<'a> Trace<'a> {
             operation: "resolveBackend",
             command_started: "no",
             network_granted: network,
+            #[cfg(all(windows, feature = "windows-mxc"))]
+            mxc_probe: None,
             native_error: None,
             process_reaped: None,
             observed_exit: None,
@@ -86,8 +91,13 @@ impl<'a> Trace<'a> {
         }
     }
     pub(crate) fn native(network: bool) -> Self {
-        let mut trace = Self::selected(super::native_backend_id(), network);
-        trace.actual_backend = Some(super::native_backend_id());
+        Self::prepared(super::native_backend_id(), network)
+    }
+    pub(crate) fn prepared(id: &'a str, network: bool) -> Self {
+        let mut trace = Self::selected(id, network);
+        if id == super::native_backend_id() {
+            trace.actual_backend = Some(id);
+        }
         trace.at(Phase::Launch, "prepare");
         trace
     }
@@ -98,6 +108,7 @@ impl<'a> Trace<'a> {
     /// Creation of sandbox-exec, or even resumption of the LPAC interpreter, is
     /// not a handshake from the user's script. Output/exit status is not one either.
     pub(crate) fn launched(&mut self) {
+        self.actual_backend = Some(self.selected_backend);
         self.at(Phase::Run, "wait");
         self.command_started = "unknown";
     }
@@ -201,7 +212,7 @@ impl<'a> Trace<'a> {
         {
             match self.selected_backend {
                 #[cfg(any(windows, test))]
-                "windows-lpac" => windows_program::report(&result),
+                "windows-lpac" | "windows-mxc" => windows_program::report(&result),
                 #[cfg(any(target_os = "macos", test))]
                 "sandbox-exec" => program::macos_report(&result),
                 _ => None,

@@ -63,6 +63,47 @@ impl UnconfirmedResource {
 }
 
 impl LocalAgentJournal {
+    /// A cold process feed can have an empty revision map. Only the latest
+    /// durable snapshot of this exact launch may supply its next revision.
+    #[cfg(any(windows, test))]
+    pub(crate) fn active_workspace_revisions(
+        &self,
+        session: &str,
+        run: &str,
+    ) -> Result<std::collections::HashMap<ManagedJobIdentity, u64>, LocalAgentStoreError> {
+        let db = self.lock()?;
+        let mut query=db.prepare(
+            "WITH snapshots AS (
+                SELECT sequence,call_id,CASE event_type
+                    WHEN 'process.updated' THEN json_extract(payload_json,'$.job')
+                    ELSE json_extract(payload_json,'$.record.output.job') END AS job
+                FROM session_events WHERE session_id=?1 AND run_id=?2
+                  AND event_type IN ('tool.completed','process.updated')
+             ), latest AS (
+                SELECT job,call_id,row_number() OVER (PARTITION BY job->>'jobId' ORDER BY sequence DESC) AS n
+                FROM snapshots WHERE json_valid(job)
+             )
+             SELECT job->>'jobId',call_id,job->>'attemptId',job->>'revision' FROM latest
+             WHERE n=1 AND job->>'status'='active' AND job->>'sessionId'=?1 AND job->>'runId'=?2
+               AND job->>'callId'=call_id AND job->>'attemptId' IS NOT NULL
+               AND json_type(job,'$.revision')='integer' AND job->>'revision'>0")
+            .map_err(sql_error("session_cleanup_facts_read_failed"))?;
+        let rows = query
+            .query_map(params![session, run], |row| {
+                Ok((
+                    ManagedJobIdentity {
+                        job_id: row.get(0)?,
+                        call_id: row.get(1)?,
+                        attempt_id: row.get(2)?,
+                    },
+                    row.get::<_, i64>(3)? as u64,
+                ))
+            })
+            .map_err(sql_error("session_cleanup_facts_read_failed"))?;
+        rows.collect::<Result<_, _>>()
+            .map_err(sql_error("session_cleanup_facts_read_failed"))
+    }
+
     /// Snapshot exact previous-owner identities under the Host root lease. The last
     /// field distinguishes runs already finishing from runs that still need an admitted stop.
     pub(crate) fn unfinished_catalogs(

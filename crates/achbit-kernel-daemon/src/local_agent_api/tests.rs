@@ -189,6 +189,7 @@ fn provider_runtime(
         model: "test-model".to_string(),
         context_window_tokens: 4_096,
         context_target_tokens: None,
+        max_input_tokens: None,
         minimum_output_tokens: None,
         max_output_tokens: 512,
         api_surface,

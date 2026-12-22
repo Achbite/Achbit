@@ -121,16 +121,16 @@ pub(crate) fn verify_probe(result: &KernelToolExecutionResult) -> Result<(), Str
         return Ok(());
     }
     if report(result) == Some(MSYS) {
-        return Err(format!("Git Bash startup check failed in Windows LPAC (exit {}, MSYS reported NtCreateDirectoryObject: 0xC0000022). The check script did not produce its marker. Check the selected Git Bash installation or explicitly choose an already configured WSL project; no target or permission was changed.", out["exitCode"]));
+        return Err(format!("Git Bash startup check failed in the Windows workspace sandbox (exit {}, MSYS reported NtCreateDirectoryObject: 0xC0000022). The check script did not produce its marker. Check the selected Git Bash installation or explicitly choose an already configured WSL project; no target or permission was changed.", out["exitCode"]));
     }
     if out["success"] == true {
         return Err(
-            "Selected Windows LPAC shell exited without confirming the startup check script."
+            "Selected Windows workspace shell exited without confirming the startup check script."
                 .into(),
         );
     }
     Err(format!(
-        "Selected Windows LPAC shell failed its startup check (exit {}): {}; {}{}",
+        "Selected Windows workspace shell failed its startup check (exit {}): {}; {}{}",
         out["exitCode"],
         result
             .error

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-build the local-only Git used by offline Windows LPAC shells. This script
+# Cross-build the local-only Git used by offline Windows workspace shells. This script
 # and BOTH input archives also accompany the resulting executable in the product.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -37,7 +37,7 @@ make -s -C "$work/zlib" -j"$jobs" -f win32/Makefile.gcc PREFIX="$cross" libz.a
 cd "$work/git"
 # Extracted sources have no Git metadata. Never derive identity from another checkout.
 git apply --check --whitespace=error "$out/source/verified-cwd.patch"; git apply "$out/source/verified-cwd.patch"
-printf '%s\n' '2.56.1.windows.2.achbit.1' > version
+printf '%s\n' '2.56.1.windows.2.achbit.5' > version
 make -s -j"$jobs" uname_S=MINGW uname_M=x86_64 uname_R=3 MSYSTEM= MINGW_PREFIX=/mingw64 prefix=/mingw64 \
   CC="${cross}gcc" AR="${cross}ar" RC="${cross}windres -O coff" \
   CFLAGS="-O2 -I$work/zlib -ffile-prefix-map=$work=source" LDFLAGS="-L$work/zlib -static -static-libgcc -Wl,--no-insert-timestamp" \

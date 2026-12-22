@@ -8,7 +8,7 @@ import { modelReasoningEfforts, modelThinkingModes } from '@achbit/protocol';
 import { t } from '../../../i18n';
 import { useInterfaceReloadGuard } from '../../../services/interfaceReload';
 import { useEffect, useId, useRef, useState } from 'react';
-import type { LlmProviderProfile, ProviderAdapterDescriptor } from '@achbit/protocol';
+import type { ConnectionSummary, LlmProviderProfile, ProviderAdapterDescriptor } from '@achbit/protocol';
 import { patchLlmProfiles, probeLlmProfile } from '../../../services/apiClient';
 import { reconcileSettingFields } from '../settingDraft';
 import { useModelLanguage, requireServiceData, asServiceError } from './modelServiceSettings';
@@ -35,8 +35,9 @@ export function selectNewModelPreset(profile: LlmProviderProfile, adapter: Provi
   return { ...preset, id: profile.id, connectionId: profile.connectionId, name };
 }
 
-export default function ModelEditor({ profile, adapter, defaultId, onSaved, onRemove, reveal = false, onBusyChange }: {
+export default function ModelEditor({ profile, adapter, contextWindows, defaultId, onSaved, onRemove, reveal = false, onBusyChange }: {
   profile: LlmProviderProfile; adapter: ProviderAdapterDescriptor; defaultId?: string;
+  contextWindows?: ConnectionSummary['contextWindows'];
   onSaved(): Promise<void>; onRemove?(): void; reveal?: boolean; onBusyChange?(busy: boolean): void;
 }) {
   const { language } = useModelLanguage();
@@ -113,6 +114,21 @@ export default function ModelEditor({ profile, adapter, defaultId, onSaved, onRe
   };
   const contextId = useId();
   const contextLabel = t(language, 'settings.modelEditor.contextWindow');
+  const capacity = contextWindows?.[draft.model];
+  const target = Math.min(draft.contextWindowTokens ?? 2, typeof capacity === 'number' ? capacity : Infinity);
+  const contextHint = () => {
+    if (typeof capacity !== 'number' || !draft.contextWindowTokens) return t(language, 'settings.modelEditor.accountLimits');
+    const values = { capacity: capacity.toLocaleString(language), target: target.toLocaleString(language) };
+    const window = draft.contextWindowTokens > capacity
+      ? t(language, 'settings.modelEditor.cappedWindow', values)
+      : t(language, 'settings.modelEditor.workingWindow', values);
+    if (adapter.id === 'openai-codex' && draft.maxOutputTokens && target > draft.maxOutputTokens) {
+      return window + ' · ' + t(language, 'settings.modelEditor.fixedPressure', {
+        output: draft.maxOutputTokens.toLocaleString(language), pressure: (target - draft.maxOutputTokens).toLocaleString(language),
+      });
+    }
+    return window + ' · ' + t(language, 'settings.modelEditor.accountLimits');
+  };
   const efforts = modelReasoningEfforts(selected, adapter.id);
   const thinkingModes = modelThinkingModes(selected, adapter.id);
   const unsupportedEffort = selected.reasoningEffort !== undefined && !efforts.includes(selected.reasoningEffort);
@@ -164,7 +180,7 @@ export default function ModelEditor({ profile, adapter, defaultId, onSaved, onRe
           <div className="model-context-row">
             <div>
               <label htmlFor={contextId}>{contextLabel}</label>
-              <SettingsDescription id={`${contextId}-hint`}>{t(language, 'settings.modelEditor.accountLimits')}</SettingsDescription>
+              <SettingsDescription id={`${contextId}-hint`}>{contextHint()}</SettingsDescription>
             </div>
             <div>
               <ConfirmedNumberInput key={presetRevision} id={contextId} aria-describedby={`${contextId}-hint`} name="contextWindowTokens"
@@ -172,7 +188,7 @@ export default function ModelEditor({ profile, adapter, defaultId, onSaved, onRe
                 onCommit={contextWindowTokens => choose({ contextWindowTokens })} onDraftChange={value => set('contextWindowTokens', value)} />
             </div>
           </div>
-          <label>{t(language, 'settings.modelEditor.maximumOutput')}{numeric('maxOutputTokens', t(language, 'settings.modelEditor.maximumOutput'), { min: 1, max: (draft.contextWindowTokens ?? 2) - 1, required: true })}</label>
+          <label>{t(language, 'settings.modelEditor.maximumOutput')}{numeric('maxOutputTokens', t(language, 'settings.modelEditor.maximumOutput'), { min: 1, max: target - 1, required: true })}</label>
           <label>{t(language, 'settings.modelEditor.webSearch')}<NativeSelect disabled={selected.kind !== 'responses'}  value={selected.hostedWebSearch ?? ''} onChange={event => void choose({ hostedWebSearch: event.target.value ? 'web_search' : undefined })}><option value="">{t(language, 'settings.modelEditor.off')}</option><option value="web_search">{t(language, 'settings.modelEditor.providerSearch')}</option></NativeSelect>{selected.kind !== 'responses' && <SettingsDescription>{t(language, 'settings.modelEditor.searchUnavailable')}</SettingsDescription>}</label>
           <label>{t(language, 'settings.modelEditor.imageInput')}<NativeSelect value={selected.imageInput === undefined ? '' : String(selected.imageInput)} onChange={event => void choose({ imageInput: event.target.value === '' ? undefined : event.target.value === 'true' })}><option value="">{t(language, 'settings.modelEditor.modelPreset')}</option><option value="true">{t(language, 'settings.modelEditor.supported')}</option><option value="false">{t(language, 'settings.modelEditor.unsupported')}</option></NativeSelect></label>
           <label>{t(language, 'settings.modelEditor.pdfInput')}<NativeSelect disabled={selected.kind !== 'openaiCompatible'}

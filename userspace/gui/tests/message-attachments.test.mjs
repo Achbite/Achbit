@@ -103,7 +103,10 @@ test('compact sent attachments keep localized annotation labels, original file a
     const html = renderToStaticMarkup(tree);
     assert.doesNotMatch(html, /<textarea|commentary/);
     assert.match(html, /Notes.txt/);
-    assert.match(html, /TXT/);
+    assert.match(html, /local-agent__attachment-scroll/);
+    assert.match(html, /attachment-card--compact/);
+    assert.match(html, /<small>TXT · 100/);
+    assert.doesNotMatch(html, /attachment-card__page|attachment-card__remove/);
     await findReactElement(tree, node => node.props.openIdentity?.['data-ui-target'] === directory.referenceId).props.onClick();
     await findReactElement(tree, node => node.props.openIdentity?.['data-ui-target'] === file.referenceId).props.onClick();
   }

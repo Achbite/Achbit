@@ -1,5 +1,8 @@
 WITH selected AS (
-    SELECT m.value AS item,e.payload_json AS receipt FROM journal.session_events e, json_each(e.payload_json,'$.messages') m
+    SELECT m.value AS item,e.payload_json AS receipt FROM journal.session_events e, json_each(CASE WHEN json_type(e.payload_json,'$.messages')='object'
+            THEN achbit_context(e.payload_json,e.sequence,(SELECT b.payload_json FROM journal.session_events b
+              WHERE b.session_id=e.session_id AND b.sequence=json_extract(e.payload_json,'$.messages.baseV1') AND b.event_type='context.composed'))
+            ELSE e.payload_json END,'$.messages') m
     WHERE e.session_id=?1 AND e.run_id=?2 AND e.sequence=?3 AND e.event_type='context.composed' AND m.key=?4
 )
 SELECT json_object('content',CASE WHEN json_extract(receipt,'$.purpose')='approvalReview' THEN

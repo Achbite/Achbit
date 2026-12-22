@@ -138,6 +138,7 @@ pub(crate) fn invoke_workspace_shell(
             "Sandbox backend requires an admitted workspace Shell".into(),
         ));
     }
+    let backend = workspace_backend(&request.context);
     let mut result = invoke_shell(
         request.invocation,
         request.context,
@@ -145,9 +146,18 @@ pub(crate) fn invoke_workspace_shell(
         request.execution_path,
         request.temporary_root,
     )?;
-    result.output["sandboxBackend"] =
-        serde_json::json!(crate::workspace_sandbox::native_backend_id());
+    result.output["sandboxBackend"] = serde_json::json!(backend);
     Ok(result)
+}
+
+fn workspace_backend(_context: &KernelToolExecutionContext) -> &'static str {
+    #[cfg(all(windows, feature = "windows-mxc"))]
+    if _context.file_access.sandbox_backend.as_deref()
+        == Some(crate::workspace_sandbox::windows_mxc::ID)
+    {
+        return crate::workspace_sandbox::windows_mxc::ID;
+    }
+    crate::workspace_sandbox::native_backend_id()
 }
 
 fn invoke_shell(
@@ -161,7 +171,10 @@ fn invoke_shell(
     let invocation_id = invocation.id.clone();
     let native_workspace =
         cfg!(any(windows, target_os = "macos")) && scope == Some(KernelExecutionScope::Workspace);
-    let mut trace = Trace::native(context.file_access.network_access);
+    let mut trace = Trace::prepared(
+        workspace_backend(&context),
+        context.file_access.network_access,
+    );
     let process_scope_id = new_process_scope_id();
     let mut temporary =
         AgentShellTempDir::create(temporary_root, &process_scope_id).map_err(|error| {
@@ -255,14 +268,32 @@ fn invoke_shell_in_temp(
     let cwd = prepared_process_cwd(&context, &workspace_root)?;
     let shell = selected_shell(selected, tool_name)?;
 
-    // LPAC owns the Windows workspace console, even when stdin is supplied.
+    // The selected Windows sandbox owns the workspace console, even when stdin is supplied.
     let pty = terminal_stdin
         .filter(|_| !(cfg!(windows) && scope == KernelExecutionScope::Workspace))
         .map(|input| terminal::open().map(|pair| (pair, input)))
         .transpose()?;
     let uses_pty = pty.is_some();
     let terminal = terminal_stdin.is_some();
-    let arguments = prepare_script_arguments(shell, command_text, temporary, terminal)?;
+    let script = command_text;
+    #[cfg(all(windows, feature = "windows-mxc"))]
+    let mxc_script;
+    #[cfg(all(windows, feature = "windows-mxc"))]
+    let script = if execution_scope == "workspace"
+        && shell.tool == "powershell"
+        && workspace_backend(&context) == crate::workspace_sandbox::windows_mxc::ID
+    {
+        mxc_script = [
+            crate::workspace_sandbox::windows_mxc::POWERSHELL_CWD,
+            crate::workspace_sandbox::windows_mxc::POWERSHELL_NATIVE,
+            script,
+        ]
+        .concat();
+        &mxc_script
+    } else {
+        script
+    };
+    let arguments = prepare_script_arguments(shell, script, temporary, terminal)?;
     trace.at(Phase::Policy, "writeScope");
     let prepared_command = prepare_shell_command(
         &arguments,

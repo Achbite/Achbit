@@ -1,9 +1,9 @@
 import { BrowserChrome } from './BrowserChrome';
-import { browserOverlaySelector, measureBrowserSurface } from './nativeBrowserLayout';
+import { browserLayoutActivation, browserOverlaySelector, measureBrowserSurface } from './nativeBrowserLayout';
 import { NativeBrowserControl } from './NativeBrowserControl';
 import { t } from '../../i18n';
 import { useUiLanguage } from '../../useUiLanguage';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import {
   nativeBrowserCommand,
   nativeHostBinding,
@@ -18,6 +18,7 @@ import { type BrowserAnnotation, type BrowserReviewEdit } from './browserReview'
 export function NativeBrowserPreview({
   sessionId,
   active,
+  activation = null,
   onClosed,
   onRequestClose,
   onReady,
@@ -27,6 +28,7 @@ export function NativeBrowserPreview({
 }: {
   sessionId: string;
   active: boolean;
+  activation?: NativePage | null;
   onClosed(): void;
   onRequestClose(): Promise<void>;
   onReady(page: NativePage, binding: NativeHostBinding): void;
@@ -64,26 +66,28 @@ export function NativeBrowserPreview({
       ...input,
     });
   };
-  const updateLayout = useCallback(async () => {
+  const activationId = page ? browserLayoutActivation(page, activation) : 0;
+  // Read the latest committed activation without restarting a review in progress.
+  const updateLayout = useEffectEvent(async () => {
     const current = owner.current;
     if (!surface.current || !current) return null;
     const layout = measureBrowserSurface(surface.current, active, current.supportsChatOverlay);
-    const key = JSON.stringify([layout, current.page.surface.activationId]);
+    const key = JSON.stringify([layout, activationId]);
     if (current.layoutKey === key && current.pending) return current.pending;
     current.layoutKey = key;
     const input = { action: 'layout', previewId: current.page.previewId, ...layout,
       surfaceGeneration: current.page.surface.generation, sequence: ++current.sequence,
-      activationId: current.page.surface.activationId };
+      activationId };
     const next = nativeBrowserCommand<NativePage>(current.binding, input);
     current.pending = next;
     try { return await next; }
     catch (error) { if (current.pending === next) current.layoutKey = undefined; throw error; }
-
-  }, [active]);
+  });
   useEffect(() => {
     let ended = false;
     const create = async () => {
       const binding = await nativeHostBinding();
+      if (ended) return;
       if (!binding) throw new Error('Native browser requires the desktop GUI Host.');
       binding.sessionId = sessionId;
       const page = await nativeBrowserCommand<NativePage & { surface: { supportsChatOverlay?: boolean } }>(
@@ -178,13 +182,6 @@ export function NativeBrowserPreview({
       attributes: true,
       attributeFilter: ['open', 'aria-modal', 'class', 'hidden', 'style', 'data-native-overlay'],
     });
-    const activate = (event: Event) => {
-      const next = (event as CustomEvent<NativePage>).detail;
-      if (next.previewId !== owner.current?.page.previewId) return;
-      owner.current.page.surface.activationId = next.surface.activationId;
-      layout();
-    };
-    window.addEventListener('achbit:browser-layout', activate);
     window.addEventListener('resize', layout);
     window.addEventListener('scroll', onScroll, true);
     layout();
@@ -193,11 +190,10 @@ export function NativeBrowserPreview({
       cancelAnimationFrame(scheduled);
       resize.disconnect();
       mutations.disconnect();
-      window.removeEventListener('achbit:browser-layout', activate);
       window.removeEventListener('resize', layout);
       window.removeEventListener('scroll', onScroll, true);
     };
-  }, [page?.previewId, page?.status, active, updateLayout]);
+  }, [page?.previewId, page?.status, active, activationId]);
   const act = async (action: Record<string, unknown>) => {
     setBusy(true);
     setError(null);
@@ -281,7 +277,7 @@ export function NativeBrowserPreview({
       ended = true; exitReview.current = null; clearTimeout(timer); setRetryReview(null);
       void readReview.stop().catch(console.error);
     };
-  }, [reviewing, active, sessionId, previewId, page?.previewId, page?.status, language, reviewOptions, updateLayout]);
+  }, [reviewing, active, sessionId, previewId, page?.previewId, page?.status, language, reviewOptions]);
   return (
     <section className="native-browser-preview" data-chat-overlay={owner.current?.supportsChatOverlay}>
       <BrowserChrome page={page} active={active} busy={busy} language={language} reviewing={reviewing}

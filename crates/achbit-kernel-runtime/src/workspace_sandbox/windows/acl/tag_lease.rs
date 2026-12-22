@@ -3,6 +3,10 @@
 use super::*;
 use crate::file_access::GitTagGrant;
 use std::fmt::Write;
+#[cfg(feature = "windows-mxc")]
+mod transaction;
+#[cfg(feature = "windows-mxc")]
+pub(crate) use transaction::TagTransaction;
 
 pub(in super::super) fn call_name() -> Result<String, String> {
     let mut id = windows_sys::core::GUID::default();
@@ -104,6 +108,7 @@ pub fn capture_tag_grant(metadata: &Path) -> Result<GitTagGrant, String> {
     Ok(GitTagGrant {
         metadata: metadata.to_owned(),
         directory_ids,
+        creation: None,
     })
 }
 
@@ -118,6 +123,11 @@ impl TagLease {
         token: HANDLE,
         state: &State,
     ) -> Result<Self, String> {
+        if grant.creation.is_some() {
+            return Err(
+                "A create-only tag transaction cannot become an LPAC directory lease".into(),
+            );
+        }
         let (pins, ids) = pin(&grant.metadata, true)?;
         if ids != grant.directory_ids {
             return Err("The approved tag directory identity changed".into());
@@ -128,7 +138,7 @@ impl TagLease {
             propagate: false,
         };
         let lease = Self { pins, entry };
-        let _lock = AclLock::acquire()?;
+        let _lock = AclLock::acquire_for_launch(state.cancellation.as_ref())?;
         // Ledger first: after an unclean worker exit this unique SID is never
         // issued again, and reset can remove its residual ACE. No broad restore.
         state.record(lease.entry.clone())?;

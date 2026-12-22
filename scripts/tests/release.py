@@ -481,6 +481,48 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.receipt()['stages'][-1]['name'], 'upload-draft')
 
 
+class AppImageToolTests(unittest.TestCase):
+    def test_interrupted_download_resumes_without_executing_unverified_bytes(self):
+        with tempfile.TemporaryDirectory(prefix='achbit-tool-') as directory:
+            root = Path(directory)
+            write(root, 'bin/sleep', '#!/bin/sh\nexit 0\n').chmod(0o755)
+            write(root, 'bin/curl', r'''#!/bin/bash
+set -eu
+[[ " $* " == *" --continue-at - "* ]] || exit 41
+while [[ "$1" != --output ]]; do shift; done
+partial=$2
+if [[ ! -s "$partial" ]]; then
+    printf '#!/bin/sh\ntouch executed\n' > "$partial"
+elif [[ -f online ]]; then
+    echo resumed >> "$partial"
+    exit 0
+fi
+echo 'transfer timed out' >&2
+exit 28
+''').chmod(0o755)
+            env = {**os.environ, 'CARGO_TARGET_DIR': str(root / 'target'),
+                   'PATH': f'{root}/bin:{os.environ["PATH"]}'}
+
+            def launch():
+                return subprocess.run(['bash', ROOT / 'scripts/appimagetool.sh', '--version'],
+                                      cwd=root, env=env, capture_output=True, text=True)
+
+            failed = launch()
+            self.assertEqual(failed.returncode, 28, failed.stderr)
+            self.assertIn('transfer timed out', failed.stderr)
+            partial, = (root / 'target').rglob('*.part')
+            self.assertFalse(os.access(partial, os.X_OK))
+            self.assertFalse(partial.with_suffix('').exists())
+
+            (root / 'online').touch()
+            corrupt = launch()
+            self.assertIn('SHA-256 mismatch', corrupt.stderr)
+            self.assertNotEqual(corrupt.returncode, 0)
+            self.assertFalse(partial.exists())
+            self.assertFalse(partial.with_suffix('').exists())
+            self.assertFalse((root / 'executed').exists())
+
+
 class AppImageRuntimeTests(unittest.TestCase):
     def test_linux_producer_passes_cached_runtime_to_appimagetool(self):
         with tempfile.TemporaryDirectory(prefix='achbit-appimage-') as directory:

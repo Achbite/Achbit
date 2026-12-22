@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -97,6 +98,116 @@ class DevelopmentLanguageTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(expected, result.stderr)
                 self.assertEqual(result.stdout, '')
+
+
+MAKE_SOURCES = ('Makefile', 'rust-toolchain.toml', 'scripts/dev-language.sh', 'scripts/dev-preflight.sh')
+
+
+class DevelopmentContainerTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='achbit-dev-')
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.bin = self.home / 'bin'
+        self.bin.mkdir()
+        self.root = self.checkout('Developer Projects/协作 工作区')
+        self.make = shutil.which('make')
+        self.env = {'HOME': str(self.home), 'PATH': f'{self.bin}:{os.environ["PATH"]}',
+                    'ACHBIT_DEV_LANGUAGE': 'en-US'}
+        self.docker = self.bin / 'docker'
+        self.docker.write_text(r'''#!/bin/sh
+echo "$*" >> "$HOME/commands"
+case "$1 $2" in
+  'buildx version') test "$FIXTURE" != no-buildx ;;
+  'info --format')
+    if test "$FIXTURE" = offline; then echo 'fixture daemon unavailable' >&2; exit 1; fi
+    echo "${ENGINE_OS:-linux}" ;;
+  'container inspect')
+    case "$FIXTURE" in ours) pwd -P ;; other) echo /elsewhere ;; *) exit 1 ;; esac ;;
+  'container port') echo "127.0.0.1:$BOUND_PORT" ;;
+  *) exit 99 ;;
+esac
+''')
+        self.docker.chmod(0o755)
+
+    def checkout(self, name):
+        root = self.home / name
+        (root / 'scripts').mkdir(parents=True)
+        for source in MAKE_SOURCES:
+            shutil.copy2(ROOT / source, root / source)
+        return root
+
+    def run_make(self, *args, root=None):
+        return subprocess.run([self.make, '-s', *args], cwd=root or self.root, env=self.env,
+                              text=True, capture_output=True, timeout=10)
+
+    def settings(self, root, *args):
+        result = self.run_make('docker-info', '_validate_config', *args, root=root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return dict(line.split('=', 1) for line in result.stdout.splitlines())
+
+    def test_project_root_and_cache_names_survive_spaces_and_unicode(self):
+        scopes = set()
+        for root in (self.root, self.checkout('中文/项目'), self.checkout('one/Achbit'),
+                     self.checkout('two/Achbit')):
+            config = self.settings(root)
+            self.assertEqual(config['projectRoot'], str(root.resolve()))
+            self.assertEqual(config, self.settings(root))
+            for key in ('cargoTargetVolume', 'nodeModulesVolume'):
+                self.assertRegex(config[key], r'^[a-zA-Z0-9][a-zA-Z0-9_.-]+$')
+                self.assertNotIn(config[key], scopes)
+                scopes.add(config[key])
+        manual = self.settings(self.root, 'ACHBIT_CACHE_SCOPE=previous', 'VOL_NODE_MODULES=custom')
+        self.assertEqual(manual['cargoTargetVolume'], 'achbit-previous-cargo-target')
+        self.assertEqual(manual['nodeModulesVolume'], 'custom')
+
+    def test_signing_directory_inside_a_spaced_checkout_stays_forbidden(self):
+        result = self.run_make('_validate_config', f'ACHBIT_WINDOWS_SIGNING_DIR={self.root}/scripts')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('outside the checkout', result.stderr)
+
+    def test_preflight_stops_before_build_and_keeps_docker_diagnostics(self):
+        for env, expected in [({'FIXTURE': 'no-buildx'}, 'Buildx'),
+                              ({'FIXTURE': 'offline'}, 'fixture daemon unavailable'),
+                              ({'ENGINE_OS': 'windows'}, 'Linux containers'),
+                              ({'FIXTURE': 'other'}, 'CONTAINER_NAME')]:
+            with self.subTest(env=env), patch.dict(self.env, env):
+                result = self.run_make('shell')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+        commands = (self.home / 'commands').read_text().splitlines()
+        self.assertFalse(any(line.startswith(('build ', 'run ', 'rm ')) for line in commands))
+
+    def test_missing_host_tools_do_not_block_configuration_queries(self):
+        for tool in ['bash', 'awk', 'uname', 'pwd', 'cksum', 'echo', 'printf']:
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        self.env['PATH'] = str(self.bin)
+        result = self.run_make('docker-check', 'ACHBIT_BUILD_HOST_OS=Darwin')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Python 3', result.stderr)
+        self.docker.unlink()
+        info = self.run_make('docker-info')
+        self.assertEqual(info.returncode, 0, info.stderr)
+        result = self.run_make('shell', 'ACHBIT_DEV_LANGUAGE=zh-CN')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('安装带 Buildx 的 Docker', result.stderr)
+
+    def test_occupied_port_blocks_creation_but_allows_our_running_container(self):
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            port = str(listener.getsockname()[1])
+            option = 'ACHBIT_HOST_PORT=' + port
+            failed = self.run_make('shell', option)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn('127.0.0.1:' + port, failed.stderr)
+            self.assertIn('ACHBIT_HOST_PORT', failed.stderr)
+            self.assertNotIn('build --', (self.home / 'commands').read_text())
+            with patch.dict(self.env, FIXTURE='ours', BOUND_PORT=port):
+                reused = self.run_make('docker-check', option)
+                self.assertEqual(reused.returncode, 0, reused.stderr)
+        free = self.run_make('docker-check', option)
+        self.assertEqual(free.returncode, 0, free.stderr)
 
 
 class ProgramCleanupTests(unittest.TestCase):
@@ -431,7 +542,7 @@ class BuildTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         (self.root / 'scripts').mkdir()
-        for name in ['build.sh', 'Makefile', 'rust-toolchain.toml', 'scripts/source-identity.sh', 'scripts/dev-language.sh']:
+        for name in ('build.sh', 'scripts/source-identity.sh', *MAKE_SOURCES):
             shutil.copy2(ROOT / name, self.root / name)
         (self.root / 'scripts/step.py').write_text(STEP)
         (self.root / 'scripts/macos-build-bridge.py').write_text(STEP)
@@ -520,14 +631,16 @@ state = json.loads(state_path.read_text())
 args = sys.argv[1:]
 with (root / 'docker-calls.jsonl').open('a') as log:
     log.write(json.dumps(args) + '\n')
-if args[:2] == ['container', 'inspect']:
+if args == ['buildx', 'version']: print('fixture-buildx')
+elif args == ['info', '--format', '{{.OSType}}']: print('linux')
+elif args[:2] == ['container', 'inspect']:
     if not state['exists']: sys.exit(1)
     if '-f' in args:
         field = args[args.index('-f') + 1]
         if '.Mounts' in field and '/run/secrets/achbit-windows-signing' in field:
             source = state.get('signingSource', os.environ['ACHBIT_WINDOWS_SIGNING_DIR'])
             print(source + (':rw' if '.RW' in field and state.get('signingWritable') else ''))
-        elif '.Mounts' in field: print(root)
+        elif '.Mounts' in field or 'com.achbit.project.root' in field: print(root)
         elif '.Config.Env' in field:
             if state['host'] is not None: print('ACHBIT_BUILD_HOST_OS=' + state['host'])
         elif '.Image' in field: print('fixture-image')
@@ -607,6 +720,7 @@ else: sys.exit('Unexpected Docker invocation: ' + repr(args))
                 builds = [call for call in calls if call[0] == 'build']
                 self.assertEqual(len(builds), 1)
                 self.assertIn('ACHBIT_NODE_VERSION=22.22.4', builds[0])
+                self.assertLess(calls.index(['buildx', 'version']), calls.index(builds[0]))
                 self.assertLess(calls.index(builds[0]), next(i for i, call in enumerate(calls) if call[0] == 'exec'))
                 self.assertFalse(any(call[0] in ('rm', 'run') for call in calls))
 
@@ -763,13 +877,15 @@ class WindowsDebugPackageTests(unittest.TestCase):
                 stage = root / kind
                 args = SimpleNamespace(root=ROOT, stage=stage, platform='win64', native=native, shared=shared,
                                        node=root / 'node.exe', node_license=root / 'LICENSE', webview_loader=root / 'WebView2Loader.dll',
-                                       workspace_git=root / 'git-build')
+                                       workspace_git=root / 'git-build', workspace_msys2=None)
                 with patch.object(package.subprocess, 'run', side_effect=strip), patch.object(package, 'windows_tui_resources'), \
                         patch.dict(os.environ, {'ACHBIT_BUILD_KIND': kind, 'ACHBIT_BUILD_TIME': 'fixture'}):
                     package.assemble(args)
                 debug = kind == 'debug'
                 self.assertEqual((stage / 'libexec/workspace-git/bin/git.exe').read_bytes(), b'workspace Git')
                 self.assertTrue((stage / 'licenses/windows-workspace-git/verified-cwd.patch').is_file())
+                self.assertFalse((stage / 'libexec/workspace-msys2').exists())
+                self.assertFalse((stage / 'licenses/windows-workspace-msys2').exists())
                 self.assertFalse((stage / 'libexec/commands/git.exe').exists())
                 self.assertEqual((stage / 'Achbit-Debug.exe').exists(), debug)
                 self.assertEqual((stage / 'Achbit.exe').exists(), not debug)
@@ -793,6 +909,23 @@ class WindowsDebugPackageTests(unittest.TestCase):
                     self.assertIn('exit /b %errorlevel%', launcher)
                     self.assertIn('Achbit-Debug.exe', package.PROGRAM_ENTRIES)
                     self.assertIn('achbit-debug.cmd', package.PROGRAM_ENTRIES)
+
+            args.workspace_msys2 = root / 'msys2'
+            for name in ('usr/bin/bash.exe', 'usr/bin/msys-2.0.dll', 'etc/fstab', 'offline/git'):
+                write(args.workspace_msys2, 'runtime/' + name, name.encode())
+            write(args.workspace_msys2, 'source/README.md', b'private recipe')
+            for kind, mxc in (('normal', '1'), ('debug', '0'), ('debug', '1')):
+                args.stage = root / f'{kind}-msys2-{mxc}'
+                with self.subTest(kind=kind, mxc=mxc), patch.object(package.subprocess, 'run', side_effect=strip), \
+                        patch.object(package, 'windows_tui_resources'), patch.dict(os.environ, {
+                            'ACHBIT_BUILD_KIND': kind, 'ACHBIT_BUILD_TIME': 'fixture', 'ACHBIT_DEBUG_WINDOWS_MXC': mxc}):
+                    if kind == 'debug' and mxc == '1':
+                        package.assemble(args)
+                        self.assertTrue((args.stage / 'libexec/workspace-msys2/offline/git').is_file())
+                        self.assertTrue((args.stage / 'licenses/windows-workspace-msys2/README.md').is_file())
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'Windows MXC Debug'):
+                            package.assemble(args)
 
 
 class NativeMacArgumentsTests(unittest.TestCase):
@@ -1806,7 +1939,8 @@ class WindowsSigningTests(unittest.TestCase):
             write(root, 'git-build/bin/git.exe', pe.read_bytes())
             write(root, 'git-build/source/Git-COPYING', b'Source fixture')
             args = SimpleNamespace(root=ROOT, stage=stage, platform='win64', native=native, shared=shared,
-                                   node=pe, node_license=root / 'license', webview_loader=pe, workspace_git=root / 'git-build')
+                                   node=pe, node_license=root / 'license', webview_loader=pe, workspace_git=root / 'git-build',
+                                   workspace_msys2=None)
             with patch.dict(os.environ, {windows_signing.PROFILE_ENV: str(restored), 'ACHBIT_BUILD_KIND': 'normal',
                                          'ACHBIT_BUILD_TIME': 'fixture', 'ACHBIT_WINDOWS_TIMESTAMP_URL': ''}):
                 package.assemble(args, windows_signing.build_identity(required=True))

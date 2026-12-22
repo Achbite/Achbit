@@ -18,6 +18,7 @@ import { createDecisionActions } from './local-agent/decisionActions';
 import { uiEvents } from './uiEvents';
 import { ChildDeliveryIndex } from '../components/local-agent/childDeliveryIndex';
 import { writePosition } from './readingPosition';
+import { readStoredRuns, retainReadRuns, storeReadRuns } from './readRunMarkers';
 import { stillLocal } from './localInputs';
 import {
   getConversationCatalog,
@@ -154,6 +155,7 @@ export function createLocalAgentStore() {
   let statusFlight: { owner: number; promise: Promise<ConversationSessionStatus[] | null> } | null = null;
   function observeStatuses(set: StoreSet, owner: number, signal: AbortSignal) {
     if (statusFlight?.owner === owner) return statusFlight.promise;
+    const atRequest = store.getState().readRunMarkers;
     const promise: Promise<ConversationSessionStatus[] | null> = getConversationStatuses(signal).then(items => {
       if (generation !== owner || statusFlight?.promise !== promise) return null;
       set(state => {
@@ -161,8 +163,17 @@ export function createLocalAgentStore() {
           const current = state.sessionStatuses[item.sessionId];
           return [item.sessionId, current && current.revision > item.revision ? current : item];
         }));
-        if (state.statusError === null && JSON.stringify(sessionStatuses) === JSON.stringify(state.sessionStatuses)) return state;
-        return { sessionStatuses, statusError: null };
+        // The Host includes archived conversations in statuses. The sidebar omits them.
+        // A read made while this request was in flight may belong to a newer Session.
+        let listed: Set<string> | undefined;
+        const readRunMarkers = retainReadRuns(state.readRunMarkers, id => {
+          if (Object.hasOwn(sessionStatuses, id) || atRequest[id] !== state.readRunMarkers[id]) return true;
+          listed ??= new Set(state.catalog.sessions.map(session => session.id));
+          return listed.has(id);
+        });
+        if (readRunMarkers === state.readRunMarkers && state.statusError === null
+          && JSON.stringify(sessionStatuses) === JSON.stringify(state.sessionStatuses)) return state;
+        return { sessionStatuses, readRunMarkers, statusError: null };
       });
       return items;
     }).catch(error => {
@@ -245,6 +256,11 @@ export function createLocalAgentStore() {
     catalogStatus: 'pending',
     catalogWatchError: null,
     sessionStatuses: {},
+    readRunMarkers: readStoredRuns(),
+    markRunRead: (id, marker) => set(state => {
+      if (state.projection?.sessionId !== id || state.readRunMarkers[id] === marker) return state;
+      return { readRunMarkers: { ...state.readRunMarkers, [id]: marker } };
+    }),
     statusError: null,
     pluginCatalog: EMPTY_PLUGIN_CATALOG,
     projection: null,
@@ -739,6 +755,7 @@ export function createLocalAgentStore() {
   }
 
   store.subscribe((state, previous) => {
+    if (state.readRunMarkers !== previous.readRunMarkers) storeReadRuns(state.readRunMarkers);
     if (previous.sessionId && state.sessionId !== previous.sessionId) {
       for (const event of uiEvents.snapshot()) {
         if (event.sessionId === previous.sessionId && event.key.startsWith('agent-failure:')) uiEvents.dismiss(event.id);

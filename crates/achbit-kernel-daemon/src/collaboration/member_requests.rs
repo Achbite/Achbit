@@ -102,7 +102,10 @@ pub(super) fn read(db: &Connection, p: &str, v: &Value) -> R<Value> {
             'label',json_extract(m.value,'$.label'),'source',json_extract(m.value,'$.contributionKind'),
             'contributionId',json_extract(m.value,'$.contributionId'),'blocks',json(coalesce(json_extract(m.value,'$.blocks'),'[]')),
             'filesystemReferences',json(coalesce(json_extract(m.value,'$.filesystemReferences'),'[]')))
-        FROM journal.session_events e,json_each(e.payload_json,'$.messages') m WHERE e.session_id=? AND e.run_id=? AND e.sequence=? AND e.event_type='context.composed' AND m.key>=? ORDER BY m.key LIMIT ?",
+        FROM journal.session_events e,json_each(CASE WHEN json_type(e.payload_json,'$.messages')='object'
+            THEN achbit_context(e.payload_json,e.sequence,(SELECT b.payload_json FROM journal.session_events b
+              WHERE b.session_id=e.session_id AND b.sequence=json_extract(e.payload_json,'$.messages.baseV1') AND b.event_type='context.composed'))
+            ELSE e.payload_json END,'$.messages') m WHERE e.session_id=? AND e.run_id=? AND e.sequence=? AND e.event_type='context.composed' AND m.key>=? ORDER BY m.key LIMIT ?",
         params![s,r,composition,start,PAGE])?;
     let total = out["request"]["inputCount"].as_i64().unwrap_or(0);
     let end = start + messages.len() as i64;

@@ -284,12 +284,15 @@ function readItem(event: SessionEvent, summary: boolean, events: readonly Sessio
       : undefined;
     const usage = events.find((candidate) => candidate.type === 'context.updated'
       && candidate.payload.providerRequestId === receipt.providerRequestId);
+    const start = usage && receipt.purpose === 'agent' && events.find(candidate =>
+      candidate.type === 'run.started' && candidate.runId === event.runId);
+    const target = start && start.type === 'run.started' ? start.payload.runtimeSnapshot.provider.contextTargetTokens : undefined;
     return { ...base, providerRequestId: receipt.providerRequestId,
       data: textExcerpt(JSON.stringify(receipt), 20 * 1024),
       ...(detail && reviewInput ? { reviewInput } : {}),
       ...(detail && review ? { review: { sequence: review.sequence, ...review.payload } } : {}),
       ...(detail && resolution ? { resolution: { sequence: resolution.sequence, ...resolution.payload } } : {}),
-      usage: usage ? textExcerpt(JSON.stringify(usage.payload), 4000) : null };
+      usage: usage ? textExcerpt(JSON.stringify(target === undefined ? usage.payload : { ...usage.payload, contextTargetTokens: target }), 4000) : null };
   }
   return { ...base, data: textExcerpt(JSON.stringify(event.payload), 12 * 1024) };
 }

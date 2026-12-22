@@ -18,45 +18,6 @@ html, body, #root, .composer-pet {
 .composer-pet[data-pose="travel"] .composer-pet__actor { cursor: grabbing; }
 .composer-pet__view { filter: drop-shadow(0 1px 1px #22152436); }
 .composer-pet__zzz { right: -2px; }
-.pet-activity {
-  position: absolute;
-  top: 1px;
-  right: 1px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 0 5px;
-  min-width: 23px;
-  height: 19px;
-  border: 1px solid #ffffffcf;
-  border-radius: 10px;
-  box-shadow: 0 1px 2px #24161c38;
-  font: 650 11px/1 system-ui, sans-serif;
-  font-variant-numeric: tabular-nums;
-  background: #16634f;
-  color: white;
-  cursor: pointer;
-  pointer-events: auto;
-}
-.pet-activity span {
-  width: 0;
-  height: 0;
-  border: 3px solid transparent;
-  border-left: 5px solid currentColor;
-  border-right: 0;
-}
-.pet-activity[data-status="waiting"] { background: #8d490a; }
-.pet-activity[data-status="waiting"] span {
-  height: 7px;
-  width: 2px;
-  border: solid currentColor;
-  border-width: 0 2px;
-}
-.pet-activity:hover { filter: brightness(1.18); }
-.pet-activity:active { transform: translateY(1px); }
-/* The actor is centred in the window. Keep the heart clear of the 99+ badge. */
-.composer-pet:has(.pet-activity) .pet-heart { left: min(16%, calc(50% + 50vw - 62px)); }
 .composer-pet__ball { pointer-events: none; }
 .pet-heart {
   position: absolute;

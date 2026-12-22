@@ -102,7 +102,7 @@ def main():
                 'agent.permissions.shellAccess':'workspace','agent.permissions.workspaceMutation':'plan','agent.permissions.external':'deny','agent.permissions.networkRead':'deny','gui.autoUpdate':False})
             daemon.start(); cleanup = True
             identity = check('resolved executable', "$ErrorActionPreference='Stop'; $p=(Get-Command git.exe).Source; [ordered]@{path=$p; hash=(Get-FileHash -LiteralPath $p).Hash; version=(git --version)} | ConvertTo-Json -Compress; exit $LASTEXITCODE")
-            i = json.loads(identity['stdout']); assert Path(i['path']).resolve() == binary and i['hash'].lower() == digest and i['version'].endswith('.achbit.1')
+            i = json.loads(identity['stdout']); assert Path(i['path']).resolve() == binary and i['hash'].lower() == digest and i['version'].endswith('.achbit.4')
             assert check('branch','git branch --show-current; exit $LASTEXITCODE')['stdout'].strip() == 'workspace-test'
             assert Path(check('root', 'git rev-parse --show-toplevel; exit $LASTEXITCODE')['stdout'].strip()).resolve() == ws
             assert Path(check('unicode subdirectory root', "Set-Location -LiteralPath '中文'; git rev-parse --show-toplevel; exit $LASTEXITCODE")['stdout'].strip()).resolve() == ws

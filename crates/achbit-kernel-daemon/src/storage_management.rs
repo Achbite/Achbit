@@ -1,9 +1,15 @@
 //! Device-local management. No storage maintenance runs on the send path.
 //! Control-plane reads and mutations are scoped to the attached Host.
+mod archives;
 mod cache;
 pub(crate) use cache::register_caches;
+mod databases;
 mod inventory;
 mod listing;
+#[cfg(target_os = "macos")]
+mod macos_receipts;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_receipts::upgrade_private_roots;
 mod ownership;
 mod statistics;
 pub(crate) use ownership::{pending_workdir, prepare_root, verify_private_root, ReviewedRoots};
@@ -41,6 +47,7 @@ struct Storage {
     catalog: PathBuf,
     journal: PathBuf,
     usage: PathBuf,
+    tools: PathBuf,
     dirs: achbit_host_connection::UserDirectories,
     state: AppState,
 }
@@ -56,6 +63,7 @@ impl Storage {
             catalog: paths.catalog_store_path.clone(),
             journal: paths.session_store_path.clone(),
             usage: paths.usage_store_path.clone(),
+            tools: paths.tool_record_store_path.clone(),
             dirs: paths.directories.clone(),
             state: state.clone(),
         })
@@ -96,6 +104,7 @@ pub(crate) async fn overview(
         let inventory = inventory::scan(&storage, &db)?;
         let mut result = statistics::refresh(&storage, &mut db, &inventory)?;
         result["storage"] = serde_json::to_value(inventory).map_err(error)?;
+        result["storage"]["databases"] = databases::overview(&storage);
         result["scannedAt"] = json!(crate::now_text());
         Ok(result)
     })
@@ -282,6 +291,61 @@ pub(crate) async fn clear_cache(
     background(state, move |storage| {
         let _scan = ActiveScan::claim(&storage.catalog)?;
         cache::clear(&storage, &input.preview)
+    })
+    .await
+}
+
+fn ensure_idle(storage: &Storage) -> StorageResult<()> {
+    if storage
+        .state
+        .local_agent
+        .kernel
+        .has_active_work()
+        .map_err(|e| e.message)?
+    {
+        return Err("storage_session_active".into());
+    }
+    let db = readonly(&storage.journal)?;
+    let active:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sessions s WHERE (
+        SELECT event_type FROM session_events e WHERE e.session_id=s.session_id
+        AND e.event_type IN ('run.started','run.settled') ORDER BY sequence DESC LIMIT 1)='run.started')",[],|r|r.get(0)).map_err(error)?;
+    if active {
+        return Err("storage_session_active".into());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum Maintenance {
+    InspectArchives,
+    Compress {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        preview: String,
+    },
+    Reclaim {
+        database: databases::Database,
+        preview: String,
+    },
+}
+
+pub(crate) async fn maintain(
+    ReadyState(state): ReadyState,
+    Json(input): Json<Maintenance>,
+) -> Json<ApiResponse> {
+    background(state, move |storage| {
+        let _scan = ActiveScan::claim(&storage.catalog)?;
+        match input {
+            Maintenance::InspectArchives => archives::inspect(&storage),
+            Maintenance::Compress {
+                session_id,
+                preview,
+            } => archives::compress(&storage, &session_id, &preview),
+            Maintenance::Reclaim { database, preview } => {
+                databases::reclaim(&storage, database, &preview)
+            }
+        }
     })
     .await
 }

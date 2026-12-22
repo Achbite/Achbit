@@ -45,7 +45,7 @@ export function isContextUsage(value: unknown): boolean {
       'outputTokens',
       'contextWindowTokens',
     ],
-    ['cacheReadInputTokens', 'cacheMissInputTokens', 'reasoningOutputTokens'],
+    ['cacheReadInputTokens', 'cacheMissInputTokens', 'reasoningOutputTokens', 'contextTargetTokens'],
   )) return false;
   if (
     !isIdentifier(value.runId)
@@ -64,6 +64,8 @@ export function validWindowMeasurement(value: Record<string, unknown>): value is
     || (value.reasoningOutputTokens !== undefined && (!isNaturalNumber(value.reasoningOutputTokens)
       || value.reasoningOutputTokens > value.outputTokens))
     || !isPositiveNaturalNumber(value.contextWindowTokens)
+    || (value.contextTargetTokens !== undefined && (!isPositiveNaturalNumber(value.contextTargetTokens)
+      || value.contextTargetTokens >= value.contextWindowTokens))
     || value.inputTokens + value.outputTokens > value.contextWindowTokens
   ) return false;
   const hasRead = value.cacheReadInputTokens !== undefined;

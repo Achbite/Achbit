@@ -9,7 +9,7 @@ export async function checkLiveWindows({navigate,evaluate,until,frame,click,cmd,
   const at=async(x,y,button='left')=>{await pointer('mouseMoved',x,y);await pointer('mousePressed',x,y,button,button==='left'?1:2);await pointer('mouseReleased',x,y,button);await frame();};
   const roster=n=>until(`document.querySelectorAll('${cards} img').length===${n}`);
   const log=()=>evaluate('window.windowFixture.activations');
-  await metrics(1350,850);await navigate('live-windows');await roster(3);
+  await metrics(1350,850);await navigate('live-windows', {platform:process.argv.includes('--windows')?'Win32':'MacIntel'});await roster(3);
   const names=await evaluate(`Array.from(document.querySelectorAll('${cards}'),n=>n.dataset.windowKey)`);
   const card=id=>`.computer-target-preview__card[data-window-key=${JSON.stringify(names.find(n=>n.includes(id)))}]`;
   const A=card('11]'),B=card('22]'),P=card('browser');
@@ -86,15 +86,75 @@ export async function checkLiveWindows({navigate,evaluate,until,frame,click,cmd,
   await click('#draft');await cmd('Input.insertText',{text:'确认移动的是窗口 A'});await evaluate('document.querySelector("#draft").setSelectionRange(1,3);window.windowFixture.next()');await until(`${q(A+' img')}.src.includes('%3E5%3C')`);
   const draft=await evaluate(`(()=>{const e=${q('#draft')};return [document.activeElement===e,e.value,e.selectionStart,e.selectionEnd]})()`);assert.deepEqual(draft,[true,'确认移动的是窗口 A',1,3]);
   await evaluate('window.windowFixture.page(false)');await roster(2);await evaluate('window.windowFixture.page(true);window.windowFixture.portrait()');await roster(3);
-  await until(`Math.abs(${q(P+' img')}.getBoundingClientRect().width/${q(P+' img')}.getBoundingClientRect().height-.5)<.02`);
+  await until(`Math.abs(${q(P+' img')}.getBoundingClientRect().width/${q(P+' img')}.getBoundingClientRect().height-390/930)<.02`);
   await click('#reader');await frame();
   for(const w of [1350,730,540]){await metrics(w,760);const r=await rect('#actual-reader'),f=await rect('.local-agent__composer-shell');for(const s of [A,B,P]){const b=await rect(s);assert.ok(b.width>0&&b.right<=r.left+1&&b.bottom<=f.top+1);}}
   await click('#full');await until(`${q('.computer-target-preview')}.hidden`);await click('#full');await click('#settings');await until(`${q('.computer-target-preview')}.hidden`);await click('#settings');await metrics(1350,850);await click('#reader');await roster(3);assert.deepEqual(await rect(A),movedA);
   await engage(P);const portraitOpen=await rect(P+action),portraitClose=await rect(P+close);assert.ok(portraitOpen.right<=portraitClose.left);
   const page=await rect(P);const beforePage=await log();await at(page.x+page.width/2,page.y+page.height*.7);assert.deepEqual(await log(),[...beforePage,'browser:p']);
+  await evaluate('window.windowFixture.timeout()');
+  await at(page.x+page.width/2,page.y+page.height*.7);
+  await until(`${q(P+' details')}?.textContent.includes('surfaceNotMounted')`);
+  const portrait = await rect(P+' img'), detail = await rect(P+' details'), summary = await rect(P+' summary');
+  assert.ok(Math.abs(portrait.left-page.left)<1 && Math.abs(portrait.width-page.width)<1 && Math.abs(portrait.height-page.height)<1);
+  assert.ok(detail.width >= 200 && summary.height < 48, JSON.stringify({portrait,detail,summary}));
+  await click(P+' summary');await until(`${q(P+' details')}.open`);
+  await evaluate('window.windowFixture.ack(36)');await evaluate('new Promise(r=>setTimeout(r,500))');
+  assert.ok(await evaluate(`!!${q(P+' details')}`));
+  await record('portrait-error-independent-width',{portrait,detail,summary},true);
+  await evaluate('window.windowFixture.ack(37)');await until(`!${q(P+' details')}`);
+  assert.deepEqual(await rect(P), page);
   await evaluate('window.windowFixture.reject(true)');await engage(A);const count=(await log()).length;await click(A+action);await until(`${q(A+' details')}?.textContent.includes('window_generation_changed')`);assert.equal((await log()).length,count+1);
   assert.equal((await log()).at(-1),'desk:11:111','no activation fallback to the other same-title window');
   await evaluate('window.windowFixture.closeB()');await roster(2);assert.equal(await evaluate(`!!${q(B)}`),false);
   await record('stack-recovery-and-boundaries',{draft,portrait:await rect(P+' img'),error:await evaluate(q(A+' details')+'.textContent'),activations:await log()},true);
   await evaluate('window.windowFixture.settle()');await until(`!${q('.computer-target-preview')}`);const reads=await evaluate('window.windowFixture.reads()');await evaluate('new Promise(r=>setTimeout(r,650))');assert.equal(await evaluate('window.windowFixture.reads()'),reads);
+  await checkReaderActivation({ navigate, evaluate, until, frame, record, cmd });
+}
+
+// Exercise the mounted Reader and its real layout effects. Only the native bridge is a fixture.
+async function checkReaderActivation({ navigate, evaluate, until, frame, record, cmd }) {
+  function installBridge() {
+    const listeners = new Map(), layouts = [];
+    const binding = { hostInstanceId:'fixture', windowLabel:'main' };
+    const page = { ...binding, sessionId:'session:reader-workbench', previewId:'page:test', kind:'page',
+      url:'https://reader.test/', status:'ready', navigation:{title:'Browser'}, visible:false,
+      viewport:{mode:'adaptive'}, zoom:1, surface:{ generation:5, sequence:0, activationId:1, activationAck:0, reason:'inactive' } };
+    const send = (name, payload) => listeners.get(name)?.forEach(fn => fn({payload}));
+    window.testReader = { layouts, activate(id, sessionId = page.sessionId) {
+      send('achbit:browser-activate', { ...page, sessionId, surface:{ ...page.surface, activationId:id } });
+      // A previously queued navigation snapshot can arrive before the next animation frame.
+      send('achbit:browser-page', structuredClone(page));
+    } };
+    window.__TAURI__ = {
+      event: { async listen(name, fn) {
+        if (!listeners.has(name)) listeners.set(name, new Set());
+        const set = listeners.get(name); set.add(fn); return () => set.delete(fn);
+      } },
+      core: { async invoke(command, args) {
+        if (command === 'achbit_browser_host') return {...binding};
+        if (command !== 'achbit_browser_command') return;
+        const {input} = args;
+        if (input.action === 'list') return {pages:[structuredClone(page)]};
+        if (input.action === 'layout' || input.action === 'activationResult') layouts.push(input);
+        return structuredClone(page);
+      } },
+    };
+  }
+  const {identifier} = await cmd('Page.addScriptToEvaluateOnNewDocument', {source:`(${installBridge.toString()})()`});
+  try {
+    await navigate('reader-workbench', {language:'en-US'});
+    await until(`testReader.layouts.some(l=>l.reason==='inactive')`);
+    for (const id of [41,42]) {
+      await evaluate(`testReader.activate(${id})`);
+      await until(`testReader.layouts.some(l=>l.visible && l.previewId==='page:test' && l.activationId===${id} && l.surfaceGeneration===5)`);
+      await frame();
+    }
+    await evaluate(`testReader.activate(43,'session:unselected')`);
+    await until(`testReader.layouts.some(l=>l.reason==='sessionNotSelected' && l.activationId===43)`);
+    const layouts = await evaluate('testReader.layouts');
+    assert.ok(!layouts.some(l=>l.visible && l.activationId===43));
+    assert.equal(layouts.filter(l=>l.visible).at(-1).activationId,42);
+    await record('reader-receives-inactive-activation', layouts, true);
+  } finally { await cmd('Page.removeScriptToEvaluateOnNewDocument',{identifier}); }
 }

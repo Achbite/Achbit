@@ -1,4 +1,7 @@
 pub(crate) mod directory_references;
+mod schema;
+#[cfg(test)]
+mod schema_tests;
 use crate::prelude::*;
 use rusqlite::{params, Connection};
 
@@ -99,8 +102,7 @@ impl ConversationCatalog {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("Failed to create catalog store directory: {error}"))?;
         }
-        let existed = path.exists();
-        let connection = Connection::open(path)
+        let mut connection = Connection::open(path)
             .map_err(|error| format!("Failed to open catalog store: {error}"))?;
         connection
             .busy_timeout(Duration::from_secs(5))
@@ -108,23 +110,7 @@ impl ConversationCatalog {
         connection
             .execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;")
             .map_err(|error| format!("Failed to configure catalog store: {error}"))?;
-        let version: u32 = connection
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .map_err(|error| format!("Failed to read catalog store version: {error}"))?;
-        match version {
-            0 if !existed || sqlite_is_empty(&connection)? => {
-                connection
-                    .execute_batch(CATALOG_SCHEMA)
-                    .map_err(|error| format!("Failed to create catalog store: {error}"))?;
-                verify_version(&connection)?;
-            }
-            CATALOG_VERSION => verify_tables(&connection)?,
-            other => {
-                return Err(format!(
-                    "Unsupported catalog schema {other}. Expected {CATALOG_VERSION}."
-                ))
-            }
-        }
+        schema::initialize(&mut connection, path)?;
         connection
             .execute_batch(include_str!(
                 "../../../contracts/agent-runtime/history-catalog.sql"
@@ -157,7 +143,10 @@ impl ConversationCatalog {
             .execute_batch(crate::storage_management::SCHEMA)
             .map_err(|e| e.to_string())?;
         crate::collaboration::scope_domain::bootstrap(&connection)?;
-        Self::read_all(&connection)
+        let catalog = Self::read_all(&connection)?;
+        #[cfg(target_os = "macos")]
+        crate::storage_management::upgrade_private_roots(&connection, path)?;
+        Ok(catalog)
     }
 
     pub(crate) fn write_rows(
@@ -818,39 +807,6 @@ pub(crate) fn automatic_conversation_title(value: &str) -> String {
     title
 }
 
-fn verify_version(connection: &Connection) -> Result<(), String> {
-    let version: u32 = connection
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(|error| format!("Failed to read catalog store version: {error}"))?;
-    if version != CATALOG_VERSION {
-        return Err(format!(
-            "Catalog store schema {version} differs from current schema {CATALOG_VERSION}."
-        ));
-    }
-    verify_tables(connection)
-}
-
-fn verify_tables(connection: &Connection) -> Result<(), String> {
-    for name in [
-        "workspaces",
-        "projects",
-        "project_workspace_bindings",
-        "session_catalog",
-    ] {
-        let present: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
-                params![name],
-                |row| row.get(0),
-            )
-            .map_err(|error| format!("Catalog store validation failed: {error}"))?;
-        if !present {
-            return Err(format!("Missing catalog store table {name}."));
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn catalog_connection(path: &FsPath) -> Result<Connection, String> {
     let connection = Connection::open(path).map_err(|error| error.to_string())?;
     connection
@@ -859,18 +815,8 @@ pub(crate) fn catalog_connection(path: &FsPath) -> Result<Connection, String> {
     connection
         .execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")
         .map_err(|error| error.to_string())?;
-    verify_version(&connection)?;
+    schema::verify(&connection)?;
     Ok(connection)
-}
-
-fn sqlite_is_empty(connection: &Connection) -> Result<bool, String> {
-    connection
-        .query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| format!("Catalog store inspection failed: {error}"))
 }
 
 fn validate_title(value: &str) -> Result<(), String> {

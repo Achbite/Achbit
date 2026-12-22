@@ -284,6 +284,10 @@ pub(crate) fn build_app(state: HostState) -> Router {
             post(crate::storage_management::archive),
         )
         .route(
+            "/api/conversation/storage/maintenance",
+            post(crate::storage_management::maintain),
+        )
+        .route(
             "/api/conversation/storage/clear-cache",
             post(crate::storage_management::clear_cache),
         )

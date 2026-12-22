@@ -1,3 +1,13 @@
+import type { NativePage } from '../../services/nativeBrowser';
+
+/** Layout owns its bind generation. A delayed catalogue update must not roll back
+ * the activation selected by Reader, even when the physical bounds are identical. */
+export function browserLayoutActivation(page: NativePage, request: NativePage | null) {
+  const same = request && request.hostInstanceId === page.hostInstanceId && request.windowLabel === page.windowLabel
+    && request.sessionId === page.sessionId && request.previewId === page.previewId;
+  return same ? Math.max(page.surface.activationId, request.surface.activationId) : page.surface.activationId;
+}
+
 export function clippedBrowserBounds(rect: { x: number; y: number; width: number; height: number }, width: number, height: number) {
   const x = Math.max(0, rect.x), y = Math.max(0, rect.y);
   return { x, y, width: Math.max(0, Math.min(width, rect.x + rect.width) - x), height: Math.max(0, Math.min(height, rect.y + rect.height) - y) };

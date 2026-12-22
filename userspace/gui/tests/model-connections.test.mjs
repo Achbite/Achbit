@@ -90,6 +90,40 @@ test('context budgets use a single number input and preserve saved, custom and p
   }
 });
 
+test('direct Codex shows its effective window without rewriting the submitted target', async t => {
+  const { default: Editor } = await loadGuiModule(t, '/src/components/settings-center/model-services/ModelEditor.tsx');
+  const adapter = { id: 'openai-codex', protocols: ['responses'], models: [] };
+  const profile = { id: 'model:test', connectionId: 'connection:test', model: 'gpt-6.3-astra', name: 'Test',
+    kind: 'responses', providerFlavor: 'openai', enabled: true, contextWindowTokens: 512_000, maxOutputTokens: 128_000 };
+  const windows = { [profile.model]: 872_000 };
+  let input;
+  const render = (value, contextWindows) => {
+    function Capture() {
+      const tree = Editor({ profile: value, adapter, contextWindows, async onSaved() {} });
+      input = findReactElement(tree, node => node.props.name === 'contextWindowTokens');
+      return tree;
+    }
+    return renderToStaticMarkup(createElement(Capture));
+  };
+  const daily = render(profile, windows);
+  assert.match(daily, /512,000.*872,000.*128,000.*384,000/);
+  const writes = [];
+  installGuiFetch(t, (url, init) => {
+    const body = JSON.parse(init.body);
+    writes.push(body);
+    return Response.json({ ok: true, data: { profiles: [body.profile] } });
+  });
+  assert.equal(await input.props.onCommit(1_000_000), true);
+  const saved = { ...profile, contextWindowTokens: 1_000_000 };
+  assert.deepEqual(writes, [{ profile: saved }]);
+  const full = render(saved, windows);
+  assert.match(full, /name="contextWindowTokens"[^>]*value="1000000"/);
+  assert.match(full, /(?:保留填写值|entry is preserved).*872,000.*744,000/);
+  assert.match(full, /max="871999"/);
+  assert.doesNotMatch(render(saved), /872,000|744,000/);
+  assert.doesNotMatch(render({ ...saved, model: 'constructor' }, windows), /872,000|744,000|NaN/);
+});
+
 test('foreground sound is a discoverable persisted GUI preference and defaults to silent', async t => {
   const { DEFAULT_USER_SETTINGS } = await import('../../protocol/dist/index.js');
   const { SETTING_DEFINITIONS } = await loadGuiModule(t, '/src/state/settingsStore.ts');

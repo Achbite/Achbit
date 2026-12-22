@@ -235,6 +235,15 @@ for (const language of ['zh-CN', 'en-US']) test(`Windows automatic shell shows i
   initial.patchUserSetting = async (key, value) => { writes.push([key, value]); return 'nextRun'; };
   await render(fallback).field.props.onChange('agent.windows.shell', 'windowsPowerShell');
   assert.deepEqual(writes, [['agent.windows.shell', 'windowsPowerShell']]);
+  const backendKey = 'agent.windows.sandbox';
+  assert.equal(settingsSearchDefinitions(language, 'windows').some(entry => entry.id === backendKey), false);
+  assert.equal(settingsSearchDefinitions(language, 'windows', true).find(entry => entry.id === backendKey)?.category, 'permissions');
+  assert.equal(settingsSearchDefinitions(language, 'linux', true).some(entry => entry.id === backendKey), false);
+  const enabled = render({ ...fallback, windowsSandboxSelectable: true });
+  const backend = findReactElement(enabled.tree, node => node.props.definition?.key === backendKey);
+  assert.deepEqual(backend.props.definition.options.map(item => item.value), ['windows-lpac', 'windows-mxc']);
+  await backend.props.onChange(backendKey, 'windows-mxc');
+  assert.deepEqual(writes.at(-1), [backendKey, 'windows-mxc']);
   initial.environment = { ...fallback, os: 'linux' };
   assert.doesNotMatch(capture(AgentSettingsSection, { category: 'permissions' }).html, /aria-label="Windows [Ss]hell"/);
 });

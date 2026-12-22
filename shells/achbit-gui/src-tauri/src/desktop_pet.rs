@@ -50,14 +50,13 @@ fn original_size() -> u16 {
 }
 
 impl Appearance {
-    // The badge gets a count. Titles and navigation IDs stay in native controls.
+    // The bell, count, titles and navigation IDs stay in the native controls.
     fn view(&self) -> Update {
         Update::Appearance {
             id: self.id.clone(),
             size: self.size,
             language: self.language.clone(),
             baseline: self.baseline.clone(),
-            active_count: self.sessions.len(),
         }
     }
 
@@ -83,8 +82,6 @@ pub(crate) enum Update {
         size: u16,
         language: String,
         baseline: String,
-        #[serde(rename = "activeCount")]
-        active_count: usize,
     },
     Typing(Typing),
     Sleeping(bool),
@@ -535,17 +532,33 @@ pub(crate) async fn achbit_pet_menu(
     let label = |key: &str| pack["messages"][key].as_str().unwrap_or_default();
     let menu = Menu::new(&window).map_err(|e| e.to_string())?;
     let build = || -> tauri::Result<()> {
-        if sessions_only {
+        // Shells without a native toolbar still need a way to reach the same
+        // opt-in chat list. Keep titles out of the skin and the top-level menu.
+        let fallback = !cfg!(any(windows, target_os = "macos")) && !appearance.sessions.is_empty();
+        if sessions_only || fallback {
+            let submenu = if sessions_only {
+                None
+            } else {
+                Some(tauri::menu::Submenu::new(
+                    &window,
+                    label("native.pet.quick.activities"),
+                    true,
+                )?)
+            };
+            let append = |item: &MenuItem<tauri::Wry>| match &submenu {
+                Some(chats) => chats.append(item),
+                None => menu.append(item),
+            };
             for session in &appearance.sessions {
                 if let Some(heading) = &session.heading {
-                    menu.append(&MenuItem::new(
+                    append(&MenuItem::new(
                         &window,
                         heading.replace('&', "&&"),
                         false,
                         None::<&str>,
                     )?)?;
                 }
-                menu.append(&MenuItem::with_id(
+                append(&MenuItem::with_id(
                     &window,
                     format!("{MENU}session/{}", session.id),
                     session.label.replace('&', "&&"),
@@ -553,7 +566,12 @@ pub(crate) async fn achbit_pet_menu(
                     None::<&str>,
                 )?)?;
             }
-            return Ok(());
+            if let Some(chats) = submenu {
+                menu.append(&chats)?;
+                menu.append(&PredefinedMenuItem::separator(&window)?)?;
+            } else {
+                return Ok(());
+            }
         }
         let action = if sleeping { "wake" } else { "sleep" };
         menu.append(&MenuItem::with_id(
@@ -648,7 +666,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(appearance.view()).unwrap(),
             serde_json::json!({
-                "appearance":{"id":"jiangyuan","size":175,"language":"zh-CN","baseline":"waiting","activeCount":1}
+                "appearance":{"id":"jiangyuan","size":175,"language":"zh-CN","baseline":"waiting"}
             })
         );
         assert!(appearance.active_session("session:one"));

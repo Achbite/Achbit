@@ -429,6 +429,7 @@ impl LocalAgentKernel {
         let result = self.invoke_measured(
             &prepared,
             &op.attempt_id,
+            None,
             KernelToolExecutionContext {
                 output_directory: Some(self.debug_output_directory(&op.id)),
                 workspace_root: prepared.workspace_root.clone(),

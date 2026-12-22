@@ -1,18 +1,18 @@
 /* The attachment occupies its place in the message before its bytes are available. */
 .local-agent__message-image-slot {
   display: grid;
-  width: var(--attachment-thumbnail-width);
-  max-width: 100%;
+  width: max-content;
+  max-width: var(--attachment-thumbnail-width);
   flex: none;
   height: var(--attachment-thumbnail-height);
   place-items: center;
   min-width: 0;
 }
 .local-agent__message-image-slot:not(:has(img)) {
+  width: var(--attachment-thumbnail-height);
   border-radius: var(--ac-radius-control);
   background: var(--ac-surface-subtle);
 }
-.local-agent__message-attachments[data-dense-images] .local-agent__message-image-slot { width: 64px; height: 64px; }
 .local-agent__message-image-slot > .local-agent__message-image,
 .local-agent__image-attachment > .conversation-image-review__open {
   display: grid;
@@ -36,18 +36,11 @@
   max-height: var(--attachment-thumbnail-height);
   border-radius: inherit;
 }
-.local-agent__message-attachments[data-dense-images] .local-agent__message-image {
-  width: 64px;
-  height: 64px;
-}
-.local-agent__message-attachments[data-dense-images] .local-agent__message-image > img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
+.local-agent__message-image-slot > .local-agent__message-image { border-radius: 10px; }
+.local-agent__message-image > img { object-fit: contain; box-shadow: 0 0 0 1px color-mix(in srgb, var(--ac-foreground) 10%, transparent); }
 .local-agent__message-image:focus-visible > img,
 .local-agent__image-attachment > .conversation-image-review__open:focus-visible > img { opacity: .75; }
-.local-agent__attachment-unavailable { max-width: 100%; min-width: 0; color: var(--ac-muted); font-size: var(--ac-font-caption); overflow-wrap: anywhere; }
+.local-agent__attachment-unavailable { flex: none; max-width: 230px; min-width: 0; color: var(--ac-muted); font-size: var(--ac-font-caption); overflow-wrap: anywhere; }
 .local-agent__attachment-unavailable > p { margin: 6px 0; white-space: pre-wrap; }
 .local-agent__message-attachments > .local-agent__message-note { flex: none; min-height: 26px; padding: 0 8px; gap: 4px; border-radius: 7px; font-size: var(--ac-font-caption); white-space: nowrap; color: var(--ac-muted); }
 .local-agent__message-attachments > .local-agent__message-file { min-height: 26px; max-width: 220px; padding: 3px 8px; gap: 5px; border-radius: 7px; font-size: var(--ac-font-caption); flex-wrap: nowrap; }

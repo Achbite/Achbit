@@ -1,14 +1,13 @@
-//! Native presentation shared by the two quick-composer adapters. The skin
-//! receives only the activity count, never the card or the navigation target.
+//! Native activity presentation shared by both adapters. The skin only receives the pose.
 use crate::desktop_pet::{self as pet, ActiveSession};
 use std::cell::RefCell;
 use tauri::Manager;
 
 mod controls;
-#[cfg(windows)]
-pub(super) use controls::ac_quick_can_send;
 #[cfg(any(windows, test))]
 pub(super) use controls::ac_quick_layout;
+#[cfg(windows)]
+pub(super) use controls::{ac_quick_can_send, ac_quick_leave};
 
 #[derive(Clone, Default, PartialEq, serde::Serialize)]
 pub(super) struct Activity {
@@ -132,13 +131,13 @@ mod tests {
 
     #[test]
     fn activity_and_composer_share_width_and_leave_space_for_multiline_errors() {
-        let compact = ac_quick_layout(1024., false, 0., true, false);
+        let compact = ac_quick_layout(1024., false, 0., true, false, true);
         assert_eq!((compact.width, compact.height), (120., 40.));
-        let preview = ac_quick_layout(1024., false, 0., false, true);
+        let preview = ac_quick_layout(1024., false, 0., false, true, true);
         assert_eq!((preview.width, preview.height), (332., 108.));
-        let composer = ac_quick_layout(1024., true, 24., false, true);
+        let composer = ac_quick_layout(1024., true, 24., false, true, false);
         assert_eq!((composer.width, composer.bar_height), (preview.width, 44.));
-        let wrapped = ac_quick_layout(300., true, 104., true, true);
+        let wrapped = ac_quick_layout(300., true, 104., true, true, false);
         assert_eq!(
             (wrapped.width, wrapped.card_top, wrapped.height),
             (300., 158., 214.)

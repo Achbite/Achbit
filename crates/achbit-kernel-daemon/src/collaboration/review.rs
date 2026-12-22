@@ -19,7 +19,7 @@ pub(super) fn session_request(
 // Only the latest agent composition describes what its next tool call could have seen.
 fn composed_steering(db: &Connection, project: &str, session: &str, run: &str) -> R<Option<Value>> {
     let sql = format!("{} , current_request AS (
-        SELECT e.sequence,e.payload_json FROM journal.session_events e
+        SELECT e.session_id,e.sequence,e.payload_json FROM journal.session_events e
         JOIN collab_members owner ON owner.session=e.session_id AND owner.project=?3
           AND owner.data->>'$.plannerMandate'=1 AND owner.data->>'$.ownerSessionId'=owner.session
           AND owner.data->>'$.teamRootId'=owner.id
@@ -28,7 +28,10 @@ fn composed_steering(db: &Connection, project: &str, session: &str, run: &str) -
         ORDER BY e.sequence DESC LIMIT 1
     )
     SELECT json_object('sessionId',?1,'runId',?2,'messageId',h.message)
-    FROM current_request c, json_each(c.payload_json,'$.messages') m
+    FROM current_request c, json_each(CASE WHEN json_type(c.payload_json,'$.messages')='object'
+            THEN achbit_context(c.payload_json,c.sequence,(SELECT b.payload_json FROM journal.session_events b
+              WHERE b.session_id=c.session_id AND b.sequence=json_extract(c.payload_json,'$.messages.baseV1') AND b.event_type='context.composed'))
+            ELSE c.payload_json END,'$.messages') m
     JOIN human h ON h.run=?2 AND h.kind='message.committed' AND h.seq<c.sequence
       AND m.value->>'$.contributionId'='message:'||h.message
       AND m.value->>'$.role'='user' AND m.value->>'$.contributionKind'='journalMessages'

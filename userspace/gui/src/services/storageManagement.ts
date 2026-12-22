@@ -12,11 +12,18 @@ export type StorageSort = 'recent' | 'oldest' | 'largest' | 'smallest';
 export type StorageQuery = { filter: StorageFilter; sort: StorageSort; query: string; inactiveDays: number };
 export type Page = { items: StorageSession[]; next: [number, string] | null; total: number; privateBytes: number };
 export type ChatCounts = { sessions: number; branches: number; archived: number; pending: number };
+export type DatabaseName = 'sessions' | 'tools' | 'usage' | 'catalog';
+export type DatabaseSpace = { database: DatabaseName } & (
+  | { error: string }
+  | { fileBytes: number; usedBytes: number; freeBytes: number; maintenance: 'incremental' | 'rebuild' | null; preview: string | null }
+);
+export type ArchiveGroup = { sessionId: string; title: string; count: number; bytes: number; preview: string };
 export type StorageOverview = {
   main: number; branches: number; agents: number; runs: number; archived: number;
   messages: number; indexing: number; pending: number; scannedAt: string;
   usage: { calls: number; reported: number; input: number | null; output: number | null };
   storage: {
+    databases?: DatabaseSpace[];
     totalBytes: number; logicalBytes: number; sharedBytes: number; reclaimableBytes: number;
     rebuildableBytes: number; pendingCache: number; cachePreview: string | null;
     providerArchiveBytes: number; fileChangeBytes: number;
@@ -29,6 +36,16 @@ export type StorageOverview = {
 const path = () => getKernelApiBase() + '/conversation/storage';
 function post<T>(route: string, data: unknown, signal?: AbortSignal) {
   return request<T>(path() + route, { method: 'POST', body: JSON.stringify(data), signal });
+}
+
+export function inspectArchives() {
+  return post<{ groups: ArchiveGroup[]; errors: string[] }>('/maintenance', { action: 'inspectArchives' });
+}
+export function compressArchives({ sessionId, preview }: ArchiveGroup) {
+  return post<{ releasedBytes: number; count: number; skipped: number; error: string | null }>('/maintenance', { action: 'compress', sessionId, preview });
+}
+export function reclaimDatabase(database: DatabaseName, preview: string) {
+  return post<{ releasedBytes: number; database: DatabaseSpace }>('/maintenance', { action: 'reclaim', database, preview });
 }
 
 const scans = new Map<string, Promise<StorageOverview>>();

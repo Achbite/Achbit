@@ -10,8 +10,10 @@ use self::session::{
 mod chat;
 #[path = "../../shared/conversation_input.rs"]
 mod conversation_input;
+mod manage;
 mod plugin_selection;
 mod session;
+mod settings;
 // CLI retains its existing Chinese messages; TUI also uses the shared locale loader.
 mod chat_editor;
 #[cfg(feature = "debug-control")]
@@ -85,6 +87,27 @@ fn print_help() {
         language().text("cli.collaborationUsage"),
         language().text("terminal.launchHelp")
     );
+    for key in ["cli.manageUsage", "cli.configUsage", "cli.chatManagement"] {
+        println!("{}", language().text(key));
+    }
+}
+
+fn command_help(topic: &str) {
+    let key = match topic.trim_start_matches('/') {
+        "config" | "settings" => "cli.configUsage",
+        "session" | "sessions" | "list" | "new" | "resume" | "fork" | "rename" | "delete"
+        | "move" | "status" => "cli.manageUsage",
+        "chat" => {
+            println!("{}", language().text("cli.chatHelp"));
+            "cli.chatManagement"
+        }
+        "history" => "cli.historyUsage",
+        "storage" => "terminal.storageUsage",
+        "branch" => "cli.branchUsage",
+        "read" => "cli.readUsage",
+        _ => return print_help(),
+    };
+    println!("{}", language().text(key));
 }
 
 #[tokio::main]
@@ -156,11 +179,22 @@ async fn main() {
     if values.first().map(String::as_str) == Some("ssh") {
         std::process::exit(ssh::run(&values[1..]));
     }
-    if values
-        .iter()
-        .any(|value| matches!(value.as_str(), "--help" | "-h"))
+    if matches!(values.as_slice(), [v] if matches!(v.as_str(), "--version"|"-V"|"version")) {
+        println!("achbit-cli {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    if values.first().is_some_and(|v| v == "help")
+        || values
+            .iter()
+            .any(|value| matches!(value.as_str(), "--help" | "-h"))
     {
-        print_help();
+        command_help(
+            values
+                .iter()
+                .find(|v| !matches!(v.as_str(), "help" | "-h" | "--help"))
+                .map(String::as_str)
+                .unwrap_or(""),
+        );
         return;
     }
     let args = match Args::parse(values) {
@@ -205,6 +239,7 @@ async fn main() {
     if matches!(
         args.command,
         Command::Sessions
+            | Command::Manage(_)
             | Command::Chat
             | Command::Ask(_)
             | Command::Show
@@ -268,6 +303,11 @@ enum Command {
     Ask(String),
     Chat,
     Sessions,
+    ListJson,
+    NewJson,
+    Fork(String),
+    Manage(manage::Change),
+    Settings(settings::Setting),
     Storage(String),
     Show,
     History {
@@ -326,6 +366,9 @@ impl Args {
         let mut profile_id = None;
         let mut recipe = None;
         let mut minimal = false;
+        let mut yes = false;
+        let mut json_output = false;
+        let mut last = false;
         let mut plugins = Vec::new();
         let mut files = Vec::new();
         let mut directories = Vec::new();
@@ -380,6 +423,9 @@ impl Args {
                     workspace = Some(PathBuf::from(required_arg(&values, index, "--workspace")?));
                 }
                 "--session" => {
+                    if session_id.is_some() {
+                        return Err(language().text("cli.exactSession").into());
+                    }
                     index += 1;
                     session_id = Some(required_arg(&values, index, "--session")?.to_string());
                 }
@@ -414,6 +460,9 @@ impl Args {
                     read_query.insert(field.into(), value);
                 }
                 "--plain" => plain = true,
+                "--yes" if !yes => yes = true,
+                "--json" if !json_output => json_output = true,
+                "--last" if !last => last = true,
                 "--plugin" => {
                     index += 1;
                     plugins.push(required_arg(&values, index, "--plugin")?.to_string());
@@ -439,6 +488,13 @@ impl Args {
                 .text("cli.sessionWorkspaceConflict")
                 .to_string());
         }
+        let verb = positional.first().map(String::as_str);
+        if (yes && verb != Some("delete"))
+            || (json_output && !matches!(verb, Some("new" | "sessions" | "list")))
+            || (last && !matches!(verb, Some("resume" | "fork")))
+        {
+            return Err(language().text("cli.manageUsage").into());
+        }
         let config_command =
             model_services::ConfigCommand::parse(&positional, config_input, api_key_file)?;
         let command = if let Some(command) = config_command {
@@ -446,9 +502,24 @@ impl Args {
         } else {
             match positional.first().map(String::as_str) {
                 None => Command::Chat,
-                Some("settings") if positional.len() == 1 => Command::Help,
+                Some("config" | "settings") if session_id.is_none() && workspace.is_none() => {
+                    Command::Settings(settings::Setting::parse(
+                        &positional[1..]
+                            .iter()
+                            .map(String::as_str)
+                            .collect::<Vec<_>>(),
+                    )?)
+                }
+                Some(name @ ("delete" | "rename" | "move")) if workspace.is_none() => {
+                    Command::Manage(manage::Change::parse(
+                        name,
+                        &positional[1..],
+                        session_id.as_deref(),
+                        yes,
+                    )?)
+                }
                 Some("help") => Command::Help,
-                Some("status") => Command::Status,
+                Some("status") if positional.len() == 1 => Command::Status,
                 Some("connections" | "models") if positional.len() == 1 => Command::Connections,
                 Some("auth") => match positional.get(1).map(String::as_str) {
                     Some("status") if positional.len() == 2 => Command::Connections,
@@ -505,26 +576,57 @@ impl Args {
                     }
                     Command::Storage(filter.to_owned())
                 }
-                Some("sessions")
+                Some("sessions" | "list")
                     if positional.len() == 1 && session_id.is_none() && workspace.is_none() =>
                 {
-                    Command::Sessions
+                    if json_output {
+                        Command::ListJson
+                    } else {
+                        Command::Sessions
+                    }
                 }
-                Some("new") if positional.len() == 1 && session_id.is_none() => Command::Chat,
+                Some("new") if positional.len() == 1 && session_id.is_none() => {
+                    if json_output {
+                        Command::NewJson
+                    } else {
+                        Command::Chat
+                    }
+                }
                 Some("resume")
-                    if positional.len() == 2 && session_id.is_none() && workspace.is_none() =>
+                    if positional.len() <= 2
+                        && session_id.is_none()
+                        && workspace.is_none()
+                        && (!last || positional.len() == 1) =>
                 {
-                    session_id = Some(session_navigation::resolve_selector(
-                        language(),
-                        &positional[1],
-                        None,
-                    )?);
+                    let selector = positional.get(1).cloned().unwrap_or_else(|| {
+                        if last {
+                            "--last".into()
+                        } else {
+                            String::new()
+                        }
+                    });
+                    if !last && positional.len() == 2 {
+                        manage::check_selector(&selector)?;
+                    }
+                    session_id = Some(selector);
                     Command::Chat
+                }
+                Some("fork") if workspace.is_none() => {
+                    let selector = match (last, session_id.as_deref(), &positional[1..]) {
+                        (true, None, []) => "--last".into(),
+                        (false, None, [selector]) => {
+                            manage::check_selector(selector)?;
+                            selector.clone()
+                        }
+                        (false, Some(id), []) if manage::valid_id(id) => id.into(),
+                        _ => return Err(language().text("cli.manageUsage").into()),
+                    };
+                    Command::Fork(selector)
                 }
                 Some("sessions" | "new" | "resume") => {
                     return Err(crate::language().text("cli.sessionsUsage").into())
                 }
-                Some("chat") => Command::Chat,
+                Some("chat") if positional.len() == 1 => Command::Chat,
                 Some("show") => Command::Show,
                 Some("branch") => {
                     if positional.len() != 2
@@ -633,10 +735,18 @@ impl Args {
             };
             return Err(language().text(usage).into());
         }
+        if (profile_id.is_some() || plain)
+            && matches!(
+                command,
+                Command::Manage(_) | Command::Settings(_) | Command::Fork(_)
+            )
+        {
+            return Err(language().text("cli.manageUsage").into());
+        }
         if minimal
             && (session_id.is_some()
                 || recipe.is_some()
-                || !matches!(command, Command::Chat | Command::Ask(_)))
+                || !matches!(command, Command::Chat | Command::NewJson | Command::Ask(_)))
         {
             return Err(language().text("terminal.minimalOptions").into());
         }
@@ -650,7 +760,8 @@ impl Args {
             return Err(crate::language().text("cli.readOptions").into());
         }
         if recipe.is_some()
-            && (session_id.is_some() || !matches!(command, Command::Ask(_) | Command::Chat))
+            && (session_id.is_some()
+                || !matches!(command, Command::Ask(_) | Command::Chat | Command::NewJson))
         {
             return Err(crate::language().text("cli.recipeOptions").into());
         }
@@ -738,12 +849,47 @@ async fn run(client: &HttpKernelClient, args: Args) -> Result<Outcome, String> {
             );
             Ok(Outcome::Done)
         }
-        Command::Sessions => {
-            let catalog = client
-                .conversation_catalog()
+        Command::Manage(change) => manage::run(client, change).await.map(|()| Outcome::Done),
+        Command::Settings(setting) => {
+            println!("{}", setting.run(client).await?);
+            Ok(Outcome::Done)
+        }
+        Command::NewJson => {
+            let session = open_session(
+                client,
+                None,
+                args.workspace.as_ref(),
+                args.profile_id.as_deref(),
+                args.recipe.as_ref(),
+                args.minimal,
+            )
+            .await?;
+            println!("{}", manage::status(&session));
+            Ok(Outcome::Done)
+        }
+        Command::Fork(selector) => {
+            let id = manage::resolve(client, &selector).await?;
+            let source = client
+                .conversation_projection(&id)
                 .await
-                .map_err(|error| error.to_string())?;
-            print_sessions(&session_navigation::ordered_sessions(catalog), None);
+                .map_err(|e| e.to_string())?;
+            let result = session_navigation::branch(language(), client, &source, "").await?;
+            println!(
+                "{}",
+                json!({"sessionId":result.session_id,"sourceSessionId":id})
+            );
+            Ok(Outcome::Done)
+        }
+        Command::Sessions | Command::ListJson => {
+            let items = manage::sessions(client).await?;
+            if matches!(args.command, Command::ListJson) {
+                println!(
+                    "{}",
+                    json!(items.iter().map(manage::summary).collect::<Vec<_>>())
+                );
+            } else {
+                print_sessions(&items, None);
+            }
             Ok(Outcome::Done)
         }
         Command::Connections => model_services::connections(client).await,
@@ -809,6 +955,17 @@ async fn run(client: &HttpKernelClient, args: Args) -> Result<Outcome, String> {
             Ok(Outcome::Done)
         }
         Command::Status => {
+            if let Some(id) = args.session_id.as_deref() {
+                if !manage::valid_id(id) {
+                    return Err(language().text("cli.exactSession").into());
+                }
+                let session = client
+                    .conversation_projection(id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                println!("{}", manage::status(&session));
+                return Ok(Outcome::Done);
+            }
             let status = client
                 .daemon_status()
                 .await
@@ -854,9 +1011,17 @@ async fn run(client: &HttpKernelClient, args: Args) -> Result<Outcome, String> {
             .await
         }
         Command::Chat => {
+            let session = match args.session_id.as_deref() {
+                Some("") => match manage::pick(client).await? {
+                    Some(id) => Some(id),
+                    None => return Ok(Outcome::Done),
+                },
+                Some(selector) => Some(manage::resolve(client, selector).await?),
+                None => None,
+            };
             run_chat(
                 client,
-                args.session_id.as_deref(),
+                session.as_deref(),
                 args.workspace.as_ref(),
                 &args.plugins,
                 args.profile_id.as_deref(),

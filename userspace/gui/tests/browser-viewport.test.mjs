@@ -43,6 +43,19 @@ test('desktop preview actions use the delivered bytes and native download never 
   assert.equal(browserAddressLabel({ kind:'page', url:'http://127.0.0.1:41879/?scene=tools#log' }), '127.0.0.1:41879/?scene=tools#log');
 });
 
+test('Reader retains the same-page activation when an inactive surface binds or an older page event arrives', async t => {
+  const [{ browserLayoutActivation }] = await loadGuiModules(t, ['/src/components/local-agent/nativeBrowserLayout.ts']);
+  const page = { previewId: 'p', sessionId: 's', hostInstanceId: 'h', windowLabel: 'main', surface: { activationId: 23, generation: 7 } };
+  const request = { ...page, surface: { activationId: 24, generation: 6 } };
+  assert.equal(browserLayoutActivation(page, null), 23);
+  assert.equal(browserLayoutActivation(page, request), 24);
+  assert.equal(browserLayoutActivation(request, page), 24);
+  for (const field of ['previewId', 'sessionId', 'hostInstanceId', 'windowLabel']) {
+    assert.equal(browserLayoutActivation(page, { ...request, [field]: 'other' }), 23, field);
+  }
+  assert.deepEqual(page.surface, { activationId: 23, generation: 7 });
+});
+
 // Floating chat occludes only its bounds. A modal covers the entire window.
 test('native browser keeps the full viewport behind chat and skips hidden tab geometry', async t => {
   const [{ measureBrowserSurface }] = await loadGuiModules(t, ['/src/components/local-agent/nativeBrowserLayout.ts']);

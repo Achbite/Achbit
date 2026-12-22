@@ -8,6 +8,17 @@ use std::path::{Path, PathBuf};
 #[cfg(windows)]
 mod windows;
 
+pub(crate) const PROXY_VARIABLES: [&str; 8] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShellProgram {
@@ -304,6 +315,38 @@ pub fn find_windows_powershell() -> Option<PathBuf> {
                 .join("System32/WindowsPowerShell/v1.0/powershell.exe");
             executable_file(&path).then_some(path)
         })
+}
+
+/// Only a private Debug package can supply the MSYS runtime. Never infer
+/// a library directory from a user-specified Bash path or from PATH.
+#[cfg(all(windows, feature = "windows-mxc"))]
+pub fn packaged_msys2() -> std::io::Result<Option<PathBuf>> {
+    use std::os::windows::fs::MetadataExt;
+    if !cfg!(feature = "debug-windows-sandbox") {
+        return Ok(None);
+    }
+    let image = std::env::current_exe()?;
+    let Some(parent) = image.parent() else {
+        return Ok(None);
+    };
+    let root = parent.join("libexec/workspace-msys2");
+    if !root.try_exists()? {
+        return Ok(None);
+    }
+    let mut path = parent.to_path_buf();
+    for name in ["libexec", "workspace-msys2", "usr", "bin", "bash.exe"] {
+        path.push(name);
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.file_attributes() & 0x400 != 0
+            || (name == "bash.exe" && !meta.is_file())
+            || (name != "bash.exe" && !meta.is_dir())
+        {
+            return Err(std::io::Error::other(
+                "Invalid packaged Windows workspace Bash",
+            ));
+        }
+    }
+    Ok(Some(crate::file_access::process_visible_path(&root)))
 }
 
 fn git_bash() -> Option<PathBuf> {

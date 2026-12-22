@@ -1,10 +1,11 @@
 use super::*;
 
-/// Check the selected Windows shell through the same LPAC launch, script,
+/// Check the selected Windows shell through the same workspace launch, script,
 /// environment and cleanup path as a tool call, without accessing a project.
 pub(crate) fn probe_workspace_shell(
     shell: &ShellProgram,
     execution_path: &str,
+    backend: &'static str,
 ) -> Result<(), String> {
     let scope = new_process_scope_id();
     let mut temporary =
@@ -12,6 +13,7 @@ pub(crate) fn probe_workspace_shell(
     let result = (|| {
         let root = temporary.path();
         let mut files = crate::file_access::FileAccessScope::workspace(root)?;
+        files.sandbox_backend = Some(backend.into());
         let mut runtime_roots = std::env::split_paths(OsStr::new(execution_path))
             .filter(|path| path.is_absolute() && path.is_dir())
             .collect::<Vec<_>>();
@@ -47,10 +49,10 @@ pub(crate) fn probe_workspace_shell(
             Some(execution_path),
             &temporary,
             root,
-            // Windows certifies startup with its ordinary LPAC environment,
+            // Windows certifies startup with its ordinary workspace environment,
             // including runtime variables required by the selected dialect.
             LaunchPurpose::Command,
-            &mut Trace::native(false),
+            &mut Trace::prepared(backend, false),
         )?;
         crate::workspace_sandbox::diagnostics::windows_program::verify_probe(&result)
             .map_err(KernelError::Other)

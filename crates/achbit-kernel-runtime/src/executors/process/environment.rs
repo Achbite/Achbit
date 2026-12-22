@@ -45,15 +45,6 @@ const AGENT_SHELL_ENV_ALLOWLIST: &[&str] = &[
     "VIRTUAL_ENV",
     "VOLTA_HOME",
     "PYTHONUTF8",
-    // Proxy and certificate configuration, used when the Shell has network access.
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "no_proxy",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
     "NODE_EXTRA_CA_CERTS",
@@ -198,6 +189,31 @@ pub(super) fn agent_shell_environment(
         {
             if let Some(value) = std::env::var_os(key) {
                 set(key, value);
+            }
+        }
+        // Network approval belongs to this call. Offline workspace commands
+        // must not receive a previous call's proxy settings or credentials.
+        if files.network_access {
+            let mappings = std::env::var("WSLENV").unwrap_or_default();
+            for key in crate::shell_environment::PROXY_VARIABLES {
+                let mut value = std::env::var_os(key);
+                // WSL can import only the exact Windows spelling and leave
+                // the other alias empty. Only fill paired /u mappings.
+                if cfg!(target_os = "linux") && value.as_ref().is_none_or(|v| v.is_empty()) {
+                    let upper = key.to_ascii_uppercase();
+                    let lower = key.to_ascii_lowercase();
+                    let mapped = |name: &str| {
+                        mappings
+                            .split(':')
+                            .any(|entry| entry.strip_suffix("/u") == Some(name))
+                    };
+                    if mapped(&upper) && mapped(&lower) {
+                        value = std::env::var_os(if key == upper { lower } else { upper });
+                    }
+                }
+                if let Some(value) = value {
+                    set(key, value);
+                }
             }
         }
     }

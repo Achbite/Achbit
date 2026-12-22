@@ -162,12 +162,15 @@ impl Shape {
                 let dy = dy.abs() - h / 2. + radius;
                 (dx.max(0.).powi(2) + dy.max(0.).powi(2)).sqrt() + dx.max(dy).min(0.) - radius
             };
-            let mut d = distance(
-                self.bar_width as f32 / scale,
-                bar,
-                y - bar / 2.,
-                (bar / 2.).min(22.),
-            );
+            let mut d = f32::INFINITY;
+            if bar > 0. {
+                d = distance(
+                    self.bar_width as f32 / scale,
+                    bar,
+                    y - bar / 2.,
+                    (bar / 2.).min(22.),
+                );
+            }
             if card > 0. {
                 d = d.min(distance(width, card, y - card_y, card / 2.));
             }

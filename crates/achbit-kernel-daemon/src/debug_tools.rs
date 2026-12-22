@@ -170,6 +170,8 @@ fn prepare_control(state: &AppState, params: &Value, replace: bool) -> Result<Va
         &[],
     )?;
     let environment = crate::session_environment::prepare(&settings, None, false)?;
+    config.sandbox_backend =
+        crate::session_environment::bound_workspace_backend(&environment, "platform-default");
     config.environment_revision = environment["configuration"]["revision"]
         .as_u64()
         .unwrap_or(0);

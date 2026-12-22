@@ -40,6 +40,49 @@ pub enum WorkerFrame {
     Reply { reply: Value },
 }
 
+// WSLENV lists names, never proxy URLs. Keep explicit user mappings (including
+// direction flags) intact. Windows lookups are case-insensitive, Linux clients
+// may require either spelling. Do not automatically export proxy credentials.
+fn proxy_wslenv(existing: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut names = existing.to_owned();
+    for key in crate::shell_environment::PROXY_VARIABLES {
+        if existing.split(':').any(|entry| {
+            entry
+                .split('/')
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(key))
+        }) {
+            continue;
+        }
+        let Some(value) = lookup(key).filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        if !key.eq_ignore_ascii_case("NO_PROXY") {
+            let Ok(url) = reqwest::Url::parse(&value) else {
+                continue;
+            };
+            if !matches!(
+                url.scheme(),
+                "http" | "https" | "socks4" | "socks5" | "socks5h"
+            ) || !url.has_host()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || !matches!(url.path(), "" | "/")
+                || url.query().is_some()
+                || url.fragment().is_some()
+            {
+                continue;
+            }
+        }
+        if !names.is_empty() && !names.ends_with(':') {
+            names.push(':');
+        }
+        names.push_str(key);
+        names.push_str("/u");
+    }
+    names
+}
+
 /// Both native and WSL executors deliver the same observation types. A worker
 /// stream has one final reply; progress is forwarded while the worker is alive.
 pub fn read_worker_frames(
@@ -103,6 +146,20 @@ impl WslExecution {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let WorkerRequest::Execute {
+            invocation,
+            context,
+            ..
+        } = request
+        {
+            if context.file_access.network_access && invocation.input.tool_id().as_str() == "bash" {
+                let current = std::env::var("WSLENV").unwrap_or_default();
+                let names = proxy_wslenv(&current, |key| std::env::var(key).ok());
+                if names != current {
+                    command.env("WSLENV", names);
+                }
+            }
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -199,6 +256,23 @@ fn failure(message: &str) -> KernelError {
 #[cfg(test)]
 mod progress_tests {
     use super::*;
+    #[test]
+    fn wsl_proxy_forwarding_respects_existing_mappings_and_excludes_credentials() {
+        let current = "USER_DIR/p:HTTPS_PROXY/w";
+        assert_eq!(proxy_wslenv(current, |_| None), current);
+        let names = proxy_wslenv(current, |name| match name.to_ascii_uppercase().as_str() {
+            "HTTP_PROXY" => Some("http://127.0.0.1:9191".into()),
+            "HTTPS_PROXY" => Some("https://proxy.invalid".into()),
+            "ALL_PROXY" => Some("socks5://demo:fixture@localhost:1234".into()),
+            "NO_PROXY" => Some("localhost,127.0.0.1".into()),
+            _ => panic!("unexpected environment key"),
+        });
+        assert_eq!(
+            names,
+            "USER_DIR/p:HTTPS_PROXY/w:HTTP_PROXY/u:NO_PROXY/u:http_proxy/u:no_proxy/u"
+        );
+    }
+
     #[test]
     fn worker_frames_forward_progress_before_final_reply() {
         let frames = [

@@ -261,6 +261,7 @@ impl LocalAgentJournal {
             session_id,
             resources,
         )?;
+        self.context_snapshots.forget(session_id);
         *model = next;
         Ok(count)
     }

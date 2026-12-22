@@ -6,6 +6,7 @@ use super::os::*;
 use super::profile::sid_string;
 use super::state::{Entry, State};
 use super::windows_policy::{Access, Grant};
+use crate::executors::KernelCancellationToken;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -27,6 +28,9 @@ const WRITE: u32 =
 static UNGRANTABLE: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
 
 mod tag_lease;
+#[cfg(feature = "windows-mxc")]
+pub(crate) use tag_lease::TagTransaction;
+mod tree;
 pub use tag_lease::capture_tag_grant;
 pub(super) use tag_lease::{call_name, TagLease};
 
@@ -41,6 +45,7 @@ pub(super) fn ensure(
     let mut lock = None;
     let mut warnings = Vec::new();
     for (grant, sid) in grants {
+        state.check_launch()?;
         let skipped = |reason: String, warnings: &mut Vec<String>| {
             let mut known = UNGRANTABLE
                 .lock()
@@ -65,8 +70,8 @@ pub(super) fn ensure(
         {
             continue;
         }
-        let metadata = match std::fs::metadata(&grant.path) {
-            Ok(metadata) => metadata,
+        match std::fs::metadata(&grant.path) {
+            Ok(_) => {}
             Err(error)
                 if error.kind() == std::io::ErrorKind::NotFound
                     && matches!(grant.access, Access::Read | Access::Traverse) =>
@@ -105,7 +110,11 @@ pub(super) fn ensure(
             Err(error) => return Err(error),
         }
         if lock.is_none() {
-            lock = Some(AclLock::acquire()?);
+            lock = Some(AclLock::acquire_for_launch(state.cancellation.as_ref())?);
+            // Another worker may have completed this same tree while we waited.
+            if matches!(runtime.allows(&grant.path, mask), Ok(true)) {
+                continue;
+            }
         }
         let handle = match open_for_dacl(&grant.path) {
             Ok(handle) => handle,
@@ -123,13 +132,12 @@ pub(super) fn ensure(
                 propagate,
             })?;
         }
-        let inherit = if metadata.is_dir() && propagate {
-            SUB_CONTAINERS_AND_OBJECTS_INHERIT
+        let applied = if propagate {
+            tree::update_checked(&grant.path, *sid, Some(mask), || state.check_launch())
         } else {
-            NO_INHERITANCE
-        };
-        let applied = edit(handle.0, *sid, GRANT_ACCESS, mask, inherit, propagate)
-            .map_err(|error| format!("Grant sandbox path {}: {error}", grant.path.display()));
+            edit(handle.0, *sid, GRANT_ACCESS, mask, NO_INHERITANCE, false)
+        }
+        .map_err(|error| format!("Grant sandbox path {}: {error}", grant.path.display()));
         match applied {
             Ok(()) => {}
             Err(error) if grant.optional => skipped(error, &mut warnings),
@@ -141,20 +149,17 @@ pub(super) fn ensure(
 
 /// Remove one recorded ACE (allow or deny) for exactly this SID.
 pub(super) fn revoke(entry: &Entry) -> Result<(), String> {
-    if !entry.path.exists() {
+    if !entry.path.try_exists().map_err(|e| e.to_string())? {
         return Ok(());
     }
     let sid = sid(&entry.sid)?;
+    if entry.propagate {
+        return tree::update(&entry.path, sid.0, None)
+            .map_err(|error| format!("Revoke sandbox grant {}: {error}", entry.path.display()));
+    }
     let handle = open_for_dacl(&entry.path)?;
-    edit(
-        handle.0,
-        sid.0,
-        REVOKE_ACCESS,
-        0,
-        NO_INHERITANCE,
-        entry.propagate,
-    )
-    .map_err(|error| format!("Revoke sandbox grant {}: {error}", entry.path.display()))
+    edit(handle.0, sid.0, REVOKE_ACCESS, 0, NO_INHERITANCE, false)
+        .map_err(|error| format!("Revoke sandbox grant {}: {error}", entry.path.display()))
 }
 
 /// Serialize DACL edits with other processes, revoking parents first so their
@@ -198,6 +203,43 @@ fn open_for_dacl(path: &Path) -> Result<Handle, String> {
     })
 }
 
+// GetSecurityInfo(SE_FILE_OBJECT) reconstructs inherited flags on legacy
+// ACLs. After changing a parent it can even report an untouched child as
+// protected. Read the stored descriptor before editing or comparing it.
+fn stored_descriptor(handle: HANDLE) -> Result<Vec<u32>, String> {
+    let mut buffer = vec![0u32; 256];
+    loop {
+        let mut needed = 0;
+        let len = (buffer.len() * 4) as u32;
+        if unsafe {
+            GetKernelObjectSecurity(
+                handle,
+                DACL_SECURITY_INFORMATION,
+                buffer.as_mut_ptr().cast(),
+                len,
+                &mut needed,
+            )
+        } != 0
+        {
+            return Ok(buffer);
+        }
+        if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER || needed <= len {
+            return Err(error("Read stored DACL"));
+        }
+        buffer.resize((needed as usize).div_ceil(4), 0);
+    }
+}
+
+fn stored_acl(sd: PSECURITY_DESCRIPTOR) -> Result<*mut ACL, String> {
+    let (mut present, mut defaulted, mut acl) = (0, 0, null_mut());
+    if unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut acl, &mut defaulted) } == 0
+        || present == 0
+    {
+        return Err(error("Read stored DACL entries"));
+    }
+    Ok(acl)
+}
+
 fn trustee(sid: PSID) -> TRUSTEE_W {
     TRUSTEE_W {
         pMultipleTrustee: null_mut(),
@@ -216,24 +258,9 @@ fn edit(
     inheritance: u32,
     propagate: bool,
 ) -> Result<(), String> {
-    let (mut descriptor, mut acl) = (null_mut(), null_mut());
-    let result = unsafe {
-        GetSecurityInfo(
-            handle,
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            null_mut(),
-            null_mut(),
-            &mut acl,
-            null_mut(),
-            &mut descriptor,
-        )
-    };
-    if result == ERROR_FILE_NOT_FOUND || result == ERROR_DELETE_PENDING {
-        return Ok(());
-    }
-    code("Read path DACL", result)?;
-    let _descriptor = Local(descriptor);
+    let mut buffer = stored_descriptor(handle)?;
+    let descriptor = buffer.as_mut_ptr().cast();
+    let acl = stored_acl(descriptor)?;
     // A null DACL grants unrestricted access and cannot express a read boundary.
     if acl.is_null() {
         return Err("The path has no discretionary access control list".into());
@@ -424,6 +451,19 @@ impl RuntimeAccess {
 pub(super) struct AclLock(Handle);
 impl AclLock {
     pub(super) fn acquire() -> Result<Self, String> {
+        Self::acquire_for_launch(None)
+    }
+
+    pub(super) fn check(cancel: Option<&KernelCancellationToken>) -> Result<(), String> {
+        if cancel.is_some_and(KernelCancellationToken::is_cancelled) {
+            return Err("Windows workspace launch cancelled before resume".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn acquire_for_launch(
+        cancel: Option<&KernelCancellationToken>,
+    ) -> Result<Self, String> {
         let handle = unsafe {
             CreateMutexW(
                 null(),
@@ -434,12 +474,27 @@ impl AclLock {
         if handle.is_null() {
             return Err(error("Create sandbox ACL mutex"));
         }
-        let handle = Handle(handle);
-        let result = unsafe { WaitForSingleObject(handle.0, 30_000) };
-        if result != WAIT_OBJECT_0 && result != WAIT_ABANDONED {
-            return Err(format!("Acquire sandbox ACL mutex: wait result {result}"));
+        Self::wait(Handle(handle), cancel)
+    }
+
+    fn wait(handle: Handle, cancel: Option<&KernelCancellationToken>) -> Result<Self, String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            Self::check(cancel)?;
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let slice = if cancel.is_some() { 100 } else { 30_000 };
+            let result =
+                unsafe { WaitForSingleObject(handle.0, (remaining.as_millis() as u32).min(slice)) };
+            match result {
+                WAIT_OBJECT_0 | WAIT_ABANDONED => {
+                    let lock = Self(handle);
+                    Self::check(cancel)?;
+                    return Ok(lock);
+                }
+                WAIT_TIMEOUT if std::time::Instant::now() < deadline => continue,
+                _ => return Err(format!("Acquire sandbox ACL mutex: wait result {result}")),
+            }
         }
-        Ok(Self(handle))
     }
 }
 impl Drop for AclLock {
@@ -453,6 +508,30 @@ impl Drop for AclLock {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    #[test]
+    fn contended_launch_observes_cancellation_without_touching_the_global_mutex() {
+        let token = KernelCancellationToken::default();
+        let worker_token = token.clone();
+        let name = wide(&format!("Local\\Achbit.test.{}", random_text()));
+        let held = unsafe { CreateMutexW(null(), 1, name.as_ptr()) };
+        assert!(!held.is_null());
+        let guard = AclLock(Handle(held));
+        let (send, recv) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+            assert!(!handle.is_null());
+            send.send(()).unwrap();
+            AclLock::wait(Handle(handle), Some(&worker_token)).err()
+        });
+        recv.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        token.cancel();
+        let started = std::time::Instant::now();
+        assert!(worker.join().unwrap().unwrap().contains("cancelled"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        drop(guard);
+    }
 
     pub(in super::super) fn contains_sid(path: &Path, sid_text: &str) -> bool {
         let wanted = sid(sid_text).unwrap();
@@ -484,6 +563,148 @@ pub(super) mod tests {
             }
         }
         false
+    }
+
+    #[test]
+    fn tree_reset_preserves_flags_ace_order_and_a_foreign_change() {
+        fn dacl(path: &Path) -> (u16, Vec<Vec<u8>>) {
+            let handle = open_acl_handle(path, READ_CONTROL).unwrap();
+            let (mut acl, mut sd) = (null_mut(), null_mut());
+            code("Read fixture DACL", unsafe {
+                GetSecurityInfo(
+                    handle.0,
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    null_mut(),
+                    null_mut(),
+                    &mut acl,
+                    null_mut(),
+                    &mut sd,
+                )
+            })
+            .unwrap();
+            let _local = Local(sd);
+            let (mut flags, mut revision) = (0, 0);
+            assert_ne!(
+                unsafe { GetSecurityDescriptorControl(sd, &mut flags, &mut revision) },
+                0
+            );
+            let mut aces = Vec::new();
+            for i in 0..u32::from(unsafe { (*acl).AceCount }) {
+                let mut p = null_mut();
+                assert_ne!(unsafe { GetAce(acl, i, &mut p) }, 0);
+                aces.push(
+                    unsafe {
+                        std::slice::from_raw_parts(
+                            p.cast::<u8>(),
+                            (*p.cast::<ACE_HEADER>()).AceSize as usize,
+                        )
+                    }
+                    .to_vec(),
+                );
+            }
+            (flags, aces)
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let sub = root.join("a");
+        let file = sub.join("seed");
+        let changed = root.join("edited");
+        std::fs::create_dir_all(&sub).unwrap();
+        let private = root.join("private");
+        std::fs::create_dir(&private).unwrap();
+        // The creating user's default ACL can make *all* children protected.
+        // Explicitly set up one inheriting and one protected branch.
+        for (p, protection) in [
+            (&sub, UNPROTECTED_DACL_SECURITY_INFORMATION),
+            (&private, PROTECTED_DACL_SECURITY_INFORMATION),
+        ] {
+            let h = open_for_dacl(p).unwrap();
+            let mut sd = null_mut();
+            let mut acl = null_mut();
+            code("Read fixture", unsafe {
+                GetSecurityInfo(
+                    h.0,
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    null_mut(),
+                    null_mut(),
+                    &mut acl,
+                    null_mut(),
+                    &mut sd,
+                )
+            })
+            .unwrap();
+            let _owned = Local(sd);
+            code("Prepare fixture", unsafe {
+                SetSecurityInfo(
+                    h.0,
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | protection,
+                    null_mut(),
+                    null_mut(),
+                    acl,
+                    null_mut(),
+                )
+            })
+            .unwrap();
+        }
+        let protected_before = dacl(&private);
+        assert_ne!(protected_before.0 & SE_DACL_PROTECTED, 0);
+        assert_eq!(dacl(&sub).0 & SE_DACL_PROTECTED, 0);
+        for p in [&file, &changed] {
+            std::fs::write(p, "ok").unwrap();
+        }
+        let caps = super::super::profile::Capabilities::derive(&[
+            format!("Achbit.test.Read.{}", random_text()),
+            format!("Achbit.test.Independent.{}", random_text()),
+        ])
+        .unwrap();
+        let owned = sid_string(caps.sid(0)).unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::write(&outside, "outside").unwrap();
+        std::fs::hard_link(&outside, sub.join("linked")).unwrap();
+        let before = [&root, &sub, &file, &outside].map(|p| dacl(p));
+        // Interrupt a real walk, then retry. Partial leaves are covered by
+        // the same reset ledger but the root must not advertise completion.
+        let mut checks = 0;
+        let interrupted = tree::update_checked(&root, caps.sid(0), Some(READ), || {
+            checks += 1;
+            if checks == 4 {
+                Err("cancelled".to_string())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(interrupted.unwrap_err(), "cancelled");
+        assert_eq!(dacl(&root), before[0]);
+        assert_eq!(dacl(&outside), before[3]);
+        tree::update(&root, caps.sid(0), Some(READ)).unwrap();
+        assert_eq!(dacl(&outside), before[3]);
+        assert!(tree::update(&outside, caps.sid(0), Some(READ)).is_err());
+        assert_eq!(protected_before, dacl(&private));
+        for p in [&root, &sub, &file, &changed] {
+            assert!(
+                contains_sid(p, &owned),
+                "missing grant on {:?} (control {:#x})",
+                p.file_name(),
+                dacl(p).0
+            );
+        }
+        let later = sub.join("created-later");
+        std::fs::write(&later, "new").unwrap();
+        assert!(contains_sid(&later, &owned));
+        let h = open_for_dacl(&changed).unwrap();
+        edit(h.0, caps.sid(1), GRANT_ACCESS, READ, NO_INHERITANCE, false).unwrap();
+        drop(h);
+        tree::update(&root, caps.sid(0), None).unwrap();
+        assert_eq!(before, [&root, &sub, &file, &outside].map(|p| dacl(p)));
+        assert!(contains_sid(&changed, &sid_string(caps.sid(1)).unwrap()));
+        for p in [&changed, &later] {
+            assert!(!contains_sid(p, &owned));
+        }
+        tree::update(&root, caps.sid(0), None).unwrap();
+        assert_eq!(before, [&root, &sub, &file, &outside].map(|p| dacl(p)));
     }
 
     #[test]

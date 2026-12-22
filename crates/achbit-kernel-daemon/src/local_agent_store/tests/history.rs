@@ -1,6 +1,51 @@
 use super::*;
 
 #[test]
+fn windows_owner_uses_only_the_latest_active_revision_in_this_run() {
+    let journal = LocalAgentJournal::open(Path::new(":memory:")).unwrap();
+    journal
+        .create_session("s", "test", &json!([]), None, None)
+        .unwrap();
+    journal.append(&json!({"type":"run.started","sessionId":"s","runId":"r",
+        "payload":{"inputMessageId":"message:start","workspaceBindings":[],"runtimeSnapshot":runtime_snapshot()}})).unwrap();
+    journal
+        .append(
+            &json!({"type":"tool.requested","sessionId":"s","runId":"r","callId":"c",
+        "payload":{"providerCallId":"provider:original","toolName":"process","attemptId":"a","input":{"action":"start"}}}),
+        )
+        .unwrap();
+    let append = |status: &str, revision: u64| {
+        journal
+            .append(
+                &json!({"type":"process.updated","sessionId":"s","runId":"r","callId":"c",
+            "payload":{"job":{"sessionId":"s","runId":"r","callId":"c","attemptId":"a",
+                "jobId":"j","status":status,"revision":revision}}}),
+            )
+            .unwrap();
+    };
+    append("active", 1);
+    append("active", 7);
+    assert_eq!(
+        journal
+            .active_workspace_revisions("s", "r")
+            .unwrap()
+            .values()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![7]
+    );
+    assert!(journal
+        .active_workspace_revisions("s", "other")
+        .unwrap()
+        .is_empty());
+    append("cancelled", 8);
+    assert!(journal
+        .active_workspace_revisions("s", "r")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn lifecycle_batch_preserves_individual_revisions_duplicates_cursors_and_missing_errors() {
     let journal = LocalAgentJournal::open(Path::new(":memory:")).unwrap();
     let a = "session:lifecycle-a";
