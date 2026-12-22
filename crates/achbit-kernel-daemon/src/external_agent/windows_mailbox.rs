@@ -38,7 +38,7 @@ fn valid_id(id: &str) -> bool {
     id.len() == 32
         && id
             .bytes()
-            .all(|b| (b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
 impl Scope {
