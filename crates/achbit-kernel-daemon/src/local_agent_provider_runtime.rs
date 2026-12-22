@@ -296,15 +296,14 @@ fn resolved_context_window(
         .base_url
         .as_deref()
         .unwrap_or(&profile.connection.base_url);
-    let direct = crate::model_connections::direct_context_windows(adapter, url)
-        .and_then(|windows| windows.get(&profile.model).copied());
+    let direct = crate::model_connections::checked_direct_window(
+        adapter,
+        url,
+        &profile.model,
+        configured,
+        u64::from(max_output),
+    )?;
     let capacity = direct.unwrap_or(configured);
-    if u64::from(max_output) >= configured.min(capacity) {
-        return Err(
-            "LLM profile maxOutputTokens must be less than the effective contextWindowTokens."
-                .into(),
-        );
-    }
     // Reducing the output allowance cannot buy more input than a provider accepts.
     let max_input = match (direct, adapter, profile.model.as_str()) {
         (Some(_), "openai", "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6.2-sol") => Some(922_000),

@@ -509,7 +509,10 @@ pub(crate) async fn llm_probe(
     let profile_id = body.get("profileId").and_then(Value::as_str);
     let profile = {
         let gui = state.gui.lock().expect("gui state lock");
-        resolve_llm_profile(&gui, profile_id)
+        crate::local_agent_provider_runtime::ProviderRuntimeRegistry::prepare(
+            &gui, profile_id, None,
+        )
+        .map(|binding| binding.profile())
     };
     let mut profile = match profile {
         Ok(profile) => profile,

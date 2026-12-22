@@ -41,7 +41,7 @@ Get an API key from the [DeepSeek Platform](https://platform.deepseek.com/).
 
 Use `deepseek-flash` as the API model name. `DeepSeek Flash` is the display label. For changes to the model served under that API name, consult [DeepSeek's updates](https://api-docs.deepseek.com/updates/).
 
-Achbit’s catalog lists a **1,000,000-token capacity** for direct DeepSeek Flash connections. The usage meter shows that capacity. With the default working target of 512,000 and an output ceiling of 384,000, Achbit normally checks for [context pressure](model-services.md#context-management) at 460,800 input tokens. It adjusts the output allowance to fit each request. A reply can finish past the working target. To use a larger target, set **Context window** to a value your route supports. Proxies use their configured capacity. Existing profiles keep their saved settings.
+Achbit’s catalog lists a **1,000,000-token capacity** for direct DeepSeek Flash connections. The meter uses the working target. With the default target of 512,000, Achbit checks for [context pressure](model-services.md#context-management) at 500,000 tokens before the next request. It adjusts the output allowance to fit each request. A reply can finish past the working target. To use a larger target, set **Context window** to a value your route supports. Proxies use their configured capacity. Existing profiles keep their saved settings.
 
 The preset enables [Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/) and image input and sets reasoning effort to `max`.
 
