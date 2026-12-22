@@ -43,8 +43,6 @@
 .local-agent__attachment-unavailable { flex: none; max-width: 230px; min-width: 0; color: var(--ac-muted); font-size: var(--ac-font-caption); overflow-wrap: anywhere; }
 .local-agent__attachment-unavailable > p { margin: 6px 0; white-space: pre-wrap; }
 .local-agent__message-attachments > .local-agent__message-note { flex: none; min-height: 26px; padding: 0 8px; gap: 4px; border-radius: 7px; font-size: var(--ac-font-caption); white-space: nowrap; color: var(--ac-muted); }
-.local-agent__message-attachments > .local-agent__message-file { min-height: 26px; max-width: 220px; padding: 3px 8px; gap: 5px; border-radius: 7px; font-size: var(--ac-font-caption); flex-wrap: nowrap; }
-.local-agent__message-file > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .local-agent__message-attachments > span,
 .local-agent__draft-attachments > span {
@@ -58,11 +56,6 @@
   background: var(--ac-surface-raised);
   color: var(--ac-muted);
   font-size: var(--ac-font-caption);
-}
-
-.local-agent__message-directory,
-.local-agent__draft-directory {
-  background: color-mix(in srgb, var(--ac-surface-raised) 86%, var(--ac-surface-subtle));
 }
 
 .local-agent__message-attachments svg,
