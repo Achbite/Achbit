@@ -245,7 +245,9 @@ python3 scripts/package-updates.py manifest \
   --output bin/latest.json
 ```
 
-For Linux AppImage creation, `package-updates.py` first uses `ACHBIT_APPIMAGE_RUNTIME` when explicitly set, otherwise an architecture-matching `.build-cache/*/runtime-<arch>` file if present. With neither, appimagetool retains its normal download behavior. An invalid explicit path fails instead of silently selecting another runtime. For host activation of the submission script, the explicit runtime must be inside the mounted checkout; the script maps it to its container path.
+The development image installs a launcher for `appimagetool`. Only its first use for Linux packaging downloads the pinned binary. The launcher resumes interrupted downloads and verifies the SHA-256 digest before use. The cache lives in `$CARGO_TARGET_DIR/appimagetool/<version>/` and survives development container recreation. Run `appimagetool --version` inside the container to populate it ahead of time.
+
+The AppImage runtime is a separate input. `package-updates.py` first uses `ACHBIT_APPIMAGE_RUNTIME` when explicitly set, otherwise an architecture-matching `.build-cache/*/runtime-<arch>` file if present. With neither, appimagetool retains its normal download behavior. An invalid explicit path fails instead of silently selecting another runtime. For host activation of the submission script, the explicit runtime must be inside the mounted checkout; the script maps it to its container path.
 
 Keep the private signing key outside the checkout. The local signing command reads `TAURI_SIGNING_PRIVATE_KEY` or `TAURI_SIGNING_PRIVATE_KEY_PATH`; its macOS default is `~/Library/Application Support/Achbit-build/updater.key`. CI can supply the same key and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` through secrets. Back up the existing key: changing the compiled public key does not make already-installed clients trust a new private key.
 

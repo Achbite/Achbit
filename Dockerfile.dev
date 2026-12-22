@@ -109,9 +109,8 @@ ENV PNPM_STORE_DIR=/root/.local/share/pnpm/store \
 COPY scripts/dev-language.sh entrypoint.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-# AppImage distribution for the Tauri updater.
-COPY scripts/setup-appimage-tool.sh /tmp/setup-appimage-tool.sh
-RUN bash /tmp/setup-appimage-tool.sh && rm /tmp/setup-appimage-tool.sh
+# Only Linux AppImage packaging needs the upstream binary.
+COPY --chmod=0755 scripts/appimagetool.sh /usr/local/bin/appimagetool
 
 WORKDIR /workspace
 
