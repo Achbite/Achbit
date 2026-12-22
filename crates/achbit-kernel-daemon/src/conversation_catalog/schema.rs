@@ -60,7 +60,15 @@ pub(super) fn verify(db: &Connection) -> Result<(), String> {
 }
 
 pub(super) fn initialize(db: &mut Connection, path: &FsPath) -> Result<(), String> {
-    match inspect(db)? {
+    // A concurrent initializer can commit between the version and schema queries.
+    // Release the read snapshot before changing journal mode or taking the writer lock.
+    let initial = {
+        let snapshot = db.transaction().map_err(|e| e.to_string())?;
+        let state = inspect(&snapshot)?;
+        snapshot.commit().map_err(|e| e.to_string())?;
+        state
+    };
+    match initial {
         State::Ready => return Ok(()),
         State::Empty => db
             .execute_batch("PRAGMA journal_mode=DELETE;")

@@ -44,6 +44,7 @@ libc.workspace = true
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+rusqlite = { workspace = true, features = ["hooks"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(unix)'.dev-dependencies]

@@ -151,6 +151,42 @@ fn bad_reference_rolls_back_index_recovery() {
 }
 
 #[test]
+fn concurrent_first_commit_cannot_mix_an_old_version_with_new_tables() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.sqlite3");
+    let mut reader = Connection::open(&path).unwrap();
+    // WAL lets the other connection commit while the reader holds its snapshot.
+    reader.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+    let mut writer = Some(Connection::open(&path).unwrap());
+    reader
+        .authorizer(Some(move |ctx: AuthContext<'_>| {
+            // Pause at the first schema query, after reading user_version.
+            if matches!(ctx.action, AuthAction::Select) {
+                if let Some(db) = writer.take() {
+                    db.execute_batch(CATALOG_SCHEMA).unwrap();
+                    db.execute_batch("INSERT INTO projects VALUES('p','keep','1','1')")
+                        .unwrap();
+                }
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+
+    schema::initialize(&mut reader, &path).unwrap();
+    schema::verify(&reader).unwrap();
+    let title: String = reader
+        .query_row(
+            "SELECT title FROM projects WHERE project_id='p'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(title, "keep");
+}
+
+#[test]
 fn concurrent_loaders_only_complete_a_prefix_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("catalog.sqlite3");
