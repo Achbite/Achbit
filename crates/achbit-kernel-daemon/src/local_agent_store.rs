@@ -494,10 +494,7 @@ impl LocalAgentJournal {
             #[cfg(target_os = "macos")]
             let _ = advise_replay_index_scan(path); // Advisory only. SQLite owns validation and errors.
             connection.execute_batch(&format!(
-                "CREATE INDEX IF NOT EXISTS session_events_permission_replay ON session_events({INDEXED_EVENT_TYPE});
-                 CREATE INDEX IF NOT EXISTS session_context_request
-                   ON session_events(session_id,run_id,json_extract(payload_json,'$.providerRequestId'),sequence)
-                   WHERE event_type='context.composed';"
+                "CREATE INDEX IF NOT EXISTS session_events_permission_replay ON session_events({INDEXED_EVENT_TYPE});"
             )).map_err(sql_error("session_store_index_create_failed"))?;
         }
         let mut permissions = KernelPermissionModel::default();
@@ -544,6 +541,15 @@ impl LocalAgentJournal {
                     permissions.restore(&event)?;
                 }
             }
+        }
+        if !has_indexes {
+            // Replay must report corrupt JSON before json_extract runs during index creation.
+            let _catalog_guard = catalog.map(SessionCatalogReader::lock).transpose()?;
+            connection.execute_batch(
+                "CREATE INDEX IF NOT EXISTS session_context_request
+                   ON session_events(session_id,run_id,json_extract(payload_json,'$.providerRequestId'),sequence)
+                   WHERE event_type='context.composed';"
+            ).map_err(sql_error("session_store_index_create_failed"))?;
         }
         // Replay validates and applies every fact in order. Derived grant lookups
         // first become visible when this fully recovered Journal is returned.

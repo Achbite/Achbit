@@ -144,16 +144,18 @@ pub(crate) struct ArchiveChange {
     archived: bool,
 }
 
-fn set_archived(db: &Connection, id: &str, archived: bool) -> StorageResult<()> {
-    let eligible: bool = db
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM session_catalog c WHERE c.session_id=?1
+fn session_eligible(db: &Connection, id: &str) -> StorageResult<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_catalog c WHERE c.session_id=?1
         AND NOT EXISTS(SELECT 1 FROM session_family_cleanup f WHERE f.session_id=c.session_id))",
-            [id],
-            |r| r.get(0),
-        )
-        .map_err(error)?;
-    if !eligible {
+        [id],
+        |r| r.get(0),
+    )
+    .map_err(error)
+}
+
+fn set_archived(db: &Connection, id: &str, archived: bool) -> StorageResult<()> {
+    if !session_eligible(db, id)? {
         return Err("storage_session_unavailable".into());
     }
     if archived {

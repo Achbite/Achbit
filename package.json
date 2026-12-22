@@ -1,6 +1,6 @@
 {
   "name": "achbit",
-  "version": "0.8.8",
+  "version": "0.8.9",
   "license": "MIT",
   "private": true,
   "description": "Achbit - a local-first AI coding workbench",

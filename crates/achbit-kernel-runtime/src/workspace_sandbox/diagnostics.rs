@@ -169,13 +169,17 @@ impl<'a> Trace<'a> {
             details,
         }
     }
+    pub(crate) fn record_temp_cleanup(&mut self, cleanup: &KernelResult<()>) {
+        self.temp_cleanup = Some(if cleanup.is_ok() { "removed" } else { "failed" });
+    }
+
     /// Scratch cleanup is independent of execution, retained output and persistent Windows ACLs.
     pub(crate) fn finish(
         &mut self,
         result: KernelResult<KernelToolExecutionResult>,
         cleanup: KernelResult<()>,
     ) -> KernelResult<KernelToolExecutionResult> {
-        self.temp_cleanup = Some(if cleanup.is_ok() { "removed" } else { "failed" });
+        self.record_temp_cleanup(&cleanup);
         let mut result = match result {
             Err(primary) => {
                 return crate::executors::combine_shell_results(Err(self.error(primary)), cleanup)

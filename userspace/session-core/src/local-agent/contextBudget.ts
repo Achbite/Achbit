@@ -93,18 +93,21 @@ export function pressureReached(
   snapshot: BudgetSnapshot, receipt: ContextCompositionReceipt, runtime: RunRuntimeSnapshot,
   budget: ReturnType<typeof conversationBudget>,
 ): boolean {
+  const measurement = matchingMeasurement(snapshot, runtime);
   const last = snapshot.state.contextUsage;
-  if (budget.daily && last && last.inputTokens + last.outputTokens >= budget.pressureAt
-    && matchingMeasurement(snapshot, runtime)) return true;
-  return estimateContextInput(snapshot, receipt, runtime) >= budget.pressureAt;
+  if (budget.daily && measurement && last && last.inputTokens + last.outputTokens >= budget.pressureAt) return true;
+  return estimateInput(receipt, measurement) >= budget.pressureAt;
 }
 
 /** Admission estimate only: never report this as Provider token usage. */
 export function estimateContextInput(
   snapshot: BudgetSnapshot, receipt: ContextCompositionReceipt, runtime: RunRuntimeSnapshot,
 ): number {
+  return estimateInput(receipt, matchingMeasurement(snapshot, runtime));
+}
+
+function estimateInput(receipt: ContextCompositionReceipt, measurement: ReturnType<typeof matchingMeasurement>): number {
   const units = contextShapeUnits(receipt.partitions);
-  const measurement = matchingMeasurement(snapshot, runtime);
   if (measurement) {
     const { usage, prior } = measurement;
     const priorUnits = contextShapeUnits(prior.partitions);

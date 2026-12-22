@@ -42,17 +42,31 @@ pub(super) fn message_ranges(payload: &str, expected: Option<&str>) -> Option<Ve
     if expected.is_some() && expected != field.purpose {
         return None;
     }
-    Some(
-        field
-            .messages
-            .into_iter()
-            .map(|element| {
-                let value = element.get();
-                let start = value.as_ptr() as usize - payload.as_ptr() as usize;
-                start..start + value.len()
-            })
-            .collect(),
-    )
+    Some(element_offsets(payload, field.messages))
+}
+
+pub(super) fn element_offsets(raw: &str, messages: Vec<&RawValue>) -> Vec<Range<usize>> {
+    messages
+        .into_iter()
+        .map(|element| {
+            let value = element.get();
+            let start = value.as_ptr() as usize - raw.as_ptr() as usize;
+            start..start + value.len()
+        })
+        .collect()
+}
+
+pub(super) fn common_prefix(
+    base: &str,
+    previous: &[Range<usize>],
+    raw: &str,
+    current: &[Range<usize>],
+) -> usize {
+    previous
+        .iter()
+        .zip(current)
+        .take_while(|(left, right)| base[(*left).clone()] == raw[(*right).clone()])
+        .count()
 }
 
 // The payload was validated on read. Only remove whole elements and the comma
@@ -107,13 +121,7 @@ impl ReadingFactsEncoder {
         };
         let base = self.previous.take();
         let count = base.as_ref().map_or(0, |b| {
-            b.elements
-                .iter()
-                .zip(&elements)
-                .take_while(|(left, right)| {
-                    b.payload.get()[(*left).clone()] == raw[(*right).clone()]
-                })
-                .count()
+            common_prefix(b.payload.get(), &b.elements, raw, &elements)
         });
         let omit = (count > 0).then(|| {
             // JSON arrays may contain space, tab, CR or LF before the first and after the last element.

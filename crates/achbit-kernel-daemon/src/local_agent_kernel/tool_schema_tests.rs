@@ -61,6 +61,40 @@ fn interrupted_legacy_creation_and_missing_derived_objects_recover() {
 }
 
 #[test]
+fn tool_record_repair_preserves_the_existing_vacuum_mode() {
+    for mode in [0, 1, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tool-record.sqlite3");
+        LocalToolRecordStore::open(&path).unwrap();
+        let db = Connection::open(&path).unwrap();
+        let vacuum = |db: &Connection| {
+            db.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, u32>(0))
+                .unwrap()
+        };
+        assert_eq!(vacuum(&db), 2);
+        db.execute_batch(ROW).unwrap();
+        db.execute_batch(&format!(
+            "PRAGMA auto_vacuum={mode}; VACUUM; DROP INDEX tool_records_call_idx;"
+        ))
+        .unwrap();
+        assert_eq!(vacuum(&db), mode);
+        drop(db);
+        LocalToolRecordStore::open(&path).unwrap();
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(vacuum(&db), mode);
+        assert_eq!(
+            db.query_row(
+                "SELECT record_json FROM tool_records INDEXED BY tool_records_call_idx",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            r#"{"data":"keep"}"#
+        );
+    }
+}
+
+#[test]
 fn unknown_or_conflicting_stores_are_unchanged() {
     for extra in [
         "PRAGMA user_version=1; CREATE TABLE user_data(id TEXT)",

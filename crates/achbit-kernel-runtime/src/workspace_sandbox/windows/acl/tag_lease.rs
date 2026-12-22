@@ -118,11 +118,12 @@ pub(in super::super) struct TagLease {
 }
 impl TagLease {
     pub(in super::super) fn install(
+        active: &mut Option<Self>,
         grant: &GitTagGrant,
         cap: PSID,
         token: HANDLE,
         state: &State,
-    ) -> Result<Self, String> {
+    ) -> Result<(), String> {
         if grant.creation.is_some() {
             return Err(
                 "A create-only tag transaction cannot become an LPAC directory lease".into(),
@@ -142,8 +143,11 @@ impl TagLease {
         // Ledger first: after an unclean worker exit this unique SID is never
         // issued again, and reset can remove its residual ACE. No broad restore.
         state.record(lease.entry.clone())?;
+        // The sandbox owns rollback from the first attempted edit, even if
+        // verification or the final cancellation check rejects this launch.
+        let lease = active.insert(lease);
         let mask = FILE_ADD_FILE | FILE_DELETE_CHILD;
-        let applied = edit(
+        edit(
             lease.pins.last().unwrap().0,
             cap,
             GRANT_ACCESS,
@@ -157,14 +161,7 @@ impl TagLease {
             } else {
                 Err("Tag entry rights were not effective".into())
             }
-        });
-        if let Err(cause) = applied {
-            return match lease.release(state) {
-                Ok(()) => Err(cause),
-                Err(e) => Err(format!("{cause}; tag lease cleanup: {e}")),
-            };
-        }
-        Ok(lease)
+        })
     }
     pub(in super::super) fn release(self, state: &State) -> Result<(), String> {
         let _lock = AclLock::acquire()?;

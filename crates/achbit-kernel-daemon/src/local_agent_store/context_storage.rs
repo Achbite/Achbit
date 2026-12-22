@@ -84,13 +84,26 @@ impl Snapshot {
             .strip_prefix('[')
             .and_then(|v| v.strip_suffix(']'))
             .ok_or_else(corrupt)?;
+        let has_suffix = !suffix.trim().is_empty();
+        if has_suffix {
+            // The anchor digest covers the base, not how many of its messages were retained.
+            #[derive(Deserialize)]
+            struct FirstMessage {
+                #[serde(rename = "messageIndex")]
+                index: usize,
+            }
+            let first = FirstMessage::deserialize(&mut serde_json::Deserializer::from_str(suffix))
+                .map_err(|_| corrupt())?;
+            if first.index != prefix.take {
+                return Err(corrupt());
+            }
+        }
         if !materialize {
             return Ok(None);
         }
         let head = &self.raw[self.elements[0].start..self.elements[prefix.take - 1].end];
         let field = receipt.messages.get();
         let start = field.as_ptr() as usize - raw.as_ptr() as usize;
-        let has_suffix = !suffix.trim().is_empty();
         // RawValue owns a boxed str. Allocate the final size without the descriptor.
         let suffix_len = if has_suffix { 1 + suffix.len() } else { 0 };
         let mut out = String::with_capacity(raw.len() - field.len() + 2 + head.len() + suffix_len);
@@ -140,7 +153,10 @@ pub(super) fn encode(
         return Ok(raw);
     };
     let body = receipt.messages.get();
-    let list = &body[1..body.len() - 1];
+    let list = body
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .ok_or_else(corrupt)?;
     let whole = &snapshot.raw[first.start..snapshot.elements.last().unwrap().end];
     // Most tool turns append messages without changing any previous element.
     // A byte prefix is eligible only at an actual array boundary.
@@ -153,13 +169,10 @@ pub(super) fn encode(
             suffix.strip_prefix(',').unwrap_or(suffix),
         )
     } else {
-        let elements = reading_facts::message_ranges(&raw, None).ok_or_else(corrupt)?;
-        let count = snapshot
-            .elements
-            .iter()
-            .zip(&elements)
-            .take_while(|(a, b)| snapshot.raw[(*a).clone()] == raw[(*b).clone()])
-            .count();
+        let messages = serde_json::from_str(body).map_err(|_| corrupt())?;
+        let elements = reading_facts::element_offsets(&raw, messages);
+        let count =
+            reading_facts::common_prefix(&snapshot.raw, &snapshot.elements, &raw, &elements);
         let tail = elements
             .get(count)
             .map_or("", |r| &raw[r.start..elements.last().unwrap().end]);

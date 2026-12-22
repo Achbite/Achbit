@@ -1,4 +1,4 @@
-PRAGMA auto_vacuum = INCREMENTAL;
+-- The store owner sets auto_vacuum before creating a new database only.
 PRAGMA foreign_keys = ON;
 
 SAVEPOINT tool_record_initialization;

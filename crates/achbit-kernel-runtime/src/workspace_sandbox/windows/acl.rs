@@ -136,12 +136,17 @@ pub(super) fn ensure(
             tree::update_checked(&grant.path, *sid, Some(mask), || state.check_launch())
         } else {
             edit(handle.0, *sid, GRANT_ACCESS, mask, NO_INHERITANCE, false)
-        }
-        .map_err(|error| format!("Grant sandbox path {}: {error}", grant.path.display()));
+        };
         match applied {
             Ok(()) => {}
-            Err(error) if grant.optional => skipped(error, &mut warnings),
-            Err(error) => return Err(error),
+            Err(error) if error == super::LAUNCH_CANCELLED => return Err(error),
+            Err(error) => {
+                let error = format!("Grant sandbox path {}: {error}", grant.path.display());
+                if !grant.optional {
+                    return Err(error);
+                }
+                skipped(error, &mut warnings);
+            }
         }
     }
     Ok(warnings)
@@ -456,7 +461,7 @@ impl AclLock {
 
     pub(super) fn check(cancel: Option<&KernelCancellationToken>) -> Result<(), String> {
         if cancel.is_some_and(KernelCancellationToken::is_cancelled) {
-            return Err("Windows workspace launch cancelled before resume".into());
+            return Err(super::LAUNCH_CANCELLED.into());
         }
         Ok(())
     }

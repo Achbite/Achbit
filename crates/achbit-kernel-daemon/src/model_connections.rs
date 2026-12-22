@@ -158,10 +158,12 @@ pub(crate) fn separate_connection_fields(
 }
 
 pub(crate) fn document(gui: &GuiState) -> Result<Value, String> {
+    stored_document(gui).cloned()
+}
+
+fn stored_document(gui: &GuiState) -> Result<&Value, String> {
     match &gui.llm_profiles {
-        LlmProfileStore::Ready(value) | LlmProfileStore::InvalidDefault { value, .. } => {
-            Ok(value.clone())
-        }
+        LlmProfileStore::Ready(value) | LlmProfileStore::InvalidDefault { value, .. } => Ok(value),
         LlmProfileStore::Unavailable(error) => Err(error.clone()),
     }
 }
@@ -196,6 +198,7 @@ pub(crate) fn store(
     changes: Option<credential_vault::Changes>,
 ) -> Result<(), String> {
     validate_llm_profile_store(&next)?;
+    validate_window_edits(stored_document(gui)?, &next)?;
     let changes = changes.unwrap_or_default();
     let replaced: Vec<_> = gui
         .rejected_subscriptions
@@ -248,6 +251,76 @@ pub(crate) fn direct_context_windows(
         return None;
     }
     CATALOG.windows.get(adapter)
+}
+
+pub(crate) fn checked_direct_window(
+    adapter: &str,
+    url: &str,
+    model: &str,
+    configured: u64,
+    max_output: u64,
+) -> Result<Option<u64>, String> {
+    let direct =
+        direct_context_windows(adapter, url).and_then(|windows| windows.get(model).copied());
+    if max_output >= configured.min(direct.unwrap_or(configured)) {
+        return Err(
+            "LLM profile maxOutputTokens must be less than the effective contextWindowTokens."
+                .into(),
+        );
+    }
+    Ok(direct)
+}
+
+// Both documents have passed structural validation. Unrelated edits must remain
+// possible when a saved profile predates a stricter direct route limit.
+fn validate_window_edits(current: &Value, next: &Value) -> Result<(), String> {
+    fn by_id(items: &Value) -> HashMap<&str, &Value> {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| (item["id"].as_str().unwrap(), item))
+            .collect()
+    }
+    let previous = by_id(&current["profiles"]);
+    let old_routes = by_id(&current["connections"]);
+    let routes = by_id(&next["connections"]);
+    for profile in next["profiles"].as_array().unwrap() {
+        let id = profile["id"].as_str().unwrap();
+        let route_id = profile["connectionId"].as_str().unwrap();
+        let route = routes[route_id];
+        let same_profile = previous.get(id).is_some_and(|old| {
+            [
+                "connectionId",
+                "model",
+                "contextWindowTokens",
+                "maxOutputTokens",
+            ]
+            .iter()
+            .all(|&key| old[key] == profile[key])
+        });
+        if same_profile
+            && old_routes.get(route_id).is_some_and(|old| {
+                old["adapterId"] == route["adapterId"] && old["baseUrl"] == route["baseUrl"]
+            })
+        {
+            continue;
+        }
+        if let (Some(window), Some(output)) = (
+            profile["contextWindowTokens"].as_u64(),
+            profile["maxOutputTokens"].as_u64(),
+        ) {
+            checked_direct_window(
+                route["adapterId"].as_str().unwrap(),
+                route["baseUrl"].as_str().unwrap(),
+                profile["model"].as_str().unwrap(),
+                window,
+                output,
+            )
+            .map_err(|reason| format!("{id}: {reason}"))?;
+        }
+    }
+    Ok(())
 }
 
 fn build_catalog() -> ModelCatalog {
@@ -961,6 +1034,89 @@ mod tests {
             tools.values.get(original).map(String::as_str),
             Some("shared-fixture")
         );
+    }
+
+    #[test]
+    fn effective_window_checks_edits_and_probe_without_locking_out_old_profiles() {
+        let root = tempfile::tempdir().unwrap();
+        let mut gui = GuiState::open_at(root.path()).unwrap();
+        let mut next = crate::llm_profiles::fixture_profiles();
+        let connection = &mut next["connections"][0];
+        connection["adapterId"] = json!("openai-codex");
+        connection["baseUrl"] = json!("https://chatgpt.com/backend-api/codex");
+        connection["credentialKind"] = json!("oauth");
+        connection["billingMode"] = json!("subscription");
+        let profile = &mut next["profiles"][0];
+        profile["model"] = json!("gpt-6.3-astra");
+        profile["contextWindowTokens"] = json!(1_000_000);
+        profile["maxOutputTokens"] = json!(871_999);
+        next["connections"][0]["credentialRef"] = json!("local-secret:fixture");
+        let credential = json!({"accessToken":"fixture", "refreshToken":"fixture",
+            "expiresAt":0, "accountId":"fixture", "label":"Test"});
+        store(
+            &mut gui,
+            next.clone(),
+            Some([("fixture".into(), Some(credential.to_string()))].into()),
+        )
+        .unwrap();
+        let saved = fs::read(&gui.paths.llm_profiles_path).unwrap();
+        assert_eq!(
+            document(&gui).unwrap()["profiles"][0]["contextWindowTokens"],
+            1_000_000
+        );
+
+        next["profiles"][0]["maxOutputTokens"] = json!(872_000);
+        let invalid =
+            |reason: String| assert!(reason.contains("effective contextWindowTokens"), "{reason}");
+        invalid(store(&mut gui, next.clone(), None).unwrap_err());
+        assert_eq!(fs::read(&gui.paths.llm_profiles_path).unwrap(), saved);
+        // Older edits still load. Unrelated fields can be saved without rewriting the budget.
+        validate_llm_profile_store(&next).unwrap();
+        gui.llm_profiles = LlmProfileStore::Ready(next.clone());
+        next["profiles"][0]["name"] = json!("Renamed");
+        store(&mut gui, next.clone(), None).unwrap();
+        use crate::local_agent_provider_runtime::ProviderRuntimeRegistry;
+        invalid(
+            ProviderRuntimeRegistry::prepare(&gui, None, None)
+                .err()
+                .expect("probe must reject the old budget"),
+        );
+        // A previously created member uses its own frozen parameters.
+        let member = json!({"profileId":"model:fixture", "model":"gpt-6.3-astra", "parameters":{
+            "adapterId":"openai-codex", "kind":"responses", "providerFlavor":"openai",
+            "contextWindowTokens":512_000, "maxOutputTokens":128_000, "imageInput":false}});
+        let binding =
+            ProviderRuntimeRegistry::prepare_agent(&gui, None, None, Some(&member)).unwrap();
+        assert_eq!(binding.snapshot().context_target_tokens, Some(512_000));
+        assert_eq!(binding.snapshot().max_output_tokens, 128_000);
+        next["profiles"][0]["model"] = json!("custom-model");
+        store(&mut gui, next.clone(), None).unwrap();
+        next["profiles"][0]["model"] = json!("gpt-6.3-astra");
+        invalid(store(&mut gui, next.clone(), None).unwrap_err());
+        next["profiles"][0]["maxOutputTokens"] = json!(128_000);
+        store(&mut gui, next, None).unwrap();
+    }
+
+    #[test]
+    fn effective_window_rechecks_profiles_when_a_proxy_becomes_a_direct_route() {
+        let root = tempfile::tempdir().unwrap();
+        let mut gui = GuiState::open_at(root.path()).unwrap();
+        let mut next = crate::llm_profiles::fixture_profiles();
+        next["connections"][0]["adapterId"] = json!("deepseek");
+        next["profiles"][0]["model"] = json!("deepseek-flash");
+        next["profiles"][0]["contextWindowTokens"] = json!(1_100_000);
+        next["profiles"][0]["maxOutputTokens"] = json!(1_000_000);
+        store(&mut gui, next.clone(), None).unwrap();
+        assert_eq!(
+            resolve_llm_profile(&gui, None)
+                .unwrap()
+                .context_window_tokens,
+            Some(1_100_000)
+        );
+        next["connections"][0]["baseUrl"] = json!("https://api.deepseek.com/v1/");
+        assert!(store(&mut gui, next, None)
+            .unwrap_err()
+            .contains("effective contextWindowTokens"));
     }
 
     #[test]

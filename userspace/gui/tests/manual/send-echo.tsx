@@ -69,6 +69,15 @@ if (scenario === 'reading-rail') {
   for (let i=0;i<16;i++) message('command:turn:'+i, '阅读位置 '+i);
 }
 if (scenario === 'queue' || scenario === 'approval-message') p = { ...p, run };
+if (scenario === 'unsent-attachments') {
+  const attachmentNames = ['数据采样说明.txt', 'experiment-output-'.repeat(9) + '.log', '运行记录.pdf'];
+  store.setState({ localInputs: [{ sessionId: id, commandId: 'command:local', submissionId: 'local', text: '待发送', attachmentNames }] });
+  p = { ...p, queuedInputs: [{ commandId: 'queued:ended', messageId: 'message:ended', runId: 'run:ended',
+    status: 'notApplied', text: '未处理', sequence: 2, createdAt: epoch, pluginSelections: [],
+    filesystemReferences: attachmentNames.map((name, index) => ({ referenceId: 'ref:' + index,
+      workspaceId: 'workspace:fixture', logicalPath: name, displayName: name, kind: 'file',
+      mediaType: name.endsWith('.pdf') ? 'application/pdf' : 'text/plain', byteLength: 1024 })) }] };
+}
 const attempts: ConversationCommand[] = [];
 function setApproval(phase: 'automatic' | 'human', decision?: 'question' | 'plan') {
   if (scenario !== 'approval-message') throw Error('Not the approval fixture');

@@ -788,12 +788,12 @@ fn startup_permission_replay_preserves_history_and_reports_unobserved_corruption
     connection
         .execute_batch("PRAGMA ignore_check_constraints=ON;")
         .unwrap();
-    for event in [&message, &permissions] {
+    let check_corrupt = |event: &Value, kind: &str| {
         let sequence = event["sequence"].as_i64().unwrap();
         connection
             .execute(
-                "UPDATE session_events SET payload_json='{' WHERE session_id=?1 AND sequence=?2",
-                params![id, sequence],
+                "UPDATE session_events SET event_type=?3,payload_json='{' WHERE session_id=?1 AND sequence=?2",
+                params![id, sequence, kind],
             )
             .unwrap();
         let error = LocalAgentJournal::open(&store.path())
@@ -804,11 +804,23 @@ fn startup_permission_replay_preserves_history_and_reports_unobserved_corruption
         assert_eq!(error.message, original.message);
         connection
             .execute(
-                "UPDATE session_events SET payload_json=?3 WHERE session_id=?1 AND sequence=?2",
-                params![id, sequence, event["payload"].to_string()],
+                "UPDATE session_events SET payload_json=?3,event_type=?4 WHERE session_id=?1 AND sequence=?2",
+                params![id, sequence, event["payload"].to_string(),event["type"].as_str().unwrap()],
             )
             .unwrap();
-    }
+    };
+    let check_history = || {
+        check_corrupt(&message, "message.committed");
+        check_corrupt(&permissions, "session.permissions.updated");
+    };
+    check_history();
+
+    // A broken context can predate the expression index on its JSON payload.
+    connection
+        .execute_batch("DROP INDEX session_context_request")
+        .unwrap();
+    check_corrupt(&message, "context.composed");
+    check_history();
 }
 
 #[test]

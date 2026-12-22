@@ -30,13 +30,9 @@ os=$(docker info --format '{{.OSType}}') || fail \
 
 # An existing container can legitimately own this port. Avoid replacing a
 # different checkout or an unrelated container that happens to use our name.
-if owner=$(docker container inspect -f '{{index .Config.Labels "com.achbit.project.root"}}' "$container" 2>/dev/null); then
-  [[ "$owner" == "$root" ]] || fail \
-    'Container %s belongs to another project. Choose a different CONTAINER_NAME and ACHBIT_HOST_PORT.' \
-    '容器 %s 已被其他项目使用。请另选 CONTAINER_NAME 和 ACHBIT_HOST_PORT。' "$container"
-  if docker container port "$container" "$container_port/tcp" 2>/dev/null | grep -Fxq "127.0.0.1:$port"; then
-    exit 0
-  fi
+id=$(bash scripts/dev-container-id.sh "$container" "$root" --optional)
+if [[ -n "$id" ]] && docker container port "$id" "$container_port/tcp" 2>/dev/null | grep -Fxq "127.0.0.1:$port"; then
+  exit 0
 fi
 
 # Python is optional on Linux and WSL. Docker still checks the binding at run time.

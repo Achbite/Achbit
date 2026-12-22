@@ -33,7 +33,19 @@ pub(super) struct AgentShellTempDir {
 }
 
 impl AgentShellTempDir {
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(super) fn create(root: Option<&Path>, process_scope_id: &str) -> KernelResult<Self> {
+        Self::create_traced(root, process_scope_id, None)
+    }
+
+    pub(super) fn create_traced(
+        root: Option<&Path>,
+        process_scope_id: &str,
+        mut trace: Option<&mut super::Trace<'_>>,
+    ) -> KernelResult<Self> {
+        if let Some(trace) = trace.as_deref_mut() {
+            trace.at(super::Phase::Resolve, "createScratch");
+        }
         let root = root
             .map(Path::to_path_buf)
             .unwrap_or_else(std::env::temp_dir);
@@ -86,7 +98,15 @@ impl AgentShellTempDir {
             Ok(())
         })();
         if let Err(error) = initialized {
-            return combine_shell_results(Err(error), temporary.cleanup()).map(|(value, ())| value);
+            let cleanup = temporary.cleanup();
+            if let Some(trace) = trace {
+                trace.at(super::Phase::Launch, "initializeScratch");
+                trace.record_temp_cleanup(&cleanup);
+            }
+            return combine_shell_results(Err(error), cleanup).map(|(value, ())| value);
+        }
+        if let Some(trace) = trace {
+            trace.at(super::Phase::Launch, "prepare");
         }
         Ok(temporary)
     }
@@ -130,10 +150,30 @@ impl Drop for AgentShellTempDir {
     }
 }
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn invalid_scratch_root_fails_before_any_directory_or_child_is_owned() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut trace = super::super::Trace::prepared("windows-mxc", false);
+        let result =
+            AgentShellTempDir::create_traced(Some(file.path()), "invalid", Some(&mut trace));
+        let error = trace.error(result.err().unwrap());
+        assert!(error.to_string().contains("create shell temporary root"));
+        let KernelError::Structured { details, .. } = error else {
+            panic!("{error}")
+        };
+        let facts = &details["sandbox"];
+        assert_eq!(facts["operation"], "createScratch");
+        assert_eq!(facts["commandStarted"], "no");
+        assert!(facts.get("tempCleanup").is_none());
+        assert!(file.path().is_file());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn scratch_cleanup_is_idempotent_when_another_owner_has_finished() {
         let scope = super::super::new_process_scope_id();

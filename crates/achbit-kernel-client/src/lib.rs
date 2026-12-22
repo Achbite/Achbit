@@ -156,6 +156,16 @@ pub struct HttpKernelClient {
     shutdown_identity: Option<achbit_kernel_abi::HostProcessIdentity>,
 }
 
+/// Session IDs that can be used as a single path segment in the management API.
+pub fn valid_session_path_id(value: &str) -> bool {
+    value.strip_prefix("session:").is_some_and(|id| {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+    })
+}
+
 impl HttpKernelClient {
     pub fn new(mut config: KernelClientConfig) -> KernelClientResult<Self> {
         config.validate_host_shell_token()?;
@@ -269,12 +279,7 @@ impl HttpKernelClient {
     }
 
     fn session_url(&self, id: &str) -> KernelClientResult<String> {
-        if !id.starts_with("session:")
-            || id.len() == "session:".len()
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
-        {
+        if !valid_session_path_id(id) {
             return Err(KernelClientError::Api("invalid session identifier".into()));
         }
         Ok(self.url(&format!("/api/conversation/sessions/{id}")))

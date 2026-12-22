@@ -176,14 +176,18 @@ fn invoke_shell(
         context.file_access.network_access,
     );
     let process_scope_id = new_process_scope_id();
-    let mut temporary =
-        AgentShellTempDir::create(temporary_root, &process_scope_id).map_err(|error| {
-            if native_workspace {
-                trace.error(error)
-            } else {
-                error
-            }
-        })?;
+    let mut temporary = AgentShellTempDir::create_traced(
+        temporary_root,
+        &process_scope_id,
+        (cfg!(windows) && native_workspace).then_some(&mut trace),
+    )
+    .map_err(|error| {
+        if native_workspace {
+            trace.error(error)
+        } else {
+            error
+        }
+    })?;
     let result = invoke_shell_in_temp(
         invocation,
         context,

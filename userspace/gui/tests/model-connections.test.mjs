@@ -90,7 +90,7 @@ test('context budgets use a single number input and preserve saved, custom and p
   }
 });
 
-test('direct Codex shows its effective window without rewriting the submitted target', async t => {
+test('the editor keeps the submitted target and enforces the output bound without predicting compaction', async t => {
   const { default: Editor } = await loadGuiModule(t, '/src/components/settings-center/model-services/ModelEditor.tsx');
   const adapter = { id: 'openai-codex', protocols: ['responses'], models: [] };
   const profile = { id: 'model:test', connectionId: 'connection:test', model: 'gpt-6.3-astra', name: 'Test',
@@ -106,7 +106,10 @@ test('direct Codex shows its effective window without rewriting the submitted ta
     return renderToStaticMarkup(createElement(Capture));
   };
   const daily = render(profile, windows);
-  assert.match(daily, /512,000.*872,000.*128,000.*384,000/);
+  const inferred = /working target|runtime window|entry is preserved|reserves .*output|日常目标|运行窗口|保留填写值|预留 .*输出|872,000|384,000|744,000/i;
+  assert.doesNotMatch(daily, inferred);
+  assert.match(daily, /name="contextWindowTokens"[^>]*value="512000"/);
+  assert.match(daily, /max="511999"/);
   const writes = [];
   installGuiFetch(t, (url, init) => {
     const body = JSON.parse(init.body);
@@ -118,9 +121,10 @@ test('direct Codex shows its effective window without rewriting the submitted ta
   assert.deepEqual(writes, [{ profile: saved }]);
   const full = render(saved, windows);
   assert.match(full, /name="contextWindowTokens"[^>]*value="1000000"/);
-  assert.match(full, /(?:保留填写值|entry is preserved).*872,000.*744,000/);
+  assert.doesNotMatch(full, inferred);
   assert.match(full, /max="871999"/);
-  assert.doesNotMatch(render(saved), /872,000|744,000/);
+  assert.doesNotMatch(render(saved), inferred);
+  assert.match(render(saved), /max="999999"/);
   assert.doesNotMatch(render({ ...saved, model: 'constructor' }, windows), /872,000|744,000|NaN/);
 });
 

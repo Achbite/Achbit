@@ -62,6 +62,33 @@ fn context_storage_restores_random_reads_and_refuses_an_invalid_snapshot() {
     assert!(journal
         .provider_workspace_binding_ids(id, "run:wrong", "req:31")
         .is_err());
+
+    let original: String = db
+        .query_row(
+            "SELECT payload_json FROM session_events WHERE sequence=?",
+            [seq],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(db.execute("UPDATE session_events SET payload_json=json_set(payload_json,'$.messages.take',json_extract(payload_json,'$.messages.take')-1)
+        WHERE sequence=? AND json_extract(payload_json,'$.messages.take')>1 AND json_array_length(payload_json,'$.messages.suffix')>0", [seq]).unwrap(), 1);
+    assert_eq!(
+        journal
+            .read_events(id, (seq - 1) as u64)
+            .err()
+            .unwrap()
+            .code,
+        "session_event_corrupt"
+    );
+    assert_eq!(
+        journal.read_message_history(id).err().unwrap().code,
+        "session_event_corrupt"
+    );
+    db.execute(
+        "UPDATE session_events SET payload_json=? WHERE sequence=?",
+        params![original, seq],
+    )
+    .unwrap();
     db.execute("UPDATE session_events SET payload_json=json_set(payload_json,'$.messages[0].label','edited') WHERE sequence=?",[base]).unwrap();
     assert_eq!(
         journal.read_events(id, (seq - 1) as u64).unwrap_err().code,

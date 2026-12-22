@@ -147,7 +147,8 @@ fn compact(
             while remaining > 0 && start.elapsed() < Duration::from_secs(2) {
                 idle()?;
                 let n = remaining.min(256);
-                db.execute_batch(&format!("PRAGMA incremental_vacuum({n})"))
+                // SQLite returns one row per reclaimed page. Drain the statement before charging the batch.
+                db.pragma(None, "incremental_vacuum", n as u32, |_| Ok(()))
                     .map_err(error)?;
                 remaining -= n;
                 std::thread::yield_now();
@@ -197,6 +198,11 @@ mod tests {
             assert_eq!(path.metadata().unwrap().len(), before.file_bytes);
             let result = compact(&db, Database::Sessions, &preview, || Ok(())).unwrap();
             assert!(result["releasedBytes"].as_u64().unwrap() > 0);
+            if mode == 2 {
+                let after = space(&db, Database::Sessions).unwrap();
+                assert!(before.free_bytes - after.free_bytes >= 256 * before.page_size);
+                assert!(after.free_bytes >= 16 * MIB);
+            }
             drop(db);
             let db = open(&path, false).unwrap();
             assert_eq!(

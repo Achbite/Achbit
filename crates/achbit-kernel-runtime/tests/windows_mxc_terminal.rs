@@ -39,6 +39,7 @@ fn console_client() {
     let tools = package.join("libexec/workspace-msys2");
     let bin = tools.join("usr/bin");
     let (script, expected) = match case.as_str() {
+        "withdraw" => ("echo started > $TEMP/should-not-exist", 0),
         "read" => (
             "trap 'echo int-ok; exit 77' INT; echo ready-now; read -r value; exit 42",
             77,
@@ -83,11 +84,21 @@ fn console_client() {
     let mut worker = command.spawn().unwrap();
     drop((input, output));
     serde_json::to_writer(&mut writer, &invocation).unwrap();
+    let mut messages = serde_json::Deserializer::from_reader(reader).into_iter::<Value>();
+    assert_eq!(messages.next().unwrap().unwrap(), json!("Ready"));
+    if case == "withdraw" {
+        drop(writer);
+        let failure = messages.next().unwrap().unwrap();
+        assert!(failure["Failed"].as_str().unwrap().contains("dispatch"));
+        assert!(messages.next().is_none());
+        assert!(worker.wait().unwrap().success());
+        assert!(!scratch.join("should-not-exist").exists());
+        println!("dispatch-withdrawn");
+        return;
+    }
+    writer.write_all(&[1]).unwrap();
     drop(writer);
-    let replies = serde_json::Deserializer::from_reader(reader)
-        .into_iter::<Value>()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
+    let replies = messages.collect::<Result<Vec<_>, _>>().unwrap();
     assert!(worker.wait().unwrap().success());
     assert_eq!(replies.len(), 2, "{replies:?}");
     assert!(replies[0]["Started"].is_array(), "{replies:?}");
@@ -170,6 +181,13 @@ fn exercise(case: &str, package: &Path) {
         data.extend_from_slice(&chunk);
     }
     let s = String::from_utf8_lossy(&data);
+    if case == "withdraw" {
+        assert!(
+            status.success() && s.contains("dispatch-withdrawn"),
+            "{case}: {s}"
+        );
+        return;
+    }
     assert!(
         signalled && status.success() && start.elapsed() < Duration::from_secs(10),
         "{case}: {s}"
@@ -198,7 +216,7 @@ fn foreground_signals() {
     assert!(package
         .join("libexec/workspace-msys2/usr/bin/bash.exe")
         .is_file());
-    for case in ["read", "job", "exec", "interactive", "suspend"] {
+    for case in ["withdraw", "read", "job", "exec", "interactive", "suspend"] {
         exercise(case, &package);
     }
 }

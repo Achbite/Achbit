@@ -21,18 +21,75 @@ pub(super) fn initialize(db: &Connection) -> Result<(), LocalAgentKernelError> {
 fn matches_cleanup(result: &KernelToolExecutionResult, attempt: &str, backend: &str) -> bool {
     let output = &result.output;
     let facts = &output["details"]["sandbox"];
+    if result.invocation_id != attempt || facts["selectedBackend"] != backend || facts["v"] != 1 {
+        return false;
+    }
+    if facts["commandStarted"] == "no" {
+        // Only a failed, explicitly pre-launch path can lack an archive. A
+        // suspended process or terminal helper still needs a confirmed reap.
+        let Some(error) = &result.error else {
+            return false;
+        };
+        return result.outcome == KernelToolExecutionOutcome::Failed
+            && facts["reasonCode"] == error.code
+            && confirmed_before_launch(facts, backend)
+            && facts
+                .get("actualBackend")
+                .is_none_or(|actual| actual == backend)
+            && output
+                .get("executionScope")
+                .is_none_or(|scope| scope == "workspace")
+            && output
+                .get("sandboxBackend")
+                .is_none_or(|actual| actual == backend)
+            && facts.get("outputArchived").is_none()
+            && output.get("exitCode").is_none()
+            && output.get("stdout").is_none()
+            && output.get("stderr").is_none()
+            && output.get("fullOutput").is_none();
+    }
     // A launched interpreter has no handshake from user code.
-    result.invocation_id == attempt
-        && output["executionScope"] == "workspace"
+    output["executionScope"] == "workspace"
         && output["sandboxBackend"] == backend
-        && facts["selectedBackend"] == backend
         && facts["actualBackend"] == backend
-        && facts["v"] == 1
         && facts["commandStarted"] == "unknown"
+        && facts["phase"] == "run"
+        && facts["operation"] == "wait"
         && output["fullOutput"]["stdout"]["bytes"].is_u64()
         && facts["processReaped"] == true
         && facts["outputArchived"] == true
         && facts["tempCleanup"] == "removed"
+}
+
+fn confirmed_before_launch(facts: &Value, backend: &str) -> bool {
+    let Some(operation) = facts["operation"].as_str() else {
+        return false;
+    };
+    let no_child = facts.get("processReaped").is_none();
+    // A missing reap is meaningful only at a boundary known to precede
+    // CreateProcess. Unknown operations, cleanup errors and partial receipts
+    // must not retire an owner.
+    let expected_child = match (backend, facts["phase"].as_str(), operation) {
+        (_, Some("resolve"), "ownerSetup" | "healthCheck" | "resolveBackend" | "createScratch") => {
+            return no_child && facts.get("tempCleanup").is_none()
+        }
+        (_, Some("launch"), "prepare" | "initializeScratch")
+        | (_, Some("policy"), "writeScope") => false,
+        ("windows-lpac", Some("launch"), "ledger" | "profile" | "spawn")
+        | ("windows-lpac", Some("policy"), "capabilities")
+        | ("windows-mxc", Some("policy"), "mxcProbe" | "mxcNetwork" | "mxcTagProbe")
+        | ("windows-mxc", Some("launch"), "mxcTerminal" | "mxcSpawn") => false,
+        ("windows-lpac", Some("launch"), "job" | "resume")
+        | ("windows-lpac", Some("policy"), "token" | "acl")
+        | ("windows-mxc", Some("launch"), "mxcHandshake") => true,
+        _ => return false,
+    };
+    facts["tempCleanup"] == "removed"
+        && if expected_child {
+            facts["processReaped"] == true
+        } else {
+            no_child
+        }
 }
 
 fn claim(db: &Connection, ticket: &str, digest: &[u8]) -> Result<(), String> {
@@ -82,19 +139,30 @@ impl LocalToolRecordStore {
             .connection
             .lock()
             .map_err(|_| LocalAgentKernelError::new("tool_record_lock_failed", "Owner store"))?;
-        let pending: bool = db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM windows_workspace_owners
-            WHERE session_id=?1 AND run_id=?2 AND phase!='finished')",
-                params![session, run],
-                |r| r.get(0),
-            )
-            .map_err(|e| LocalAgentKernelError::new("tool_record_read_failed", e.to_string()))?;
-        if pending {
-            return Err(LocalAgentKernelError::new(
-                "managed_process_cleanup_unconfirmed",
-                "The native execution owner has not confirmed cleanup.",
-            ));
+        let read_error = |e: rusqlite::Error| {
+            LocalAgentKernelError::new("tool_record_read_failed", e.to_string())
+        };
+        let mut query = db.prepare(
+            "SELECT attempt_id,backend,CASE WHEN phase='finished' THEN result_json END FROM windows_workspace_owners
+             WHERE session_id=?1 AND run_id=?2"
+        ).map_err(read_error)?;
+        let owners = query
+            .query_map(params![session, run], |row| {
+                let attempt: String = row.get(0)?;
+                let backend: String = row.get(1)?;
+                let result: Option<String> = row.get(2)?;
+                Ok(result
+                    .and_then(|json| serde_json::from_str(&json).ok())
+                    .is_some_and(|result| matches_cleanup(&result, &attempt, &backend)))
+            })
+            .map_err(read_error)?;
+        for confirmed in owners {
+            if !confirmed.map_err(read_error)? {
+                return Err(LocalAgentKernelError::new(
+                    "managed_process_cleanup_unconfirmed",
+                    "The native execution owner has not confirmed cleanup.",
+                ));
+            }
         }
         db.execute(
             "DELETE FROM windows_workspace_owners WHERE session_id=?1 AND run_id=?2",

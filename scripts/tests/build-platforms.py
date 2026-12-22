@@ -100,7 +100,7 @@ class DevelopmentLanguageTests(unittest.TestCase):
                 self.assertEqual(result.stdout, '')
 
 
-MAKE_SOURCES = ('Makefile', 'rust-toolchain.toml', 'scripts/dev-language.sh', 'scripts/dev-preflight.sh')
+MAKE_SOURCES = ('Makefile', 'rust-toolchain.toml', 'scripts/dev-language.sh', 'scripts/dev-preflight.sh', 'scripts/dev-container-id.sh')
 
 
 class DevelopmentContainerTests(unittest.TestCase):
@@ -123,7 +123,9 @@ case "$1 $2" in
     if test "$FIXTURE" = offline; then echo 'fixture daemon unavailable' >&2; exit 1; fi
     echo "${ENGINE_OS:-linux}" ;;
   'container inspect')
-    case "$FIXTURE" in ours) pwd -P ;; other) echo /elsewhere ;; *) exit 1 ;; esac ;;
+    case "$FIXTURE" in ours) owner=$(pwd -P) ;; other) owner=/elsewhere ;; *) exit 1 ;; esac
+    case "$4" in *".Id"*) printf '%064d ' 1 ;; esac
+    echo "$owner" ;;
   'container port') echo "127.0.0.1:$BOUND_PORT" ;;
   *) exit 99 ;;
 esac
@@ -640,14 +642,18 @@ elif args[:2] == ['container', 'inspect']:
         if '.Mounts' in field and '/run/secrets/achbit-windows-signing' in field:
             source = state.get('signingSource', os.environ['ACHBIT_WINDOWS_SIGNING_DIR'])
             print(source + (':rw' if '.RW' in field and state.get('signingWritable') else ''))
-        elif '.Mounts' in field or 'com.achbit.project.root' in field: print(root)
+        elif 'com.achbit.project.root' in field:
+            owner = state.get('owner', str(root))
+            print((state.get('id', 'a' * 64) + ' ' if '.Id' in field else '') + owner)
+        elif '.Mounts' in field: print(root)
         elif '.Config.Env' in field:
             if state['host'] is not None: print('ACHBIT_BUILD_HOST_OS=' + state['host'])
         elif '.Image' in field: print('fixture-image')
+        elif '.PortBindings' in field: print('127.0.0.1:31246')
         elif '.CapAdd' in field: print('SYS_ADMIN')
         elif '.SecurityOpt' in field: print('apparmor=unconfined\nseccomp=unconfined')
         elif '.MaskedPaths' in field: print('0 0')
-        elif '.State.Status' in field: print('running')
+        elif '.State.Status' in field: print(state.get('status', 'running'))
         else: sys.exit('Unexpected inspect query: ' + field)
 elif args[:2] == ['image', 'inspect']:
     if not state.get('imageExists', True): sys.exit(1)
@@ -658,11 +664,15 @@ elif args[0] == 'build':
         print('fixture image build failed', file=sys.stderr)
         sys.exit(state['buildExit'])
     state['imageExists'] = True
+    state.update(state.get('afterBuild', {}))
     state_path.write_text(json.dumps(state))
 elif args[0] == 'exec':
     print('fixture shell entered')
+elif args[0] in ('start', 'unpause'):
+    pass
 elif args[0] in ('rm', 'run'):
     state['exists'] = args[0] == 'run'
+    if state['exists']: state.update(id='b' * 64, status='running')
     state_path.write_text(json.dumps(state))
 else: sys.exit('Unexpected Docker invocation: ' + repr(args))
 ''')
@@ -670,6 +680,35 @@ else: sys.exit('Unexpected Docker invocation: ' + repr(args))
         self.environment.update(ACHBIT_BUILD_HOST_OS='Darwin',
                                 PATH=str(commands) + os.pathsep + self.environment['PATH'])
         (self.root / 'fixture.json').write_text('{}')
+
+    def test_shell_rechecks_ownership_after_build_and_uses_the_verified_id(self):
+        self.prepare_container_fixture()
+        for after, operation in [
+                ({'owner': '/another/checkout', 'host': 'Linux'}, None),
+                ({'owner': '', 'status': 'dead'}, None),
+                ({'id': 'broken', 'status': 'dead'}, None),
+                ({'status': 'dead'}, 'rm'), ({'host': 'Linux'}, 'rm'),
+                ({'status': 'exited'}, 'start'), ({'status': 'paused'}, 'unpause'),
+                ({'exists': False}, 'run'), ({}, 'exec')]:
+            with self.subTest(after=after):
+                (self.root / 'docker-state.json').write_text(json.dumps(
+                    {'host': 'Darwin', 'exists': True, 'afterBuild': after}))
+                calls_file = self.root / 'docker-calls.jsonl'
+                calls_file.write_text('')
+                result = subprocess.run(['make', 'shell'], cwd=self.root, env=self.environment,
+                                        text=True, capture_output=True, timeout=20)
+                calls = [json.loads(line) for line in calls_file.read_text().splitlines()]
+                self.assertTrue(any(args[0] == 'build' for args in calls))
+                actions = [args for args in calls if args[0] in ('rm', 'run', 'exec', 'start', 'unpause')]
+                if operation is None:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(actions, [])
+                    continue
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(actions[0][0], operation)
+                if operation != 'run':
+                    self.assertIn('a' * 64, actions[0])
+                self.assertEqual(actions[-1][-2:], [('b' if operation in ('rm', 'run') else 'a') * 64, 'bash'])
 
     def test_container_refreshes_missing_or_changed_host_platform(self):
         self.prepare_container_fixture()

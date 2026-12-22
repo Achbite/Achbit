@@ -116,19 +116,6 @@ export default function ModelEditor({ profile, adapter, contextWindows, defaultI
   const contextLabel = t(language, 'settings.modelEditor.contextWindow');
   const capacity = contextWindows?.[draft.model];
   const target = Math.min(draft.contextWindowTokens ?? 2, typeof capacity === 'number' ? capacity : Infinity);
-  const contextHint = () => {
-    if (typeof capacity !== 'number' || !draft.contextWindowTokens) return t(language, 'settings.modelEditor.accountLimits');
-    const values = { capacity: capacity.toLocaleString(language), target: target.toLocaleString(language) };
-    const window = draft.contextWindowTokens > capacity
-      ? t(language, 'settings.modelEditor.cappedWindow', values)
-      : t(language, 'settings.modelEditor.workingWindow', values);
-    if (adapter.id === 'openai-codex' && draft.maxOutputTokens && target > draft.maxOutputTokens) {
-      return window + ' · ' + t(language, 'settings.modelEditor.fixedPressure', {
-        output: draft.maxOutputTokens.toLocaleString(language), pressure: (target - draft.maxOutputTokens).toLocaleString(language),
-      });
-    }
-    return window + ' · ' + t(language, 'settings.modelEditor.accountLimits');
-  };
   const efforts = modelReasoningEfforts(selected, adapter.id);
   const thinkingModes = modelThinkingModes(selected, adapter.id);
   const unsupportedEffort = selected.reasoningEffort !== undefined && !efforts.includes(selected.reasoningEffort);
@@ -180,7 +167,7 @@ export default function ModelEditor({ profile, adapter, contextWindows, defaultI
           <div className="model-context-row">
             <div>
               <label htmlFor={contextId}>{contextLabel}</label>
-              <SettingsDescription id={`${contextId}-hint`}>{contextHint()}</SettingsDescription>
+              <SettingsDescription id={`${contextId}-hint`}>{t(language, 'settings.modelEditor.accountLimits')}</SettingsDescription>
             </div>
             <div>
               <ConfirmedNumberInput key={presetRevision} id={contextId} aria-describedby={`${contextId}-hint`} name="contextWindowTokens"

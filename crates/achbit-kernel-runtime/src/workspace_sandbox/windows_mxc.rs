@@ -365,6 +365,7 @@ pub(crate) fn prepare(
     terminal: bool,
     trace: &mut Trace<'_>,
 ) -> KernelResult<Prepared> {
+    windows::check_launch(&context.cancellation)?;
     trace.at(Phase::Policy, "writeScope");
     let files = &context.file_access;
     let executable = Path::new(command.get_program());
@@ -476,6 +477,7 @@ pub(crate) fn prepare(
     let request = invocation.request();
     trace.at(Phase::Policy, "mxcProbe");
     check_psec(Some(&request), Some(trace)).map_err(|error| unavailable(tool, error))?;
+    windows::check_launch(&context.cancellation)?;
     Ok(match frame {
         Some(frame) => Prepared::Terminal(frame),
         None => Prepared::Pipes(Box::new(request)),
