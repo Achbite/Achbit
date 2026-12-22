@@ -122,26 +122,27 @@ macOS 安装 PKG 后若找不到 `achbit`，运行 `~/.local/bin/achbit path ins
 <details>
 <summary>开发环境、构建命令与必验检查</summary>
 
-准备 Docker 和 GNU Make。Windows 使用已接入 Docker 的 WSL2。macOS 原生打包还需要 Xcode 命令行工具、仓库指定的 Rust 工具链和 Node.js。制作 Windows 标准包前请先配置 [Windows 签名](docs/development.md#windows-authenticode-signing)。
+安装 Git、GNU Make 和带 Buildx 的 Docker，启动 Docker 并使用 Linux 容器模式。Windows 请在已接入 Docker 的 WSL2 终端执行命令。macOS 的宿主构建通道还需要 Python 3。
 
-在宿主机进入开发环境。
+在宿主机克隆开发分支，从仓库根目录进入开发环境。
 
 ```sh
-git clone https://github.com/Achbite/Achbit.git
+git clone --branch Achbite-dev https://github.com/Achbite/Achbit.git
 cd Achbit
-# 仅 macOS 首次构建前执行下一行
-bash scripts/setup-macos-signing.sh
 make shell
 ```
 
-在容器内执行构建和检查。
+`make shell` 会自动预检，首次运行时构建包含 Rust、Node.js 和 pnpm 的镜像，然后进入容器的 `/workspace`。下次仍用同一条命令。启动遇到问题时，可以在宿主机运行 `make docker-check`。如果端口 31246 已被占用，可用 `make shell ACHBIT_HOST_PORT=31346` 换一个端口。
+
+在容器内运行[必验检查](docs/development.md#checks)。
 
 ```sh
-bash ./build.sh
 bash ./test.sh required
 ```
 
-在宿主机打开 `bin/` 中对应平台的程序。生成压缩包和安装器用 `bash ./build.sh --stage package`。详见[开发指南](docs/development.md)。
+要构建本机应用，在容器内运行 `bash ./build.sh`，然后在宿主机打开 `bin/` 下对应平台的程序。首次构建 Apple Silicon 版 macOS 应用前，请在 **Mac 宿主机** 安装 Xcode 命令行工具、仓库指定的 Rust 工具链和 Node.js，再执行一次 `bash scripts/setup-macos-signing.sh`。
+
+制作安装器和压缩包请看[构建目标](docs/development.md#build-and-update)和 [Windows 签名](docs/development.md#windows-authenticode-signing)。镜像源、缓存与多工作树配置见[开发容器指南](docs/development.md#development-container)。
 
 </details>
 
