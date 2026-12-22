@@ -1,4 +1,5 @@
 use super::*;
+pub use achbit_kernel_client::valid_session_path_id as valid_id;
 use achbit_kernel_client::ConversationSessionSummary as Summary;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,14 +13,6 @@ pub enum Operation {
 pub struct Change {
     pub selector: String,
     pub operation: Operation,
-}
-
-pub fn valid_id(value: &str) -> bool {
-    value.starts_with("session:")
-        && value.len() > "session:".len()
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
 }
 
 fn valid_title(value: &str) -> bool {
@@ -79,8 +72,9 @@ pub async fn sessions(client: &HttpKernelClient) -> Result<Vec<Summary>, String>
 // ID as a title, accept a prefix, or apply chat list numbers to a write.
 pub fn select<'a>(items: &'a [Summary], selector: &str) -> Result<&'a Summary, String> {
     check_selector(selector)?;
+    let by_id = valid_id(selector);
     let mut matches = items.iter().filter(|s| {
-        if valid_id(selector) {
+        if by_id {
             s.id == selector
         } else {
             s.title == selector

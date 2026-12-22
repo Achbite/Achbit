@@ -162,6 +162,9 @@ pub(super) async fn run_chat(
         prompt_needed = true;
         let input = line.trim();
         if let Some((selector, id)) = confirm_delete.take() {
+            if rich {
+                editor.editor.reset_text();
+            }
             if !manage::confirmed(input) {
                 println!("{}", language().text("cli.deleteCancelled"));
                 continue;
