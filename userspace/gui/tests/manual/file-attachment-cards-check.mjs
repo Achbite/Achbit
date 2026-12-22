@@ -11,14 +11,16 @@ export async function checkFileAttachmentCards({ navigate, evaluate, cmd, until,
     const layout = await evaluate(`(() => {
       const group = document.querySelector('${owner} .local-agent__message-attachments');
       const items = [...group.children], box = group.parentElement.getBoundingClientRect();
+      const bounds = items.map(item => item.getBoundingClientRect());
       return { rows: new Set(items.map(item => item.offsetTop)).size, count: items.length,
-        fits: items.every(item => {
-          const r = item.getBoundingClientRect(), icon = item.querySelector('svg');
+        separateRows: Math.min(...bounds.map(r => r.bottom)) <= Math.max(...bounds.map(r => r.top)),
+        fits: items.every((item, index) => {
+          const r = bounds[index], icon = item.querySelector('svg');
           return r.width > 0 && r.left >= box.left - 1 && r.right <= box.right + 1
             && item.scrollWidth <= item.clientWidth + 1 && (!icon || icon.getBoundingClientRect().left < r.left + 40);
         }) };
     })()`);
-    assert.ok(layout.count === 3 && layout.rows > 1 && layout.fits, JSON.stringify({owner,layout}));
+    assert.ok(layout.count === 3 && layout.rows > 1 && layout.separateRows && layout.fits, JSON.stringify({owner,layout}));
     await record('unsent-attachment-wrap-' + owner.slice(1,-1), layout, true);
   }
   const input = '.local-agent__composer > textarea', pane = '.reader-pane:not([hidden])', closeReader = '[data-ui-action="reader.controls.toggle"]';
