@@ -4,7 +4,7 @@ use super::*;
 use crate::workspace_sandbox::windows_mxc;
 use crate::workspace_sandbox::{
     unavailable,
-    windows::{Child as LpacChild, Sandbox},
+    windows::{self, Child as LpacChild, Sandbox},
 };
 
 enum Launch<'a> {
@@ -22,11 +22,11 @@ enum Running {
 }
 
 impl Running {
-    fn poll(&mut self) -> Result<Option<i32>, String> {
+    fn poll(&mut self, _warnings: &mut Vec<String>) -> Result<Option<i32>, String> {
         match self {
             Self::Lpac(child) => child.poll(),
             #[cfg(feature = "windows-mxc")]
-            Self::MxcTerminal(terminal) => terminal.poll(),
+            Self::MxcTerminal(terminal) => terminal.poll(_warnings),
             #[cfg(feature = "windows-mxc")]
             Self::Mxc(child) => {
                 use mxc_sdk::v1::WaitResult;
@@ -117,12 +117,23 @@ pub(super) fn execute(
                 return Ok(result);
             }
             if result.output["stdout"].as_str().map(str::trim) != Some("commit") {
-                return Err(KernelError::InvalidCommand(
-                    "The approved object is not a commit".into(),
-                ));
+                let reason =
+                    KernelError::InvalidCommand("The approved object is not a commit".into());
+                record_failure(&mut result, "tool_execution_failed", reason.to_string());
+                return Ok(result);
             }
-            tx.publish(|| context.cancellation.is_cancelled())
-                .map_err(KernelError::Other)?;
+            if let Err(error) = tx.publish(|| context.cancellation.is_cancelled()) {
+                if error.cleanup_failed {
+                    trace.at(Phase::Cleanup, "tagLock");
+                }
+                let code = if error.cancelled {
+                    "tool_execution_cancelled"
+                } else {
+                    "tool_execution_failed"
+                };
+                record_failure(&mut result, code, error.message);
+                return Ok(result);
+            }
             result.output["gitTagTransaction"] =
                 serde_json::json!({"created":format!("refs/tags/{}",tag.name),"oid":tag.oid});
             // Keep the verifier's original streams consistent with their
@@ -171,7 +182,11 @@ pub(super) fn execute(
         Launch::Lpac(&mut sandbox),
         trace,
     );
-    finish_shell_execution(result, sandbox.cleanup().map_err(KernelError::Other))
+    let cleanup = sandbox.cleanup().map_err(|reason| {
+        trace.at(Phase::Cleanup, "tagLease");
+        KernelError::Other(reason)
+    });
+    finish_shell_execution(result, cleanup)
 }
 
 fn run(
@@ -184,16 +199,20 @@ fn run(
     launch: Launch<'_>,
     trace: &mut Trace<'_>,
 ) -> KernelResult<KernelToolExecutionResult> {
+    // Includes the offline Git verifier. A successful probe is not permission
+    // to dispatch if the Host disconnected while building the policy.
+    windows::check_launch(&context.cancellation)?;
     let archive = ShellOutputArchive::create(context)?;
     let stdout_file = archive.open("stdout")?;
     let stderr_file = archive.open("stderr")?;
     let started = Instant::now();
     let terminal = terminal_input.is_some();
-    let (mut child, mut stdin_pipe, stdout_pipe, stderr_pipe, warnings) = match launch {
+    let launch_error = |reason| windows::launch_error(reason, |e| unavailable(tool_name, e));
+    let (mut child, mut stdin_pipe, stdout_pipe, stderr_pipe, mut warnings) = match launch {
         Launch::Lpac(sandbox) => {
             let mut child = sandbox
                 .spawn(&command, terminal, trace)
-                .map_err(|error| unavailable(tool_name, error))?;
+                .map_err(launch_error)?;
             let input = child.stdin.take();
             let stdout =
                 Box::new(child.stdout.take().expect("LPAC stdout")) as Box<dyn Read + Send>;
@@ -213,18 +232,21 @@ fn run(
         Launch::Mxc(windows_mxc::Prepared::Terminal(frame)) => {
             use crate::workspace_sandbox::windows::MxcTerminal;
             trace.at(Phase::Launch, "mxcTerminal");
-            let (mut owner, warnings) =
-                MxcTerminal::spawn(frame, trace).map_err(|error| unavailable(tool_name, error))?;
+            let mut owner =
+                MxcTerminal::spawn(frame, &context.cancellation, trace).map_err(launch_error)?;
             let input = owner.child.stdin.take();
             let output =
                 Box::new(owner.child.stdout.take().expect("ConPTY output")) as Box<dyn Read + Send>;
-            (Running::MxcTerminal(owner), input, output, None, warnings)
+            (Running::MxcTerminal(owner), input, output, None, Vec::new())
         }
         #[cfg(feature = "windows-mxc")]
         Launch::Mxc(windows_mxc::Prepared::Pipes(request)) => {
             trace.at(Phase::Launch, "mxcSpawn");
+            windows::check_launch(&context.cancellation)?;
             let mut child = mxc_sdk::v1::spawn(*request, Default::default())
                 .map_err(|error| unavailable(tool_name, windows_mxc::sdk_error(error)))?;
+            // Missing streams after spawn must never be reported as a refusal.
+            trace.launched();
             drop(child.take_stdin());
             let stdout = child
                 .take_stdout()
@@ -275,6 +297,7 @@ fn run(
     }
     let wait = wait(
         &mut child,
+        &mut warnings,
         timeout_seconds.map(Duration::from_secs),
         &context.cancellation,
     );
@@ -304,44 +327,99 @@ fn run(
             truncated: false,
         }),
     };
-    let ((stdout, stderr), ()) =
-        match combine_shell_results(combine_shell_results(stdout, stderr), input_result) {
-            Ok(streams) => streams,
-            Err(error) => {
-                trace.at(Phase::Cleanup, "output");
-                return shell_cleanup_failure(wait, error);
-            }
-        };
-    let status = wait?;
-    let mut result = complete_shell_output(
+    let (stdout, stderr) = match combine_shell_results(stdout, stderr) {
+        Ok(streams) => streams,
+        Err(error) => {
+            trace.at(Phase::Cleanup, "output");
+            return combine_shell_results(shell_cleanup_failure(wait, error), input_result)
+                .map(|(result, ())| result);
+        }
+    };
+    let mut result = finish_reaped_output(
         invocation_id,
         tool_name,
         timeout_seconds,
         started,
-        Some(status.0),
-        status.1,
-        status.2,
+        wait,
         archive,
         stdout,
         stderr,
     )
     .inspect_err(|_| trace.at(Phase::Cleanup, "output"))?;
+    if let Err(error) = input_result {
+        record_failure(&mut result, "tool_execution_failed", error.to_string());
+    }
     if !warnings.is_empty() {
-        if let Some(output) = result.output.as_object_mut() {
-            output.insert("sandboxWarnings".into(), warnings.into());
-        }
+        result.output["sandboxWarnings"] = warnings.into();
+    }
+    Ok(result)
+}
+
+// A later failure must not erase a program exit, cancellation or archive.
+fn record_failure(result: &mut KernelToolExecutionResult, code: &str, message: String) {
+    result.outcome = KernelToolExecutionOutcome::Failed;
+    result.output["success"] = false.into();
+    if let Some(primary) = &mut result.error {
+        primary.message.push_str(&format!("; {message}"));
+    } else {
+        result.error = Some(KernelToolExecutionFailure {
+            code: code.into(),
+            message,
+        });
+    }
+}
+
+// A terminal helper may fail after dispatch without reporting a status.
+// The Job is empty and both readers finished, so retain the real streams
+// and the original error without fabricating a program exit.
+fn finish_reaped_output(
+    invocation_id: String,
+    tool_name: &str,
+    timeout_seconds: Option<u64>,
+    started: Instant,
+    wait: KernelResult<(i32, bool, bool)>,
+    archive: ShellOutputArchive,
+    stdout: CapturedOutput,
+    stderr: CapturedOutput,
+) -> KernelResult<KernelToolExecutionResult> {
+    let (exit_code, timed_out, cancelled) = match &wait {
+        Ok((code, timeout, cancel)) => (Some(*code), *timeout, *cancel),
+        Err(_) => (None, false, false),
+    };
+    let output = complete_shell_output(
+        invocation_id,
+        tool_name,
+        timeout_seconds,
+        started,
+        exit_code,
+        timed_out,
+        cancelled,
+        archive,
+        stdout,
+        stderr,
+    );
+    let mut result = match output {
+        Ok(result) => result,
+        Err(cleanup) => return shell_cleanup_failure(wait, cleanup),
+    };
+    if let Err(error) = wait {
+        result.error = Some(KernelToolExecutionFailure {
+            code: "tool_execution_failed".into(),
+            message: error.to_string(),
+        });
     }
     Ok(result)
 }
 
 fn wait(
     child: &mut Running,
+    warnings: &mut Vec<String>,
     timeout: Option<Duration>,
     cancellation: &KernelCancellationToken,
 ) -> KernelResult<(i32, bool, bool)> {
     let deadline = timeout.map(|timeout| Instant::now() + timeout);
     loop {
-        if let Some(code) = child.poll().map_err(KernelError::Other)? {
+        if let Some(code) = child.poll(warnings).map_err(KernelError::Other)? {
             return Ok((code, false, false));
         }
         if cancellation.is_cancelled() {
@@ -430,6 +508,137 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_later_error_does_not_erase_an_observed_verifier_exit_or_cancellation() {
+        let mut result = ok(
+            "attempt".into(),
+            serde_json::json!({
+                "exitCode": 0, "stdout": "commit", "success": true,
+                "fullOutput": {"stdout": {"bytes":6}}
+            }),
+        );
+        record_failure(
+            &mut result,
+            "tool_execution_cancelled",
+            "Cancelled before tag publication".into(),
+        );
+        record_failure(
+            &mut result,
+            "tool_execution_failed",
+            "Broken input pipe".into(),
+        );
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "tool_execution_cancelled");
+        assert!(error.message.contains("Cancelled before tag publication"));
+        assert!(error.message.contains("Broken input pipe"));
+        assert_eq!(result.outcome, KernelToolExecutionOutcome::Failed);
+        assert_eq!(result.output["success"], false);
+        assert_eq!(result.output["exitCode"], 0);
+        assert_eq!(result.output["fullOutput"]["stdout"]["bytes"], 6);
+    }
+
+    #[test]
+    fn a_reaped_helper_failure_keeps_the_cause_and_archives_without_an_exit() {
+        let fixture = Fixture::new();
+        let context = fixture.context();
+        let archive = ShellOutputArchive::create(&context).unwrap();
+        archive
+            .open("stdout")
+            .unwrap()
+            .write_all(b"partial")
+            .unwrap();
+        let mut trace = Trace::prepared("windows-mxc", false);
+        trace.launched();
+        trace.reaped();
+        let result = finish_reaped_output(
+            "attempt".into(),
+            "powershell",
+            None,
+            Instant::now(),
+            Err(KernelError::Other(
+                "MXC helper failed after dispatch".into(),
+            )),
+            archive,
+            CapturedOutput {
+                bytes: b"partial".to_vec(),
+                truncated: false,
+            },
+            CapturedOutput {
+                bytes: vec![],
+                truncated: false,
+            },
+        );
+        let result = trace.finish(result, Ok(())).unwrap();
+        assert_eq!(result.outcome, KernelToolExecutionOutcome::Failed);
+        assert!(result
+            .error
+            .unwrap()
+            .message
+            .contains("MXC helper failed after dispatch"));
+        assert!(result.output["exitCode"].is_null());
+        assert_eq!(result.output["timedOut"], false);
+        assert_eq!(result.output["fullOutput"]["stdout"]["bytes"], 7);
+        assert_eq!(result.output["details"]["sandbox"]["outputArchived"], true);
+        assert_eq!(result.output["details"]["sandbox"]["processReaped"], true);
+    }
+
+    #[cfg(feature = "windows-mxc")]
+    #[test]
+    #[ignore = "requires native Windows ProcessContainer"]
+    fn windows_mxc_cancelled_after_probe_never_dispatches() {
+        for terminal in [false, true] {
+            let fixture = Fixture::new();
+            let root = fixture.0.join("workspace");
+            let scratch = fixture.0.join("scratch");
+            let mut context = fixture.context();
+            context.file_access.sandbox_backend = Some(windows_mxc::ID.into());
+            let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+            let mut command = Command::new(system.join("System32/cmd.exe"));
+            command
+                .args(["/d", "/c", "echo launched>%TEMP%\\witness"])
+                .current_dir(&root)
+                .env_clear()
+                .env("SystemRoot", system)
+                .env("TEMP", &scratch);
+            let mut trace = Trace::prepared(windows_mxc::ID, false);
+            let prepared = windows_mxc::prepare(
+                &command,
+                &context,
+                &root,
+                "read",
+                &scratch,
+                "powershell",
+                terminal,
+                &mut trace,
+            )
+            .unwrap();
+            assert!(trace.mxc_probe.is_some());
+            context.cancellation.cancel();
+            let result = run(
+                "probe-cancel".into(),
+                command,
+                Some(5),
+                "powershell",
+                &context,
+                terminal.then_some(""),
+                Launch::Mxc(prepared),
+                &mut trace,
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(KernelError::Structured {
+                        code: "tool_execution_cancelled",
+                        ..
+                    })
+                ),
+                "{result:?}"
+            );
+            assert!(!scratch.join("witness").exists());
+            assert!(!context.output_directory.as_ref().unwrap().exists());
         }
     }
 

@@ -9,7 +9,7 @@ use super::{
 };
 use crate::executors::WorkspaceWriteTarget;
 use crate::file_access::FileAccessScope;
-use achbit_kernel_abi::KernelResult;
+use achbit_kernel_abi::{KernelError, KernelResult};
 use std::path::Path;
 
 mod acl;
@@ -39,6 +39,38 @@ pub use acl::capture_tag_grant;
 pub(crate) use acl::TagTransaction;
 pub(crate) use runner::Child;
 pub use state::{configure, configure_with_cancellation};
+
+pub(crate) const LAUNCH_CANCELLED: &str = "Windows workspace launch cancelled before resume";
+
+/// The dedicated Windows owner has not yet created scratch, streams or a child.
+pub fn owner_setup_error(backend: &str, network: bool, error: KernelError) -> KernelError {
+    let mut trace = Trace::selected(backend, network);
+    trace.at(Phase::Resolve, "ownerSetup");
+    trace.error(match error {
+        KernelError::Other(reason) => launch_error(reason, KernelError::Other),
+        other => other,
+    })
+}
+
+pub(crate) fn check_launch(cancel: &crate::executors::KernelCancellationToken) -> KernelResult<()> {
+    acl::AclLock::check(Some(cancel)).map_err(|e| launch_error(e, KernelError::Other))
+}
+
+pub(crate) fn launch_error(
+    reason: String,
+    other: impl FnOnce(String) -> KernelError,
+) -> KernelError {
+    if reason == LAUNCH_CANCELLED {
+        KernelError::Structured {
+            code: "tool_execution_cancelled",
+            stage: "execution",
+            message: reason,
+            details: serde_json::Value::Null,
+        }
+    } else {
+        other(reason)
+    }
+}
 
 pub(crate) struct Sandbox {
     profile: profile::Profile,
@@ -73,7 +105,7 @@ impl Sandbox {
     ) -> KernelResult<Self> {
         trace.at(Phase::Policy, "writeScope");
         let grants = windows_policy::grants(root, mode, targets, temporary, executable, files)?;
-        let unavailable = |error: String| unavailable(tool, error);
+        let unavailable = |error| launch_error(error, |reason| unavailable(tool, reason));
         trace.at(Phase::Launch, "ledger");
         let state = state::state().map_err(unavailable)?;
         let profile_name = state.profile_name(files.network_access);
@@ -155,11 +187,12 @@ impl Sandbox {
                 match (binding, tag.as_slice()) {
                     (None, []) => {}
                     (Some(b), [(g, sid)]) if g.path == b.metadata.join("refs/tags") => {
-                        *lease = Some(acl::TagLease::install(b, *sid, token, state)?);
+                        acl::TagLease::install(lease, b, *sid, token, state)?;
                     }
                     _ => return Err("Tag binding and admitted directory differ".into()),
                 }
-                record_ready()
+                record_ready()?;
+                state.check_launch()
             },
         )
     }

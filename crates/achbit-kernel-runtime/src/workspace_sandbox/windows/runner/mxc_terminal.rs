@@ -1,17 +1,20 @@
 //! ConPTY belongs to a short-lived, job-owned copy of the Debug kernel.
 //! Only MXC launches the admitted shell. Its console never carries control data.
 use super::*;
+use crate::executors::KernelCancellationToken;
 use crate::workspace_sandbox::{
-    diagnostics::Trace,
+    diagnostics::{Phase, Trace},
+    windows::LAUNCH_CANCELLED,
     windows_mxc::{self, Invocation},
 };
 use mxc_sdk::v1::{self, SpawnExtendedOptions, SpawnStdio, WaitResult};
 use serde::{Deserialize, Serialize};
-use std::io::{BufReader, IsTerminal, Write};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::io::{BufReader, IsTerminal, Read, Write};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 
 #[derive(Serialize, Deserialize)]
 enum Reply {
+    Ready,
     Started(Vec<String>),
     Exited(i32),
     Failed(String),
@@ -20,13 +23,50 @@ enum Reply {
 pub(crate) struct MxcTerminal {
     pub(crate) child: Child,
     replies: Receiver<Reply>,
+    startup_deadline: Option<Instant>,
+}
+
+// The helper may decode the request and configure its console, but only
+// this final byte authorizes the SDK call. EOF is never an authorization.
+const DISPATCH: u8 = 1;
+
+fn authorize(
+    replies: &Receiver<Reply>,
+    mut control: impl Write,
+    cancel: &KernelCancellationToken,
+    deadline: Instant,
+) -> Result<(), String> {
+    loop {
+        if cancel.is_cancelled() {
+            return Err(LAUNCH_CANCELLED.into());
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match replies.recv_timeout(remaining.min(Duration::from_millis(20))) {
+            Ok(Reply::Ready) => {
+                if cancel.is_cancelled() {
+                    return Err(LAUNCH_CANCELLED.into());
+                }
+                if Instant::now() >= deadline {
+                    return Err("Wait for MXC terminal startup: timed out".into());
+                }
+                return control
+                    .write_all(&[DISPATCH])
+                    .map_err(|e| format!("Dispatch MXC terminal: {e}"));
+            }
+            Ok(Reply::Failed(e)) => return Err(e),
+            Ok(_) => return Err("Unexpected MXC reply before dispatch".into()),
+            Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
+            Err(e) => return Err(format!("Wait for MXC terminal startup: {e}")),
+        }
+    }
 }
 
 impl MxcTerminal {
     pub(crate) fn spawn(
         frame: Vec<u8>,
+        cancel: &KernelCancellationToken,
         trace: &mut Trace<'_>,
-    ) -> Result<(Self, Vec<String>), String> {
+    ) -> Result<Self, String> {
         let (request_in, request_out) = pipe()?;
         let (reply_in, reply_out) = pipe()?;
         let (input_read, input_write) = pipe()?;
@@ -44,6 +84,10 @@ impl MxcTerminal {
             }
         }
         let attrs = Attributes::new(2)?;
+        let control = as_file(request_out);
+        let mut writer = control
+            .try_clone()
+            .map_err(|e| format!("Clone MXC request pipe: {e}"))?;
         let console = Console::attach(&input_read, &output_write, &attrs, trace)?;
         drop((input_read, output_write));
         let handles = [request_in.0, reply_out.0];
@@ -86,6 +130,7 @@ impl MxcTerminal {
             return Err(error("Start MXC terminal owner"));
         }
         drop((request_in, reply_out));
+        trace.at(Phase::Launch, "mxcHandshake");
         trace.process_reaped = Some(false);
         let process = Handle(info.hProcess);
         let thread = Handle(info.hThread);
@@ -93,6 +138,9 @@ impl MxcTerminal {
             Ok(job) => job,
             Err(e) => return reject_suspended(process.0, e.to_string(), trace),
         };
+        if cancel.is_cancelled() {
+            return reject_suspended(process.0, LAUNCH_CANCELLED.into(), trace);
+        }
         if unsafe { ResumeThread(thread.0) } == u32::MAX {
             return reject_suspended(process.0, error("Resume MXC terminal owner"), trace);
         }
@@ -109,7 +157,6 @@ impl MxcTerminal {
         // Drain replies independently of stdout, including errors before the
         // SDK has a process. A stalled helper cannot block the caller forever.
         std::thread::spawn(move || {
-            let mut writer = as_file(request_out);
             if let Err(e) = writer.write_all(&frame) {
                 let _ = sender.send(Reply::Failed(format!("Write MXC terminal request: {e}")));
                 return;
@@ -124,28 +171,47 @@ impl MxcTerminal {
                 }
             }
         });
-        let reason = match replies.recv_timeout(Duration::from_secs(20)) {
-            Ok(Reply::Started(warnings)) => return Ok((Self { child, replies }, warnings)),
-            Ok(Reply::Failed(e)) => e,
-            Ok(Reply::Exited(_)) => "MXC exited before terminal startup".into(),
-            Err(e) => format!("Wait for MXC terminal startup: {e}"),
-        };
-        drop(child.stdout.take());
-        let cleanup = child.stop();
-        if cleanup.is_ok() {
-            trace.reaped();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        if let Err(reason) = authorize(&replies, control, cancel, deadline) {
+            drop(child.stdout.take());
+            let cleanup = child.stop();
+            if cleanup.is_ok() {
+                trace.reaped();
+            }
+            return finish(Err(reason), cleanup);
         }
-        finish(Err(reason), cleanup)
+        // From dispatch onward the command may already have executed. Use
+        // the ordinary output, cancellation and Job cleanup path even if the
+        // helper has not yet reported Started.
+        Ok(Self {
+            child,
+            replies,
+            startup_deadline: Some(deadline),
+        })
     }
 
-    pub(crate) fn poll(&mut self) -> Result<Option<i32>, String> {
-        match self.replies.try_recv() {
-            Ok(Reply::Exited(code)) => Ok(Some(code)),
-            Ok(Reply::Failed(e)) => Err(e),
-            Ok(Reply::Started(_)) => Err("Repeated MXC terminal startup".into()),
-            Err(TryRecvError::Empty) => Ok(None),
-            Err(TryRecvError::Disconnected) => {
-                Err("MXC terminal owner exited without a result".into())
+    pub(crate) fn poll(&mut self, warnings: &mut Vec<String>) -> Result<Option<i32>, String> {
+        loop {
+            match self.replies.try_recv() {
+                Ok(Reply::Started(items)) if self.startup_deadline.take().is_some() => {
+                    *warnings = items
+                }
+                Ok(Reply::Exited(code)) if self.startup_deadline.is_none() => {
+                    return Ok(Some(code))
+                }
+                Ok(Reply::Failed(e)) => return Err(e),
+                Ok(_) => return Err("Unexpected MXC terminal reply after dispatch".into()),
+                Err(TryRecvError::Empty)
+                    if self
+                        .startup_deadline
+                        .is_some_and(|end| Instant::now() >= end) =>
+                {
+                    return Err("Wait for MXC terminal startup: timed out".into())
+                }
+                Err(TryRecvError::Empty) => return Ok(None),
+                Err(TryRecvError::Disconnected) => {
+                    return Err("MXC terminal owner exited without a result".into())
+                }
             }
         }
     }
@@ -160,6 +226,49 @@ fn inherited_pipe(raw: usize) -> Result<File, String> {
         return Err("Invalid MXC terminal control pipe".into());
     }
     Ok(as_file(Handle(handle)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_expired_handshake_never_authorizes_a_queued_ready() {
+        let (sender, replies) = mpsc::channel();
+        sender.send(Reply::Ready).unwrap();
+        let mut sent = Vec::new();
+        let error = authorize(
+            &replies,
+            &mut sent,
+            &KernelCancellationToken::default(),
+            Instant::now(),
+        )
+        .unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+        assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn cancellation_interrupts_a_stalled_handshake_without_sending_dispatch() {
+        let (sender, replies) = mpsc::channel();
+        let cancel = KernelCancellationToken::default();
+        let token = cancel.clone();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            token.cancel();
+            // Keep the channel open but never send Ready.
+            sender
+        });
+        let mut sent = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let error = authorize(&replies, &mut sent, &cancel, deadline).unwrap_err();
+        let sender = worker.join().unwrap();
+        assert!(error.contains("cancelled"), "{error}");
+        assert!(Instant::now() < deadline);
+        sender.send(Reply::Ready).unwrap();
+        assert!(authorize(&replies, &mut sent, &cancel, deadline).is_err());
+        assert!(sent.is_empty());
+    }
 }
 
 // Ctrl+C is delivered to every process on the pseudoconsole. The owner must
@@ -181,8 +290,10 @@ fn run(request: File, reply: &mut File) -> Result<i32, String> {
     if unsafe { SetConsoleCtrlHandler(Some(owner_control), 1) } == 0 {
         return Err(error("Register MXC terminal owner control handler"));
     }
-    let invocation: Invocation = serde_json::from_reader(BufReader::new(request))
-        .map_err(|e| format!("Decode MXC terminal invocation: {e}"))?;
+    let mut request = BufReader::new(request);
+    let invocation =
+        Invocation::deserialize(&mut serde_json::Deserializer::from_reader(&mut request))
+            .map_err(|e| format!("Decode MXC terminal invocation: {e}"))?;
     if invocation.bundled_bash {
         // Preserve pre-supplied control characters until MSYS has installed
         // its own input mode. This pseudoconsole belongs to one call only.
@@ -199,8 +310,17 @@ fn run(request: File, reply: &mut File) -> Result<i32, String> {
     }
     let mut options = SpawnExtendedOptions::default();
     options.stdio = SpawnStdio::Inherit;
-    let mut process = v1::spawn_with_extended_options(invocation.request(), options)
-        .map_err(windows_mxc::sdk_error)?;
+    let policy = invocation.request();
+    serde_json::to_writer(&mut *reply, &Reply::Ready).map_err(|e| e.to_string())?;
+    let mut dispatch = [0];
+    request
+        .read_exact(&mut dispatch)
+        .map_err(|e| format!("Read MXC terminal dispatch: {e}"))?;
+    if dispatch != [DISPATCH] {
+        return Err("Invalid MXC terminal dispatch".into());
+    }
+    let mut process =
+        v1::spawn_with_extended_options(policy, options).map_err(windows_mxc::sdk_error)?;
     serde_json::to_writer(reply, &Reply::Started(process.warnings())).map_err(|e| e.to_string())?;
     match process.wait_detailed().map_err(windows_mxc::sdk_error)? {
         WaitResult::Exited(code) => Ok(code),

@@ -16,6 +16,33 @@ pub(crate) struct TagTransaction<'a> {
     tag: &'a GitTagCreation,
 }
 
+#[derive(Debug)]
+pub(crate) struct PublishError {
+    pub(crate) message: String,
+    pub(crate) cancelled: bool,
+    pub(crate) cleanup_failed: bool,
+}
+
+impl From<String> for PublishError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            cancelled: false,
+            cleanup_failed: false,
+        }
+    }
+}
+
+impl PublishError {
+    fn cancelled(message: &str) -> Self {
+        Self {
+            message: message.into(),
+            cancelled: true,
+            cleanup_failed: false,
+        }
+    }
+}
+
 fn reject_entry(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -113,9 +140,11 @@ impl<'a> TagTransaction<'a> {
         Ok(Some(file))
     }
 
-    pub(crate) fn publish(self, cancelled: impl Fn() -> bool) -> Result<(), String> {
+    pub(crate) fn publish(self, cancelled: impl Fn() -> bool) -> Result<(), PublishError> {
         if cancelled() {
-            return Err("Tag creation cancelled before locking".into());
+            return Err(PublishError::cancelled(
+                "Tag creation cancelled before locking",
+            ));
         }
         let dir = self.metadata.join("refs/tags");
         let mut lock = OpenOptions::new()
@@ -133,11 +162,13 @@ impl<'a> TagTransaction<'a> {
                 .and_then(|_| lock.sync_all())
                 .map_err(|e| format!("Write tag lock: {e}"))?;
             if cancelled() {
-                return Err("Tag creation cancelled before publication".to_string());
+                return Err(PublishError::cancelled(
+                    "Tag creation cancelled before publication",
+                ));
             }
-            publish_locked(&lock, &dir.join(&self.tag.name))
+            publish_locked(&lock, &dir.join(&self.tag.name)).map_err(PublishError::from)
         })();
-        if let Err(reason) = result {
+        if let Err(mut reason) = result {
             // Delete only this handle's file. An existing or replacement lock
             // owned by another writer must never be removed by name.
             let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -150,7 +181,10 @@ impl<'a> TagTransaction<'a> {
                 )
             } == 0
             {
-                return Err(format!("{reason}. {}", error("Clean up tag lock")));
+                reason
+                    .message
+                    .push_str(&format!(". {}", error("Clean up tag lock")));
+                reason.cleanup_failed = true;
             }
             return Err(reason);
         }
@@ -202,13 +236,18 @@ fn exact_creation_cleans_its_own_lock_and_never_replaces_a_ref() {
     let tag = tags.join("release");
     let lock = tags.join("release.lock");
     let bind = || TagTransaction::bind(&root, &grant).unwrap();
+    let cancelled = bind().publish(|| true).unwrap_err();
+    assert!(cancelled.cancelled && !cancelled.cleanup_failed);
+    assert!(!tag.exists() && !lock.exists());
     fs::write(&lock, "other").unwrap();
     assert!(bind().publish(|| false).is_err());
     assert_eq!(fs::read(&lock).unwrap(), b"other");
     fs::remove_file(&lock).unwrap();
     let called = Cell::new(false);
+    let cancelled = bind().publish(|| called.replace(true)).unwrap_err();
+    assert!(cancelled.cancelled && !cancelled.cleanup_failed);
     assert_eq!(
-        bind().publish(|| called.replace(true)).unwrap_err(),
+        cancelled.message,
         "Tag creation cancelled before publication"
     );
     assert!(called.get() && !tag.exists() && !lock.exists());
