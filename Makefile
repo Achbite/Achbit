@@ -205,23 +205,28 @@ _ensure_image: docker-check
 #   stale       -> recreate when mounts, image, host platform, port or sandbox options change
 #   running     -> reuse
 #   exited      -> docker start
+CHECK_CONTAINER_ID = bash scripts/dev-container-id.sh "$(CONTAINER_NAME)" $(PROJECT_ROOT_ARG)
 _ensure_container: _ensure_image
-	@if docker container inspect $(CONTAINER_NAME) >/dev/null 2>&1; then \
-		mounted_root=$$(docker container inspect -f '{{range .Mounts}}{{if eq .Destination "$(WORKDIR_IN_CTNR)"}}{{.Source}}{{end}}{{end}}' $(CONTAINER_NAME)); \
-		signing_source=$$(docker container inspect -f '{{range .Mounts}}{{if eq .Destination "/run/secrets/achbit-windows-signing"}}{{.Source}}{{if .RW}}:rw{{end}}{{end}}{{end}}' $(CONTAINER_NAME)); \
-		container_host_os=$$(docker container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $(CONTAINER_NAME) | sed -n 's/^ACHBIT_BUILD_HOST_OS=//p'); \
-		container_image=$$(docker container inspect -f '{{.Image}}' $(CONTAINER_NAME)); \
+	@set -e; id=$$($(CHECK_CONTAINER_ID) --optional); \
+	if [ -n "$$id" ]; then \
+		mounted_root=$$(docker container inspect -f '{{range .Mounts}}{{if eq .Destination "$(WORKDIR_IN_CTNR)"}}{{.Source}}{{end}}{{end}}' "$$id"); \
+		signing_source=$$(docker container inspect -f '{{range .Mounts}}{{if eq .Destination "/run/secrets/achbit-windows-signing"}}{{.Source}}{{if .RW}}:rw{{end}}{{end}}{{end}}' "$$id"); \
+		container_env=$$(docker container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$$id"); \
+		container_host_os=$$(printf '%s\n' "$$container_env" | sed -n 's/^ACHBIT_BUILD_HOST_OS=//p'); \
+		container_image=$$(docker container inspect -f '{{.Image}}' "$$id"); \
 		current_image=$$(docker image inspect -f '{{.Id}}' $(IMAGE)); \
-		actual_host_port=$$(docker container port $(CONTAINER_NAME) $(ACHBIT_CONTAINER_PORT)/tcp 2>/dev/null | awk -F: 'NR == 1 { print $$NF }'); \
-		container_caps=$$(docker container inspect -f '{{range .HostConfig.CapAdd}}{{println .}}{{end}}' $(CONTAINER_NAME)); \
-		container_security=$$(docker container inspect -f '{{range .HostConfig.SecurityOpt}}{{println .}}{{end}}' $(CONTAINER_NAME)); \
-		container_system_paths=$$(docker container inspect -f '{{len .HostConfig.MaskedPaths}} {{len .HostConfig.ReadonlyPaths}}' $(CONTAINER_NAME)); \
+		actual_host_port=$$(docker container inspect -f '{{range index .HostConfig.PortBindings "$(ACHBIT_CONTAINER_PORT)/tcp"}}{{.HostIp}}:{{.HostPort}}{{end}}' "$$id"); \
+		container_caps=$$(docker container inspect -f '{{range .HostConfig.CapAdd}}{{println .}}{{end}}' "$$id"); \
+		container_security=$$(docker container inspect -f '{{range .HostConfig.SecurityOpt}}{{println .}}{{end}}' "$$id"); \
+		container_system_paths=$$(docker container inspect -f '{{len .HostConfig.MaskedPaths}} {{len .HostConfig.ReadonlyPaths}}' "$$id"); \
+		status=$$(docker container inspect -f '{{.State.Status}}' "$$id"); \
 		reason=""; \
-		if [ "$$mounted_root" != $(PROJECT_ROOT_ARG) ]; then reason="$(call dev_text,Source mount changed,源码挂载已变化)"; \
+		if [ "$$status" = dead ]; then reason="$(call dev_text,Container is dead,容器已失效)"; \
+		elif [ "$$mounted_root" != $(PROJECT_ROOT_ARG) ]; then reason="$(call dev_text,Source mount changed,源码挂载已变化)"; \
 		elif [ "$$signing_source" != $(SIGNING_SOURCE_ARG) ]; then reason="$(call dev_text,Windows signing mount changed,Windows 签名目录挂载已变化)"; \
 		elif [ "$$container_image" != "$$current_image" ]; then reason="$(call dev_text,Development image updated,开发镜像已更新)"; \
 		elif [ "$$container_host_os" != "$(ACHBIT_BUILD_HOST_OS)" ]; then reason="$(call dev_text,Build host platform changed or is missing,构建宿主平台已变化或缺失)"; \
-		elif [ "$$actual_host_port" != "$(ACHBIT_HOST_PORT)" ]; then reason="$(call dev_text,Port configuration changed,端口配置已变化)"; \
+		elif [ "$$actual_host_port" != "127.0.0.1:$(ACHBIT_HOST_PORT)" ]; then reason="$(call dev_text,Port configuration changed,端口配置已变化)"; \
 		elif ! printf '%s\n' "$$container_caps" | grep -Eq '^(CAP_)?SYS_ADMIN$$' \
 			|| ! printf '%s\n' "$$container_security" | grep -Fxq 'apparmor=unconfined' \
 			|| ! printf '%s\n' "$$container_security" | grep -Fxq 'seccomp=unconfined' \
@@ -229,35 +234,19 @@ _ensure_container: _ensure_image
 		fi; \
 		if [ -n "$$reason" ]; then \
 			echo "$(call dev_text,[make] $$reason. Recreating $(CONTAINER_NAME) and retaining named volumes...,[make] $${reason}，重建唯一容器 $(CONTAINER_NAME) 并保留 named volumes...)"; \
-			docker rm -f $(CONTAINER_NAME) >/dev/null; \
+			docker rm -f "$$id" >/dev/null; \
+			id=""; \
 		fi; \
 	fi; \
-	if ! docker container inspect $(CONTAINER_NAME) >/dev/null 2>&1; then \
+	if [ -z "$$id" ]; then \
 		echo "$(call dev_text,[make] Creating and starting $(CONTAINER_NAME)...,[make] 创建并启动唯一容器 $(CONTAINER_NAME)...)"; \
 		docker run -d $(RUN_ARGS) $(IMAGE) /usr/local/bin/entrypoint.sh >/dev/null; \
 	else \
-		status=$$(docker container inspect -f '{{.State.Status}}' $(CONTAINER_NAME) 2>/dev/null | tr -d '[:space:]'); \
 		case "$$status" in \
-			running) \
-				echo "$(call dev_text,[make] Reusing running container $(CONTAINER_NAME),[make] 容器 $(CONTAINER_NAME) 正在运行，直接复用)"; \
-				;; \
-			exited|created) \
-				echo "$(call dev_text,[make] Starting $(CONTAINER_NAME) (state: $$status)...,[make] 容器 $(CONTAINER_NAME) 处于 $$status，start 启动...)"; \
-				docker start $(CONTAINER_NAME) >/dev/null ; \
-				;; \
-			paused) \
-				echo "$(call dev_text,[make] Resuming paused container $(CONTAINER_NAME)...,[make] 容器 $(CONTAINER_NAME) 已暂停，unpause 恢复...)"; \
-				docker unpause $(CONTAINER_NAME) >/dev/null ; \
-				;; \
-			dead) \
-				echo "$(call dev_text,[make] Recreating stale container $(CONTAINER_NAME) and retaining named volumes...,[make] 容器 $(CONTAINER_NAME) 已失效，精确重建并保留 named volumes...)"; \
-				docker rm -f $(CONTAINER_NAME) >/dev/null ; \
-				docker run -d $(RUN_ARGS) $(IMAGE) /usr/local/bin/entrypoint.sh >/dev/null ; \
-				;; \
-			*) \
-				echo "$(call dev_text,[make][error] Unsupported container state [$$status]. Run make reset-dev.,[make][error] 不支持的容器状态 [$$status]；请执行 make reset-dev)" >&2; \
-				exit 1; \
-				;; \
+			running) echo "$(call dev_text,[make] Reusing running container $(CONTAINER_NAME),[make] 容器 $(CONTAINER_NAME) 正在运行，直接复用)" ;; \
+			exited|created) docker start "$$id" >/dev/null ;; \
+			paused) docker unpause "$$id" >/dev/null ;; \
+			*) echo "$(call dev_text,[make][error] Unsupported container state [$$status]. Run make reset-dev.,[make][error] 不支持的容器状态 [$$status]；请执行 make reset-dev)" >&2; exit 1 ;; \
 		esac; \
 	fi
 	@if [ "$(ACHBIT_BUILD_HOST_OS)" = Darwin ]; then python3 scripts/macos-build-bridge.py ensure; fi
@@ -265,7 +254,7 @@ _ensure_container: _ensure_image
 # Interactive development shell
 shell: _ensure_container
 	@echo "$(call dev_text,[make] Opening a shell in $(CONTAINER_NAME)...,[make] exec 进入容器 $(CONTAINER_NAME) ...)"
-	@docker exec -it -e ACHBIT_DEV_LANGUAGE $(NETWORK_ENV_ARGS) -e ACHBIT_BUILD_HOST_OS=$(ACHBIT_BUILD_HOST_OS) -e ACHBIT_MACOS_SIGN_IDENTITY -e ACHBIT_WINDOWS_TIMESTAMP_URL $(CONTAINER_NAME) bash
+	@id=$$($(CHECK_CONTAINER_ID)) && docker exec -it -e ACHBIT_DEV_LANGUAGE $(NETWORK_ENV_ARGS) -e ACHBIT_BUILD_HOST_OS=$(ACHBIT_BUILD_HOST_OS) -e ACHBIT_MACOS_SIGN_IDENTITY -e ACHBIT_WINDOWS_TIMESTAMP_URL "$$id" bash
 
 build:
 	@bash ./build.sh
@@ -285,7 +274,7 @@ native-gui:
 	@bash ./build.sh --stage native-gui
 
 dev-achbit-gui: _ensure_container
-	@bash scripts/dev-achbit-gui-host.sh "$(CONTAINER_NAME)" "$(WORKDIR_IN_CTNR)" "$(ACHBIT_CONTAINER_PORT)" $(NETWORK_ENV_ARGS)
+	@id=$$($(CHECK_CONTAINER_ID)) && bash scripts/dev-achbit-gui-host.sh "$$id" "$(WORKDIR_IN_CTNR)" "$(ACHBIT_CONTAINER_PORT)" $(NETWORK_ENV_ARGS)
 
 # Reset or remove the named development resources for this project.
 reset-dev:
@@ -309,6 +298,6 @@ clean:
 
 .PHONY: ui-plugin ui-plugin-watch
 ui-plugin: _ensure_container
-	@docker exec -e ACHBIT_UI_PLUGIN_ROOT="$(WORKDIR_IN_CTNR)/$(UI_PLUGIN)" $(CONTAINER_NAME) pnpm --filter @achbit/client exec vite build --config vite.ui-plugin.config.ts
+	@id=$$($(CHECK_CONTAINER_ID)) && docker exec -e ACHBIT_UI_PLUGIN_ROOT="$(WORKDIR_IN_CTNR)/$(UI_PLUGIN)" "$$id" pnpm --filter @achbit/client exec vite build --config vite.ui-plugin.config.ts
 ui-plugin-watch: _ensure_container
-	@docker exec -e ACHBIT_UI_PLUGIN_ROOT="$(WORKDIR_IN_CTNR)/$(UI_PLUGIN)" $(CONTAINER_NAME) pnpm --filter @achbit/client exec vite build --config vite.ui-plugin.config.ts --watch
+	@id=$$($(CHECK_CONTAINER_ID)) && docker exec -e ACHBIT_UI_PLUGIN_ROOT="$(WORKDIR_IN_CTNR)/$(UI_PLUGIN)" "$$id" pnpm --filter @achbit/client exec vite build --config vite.ui-plugin.config.ts --watch
