@@ -4,17 +4,28 @@ Use the Docker development environment for dependencies, shared TypeScript, GUI 
 
 ## Development container
 
-On the host, run `make shell` from the checkout you intend to build. It checks and updates the development image, creates or reuses the configured container, and opens a shell in `/workspace`. The checkout is mounted into that directory. Dependencies and compiler caches use Docker volumes; `bin/` contains the outputs visible on the host.
+On the host, run `make shell` from the checkout you intend to build. It checks the host, updates the development image, creates or reuses the configured container and opens a shell in `/workspace`. That directory is your checkout. Build outputs in `bin/` are visible on the host. On macOS the command also starts the native build bridge. Set up signing before your first native macOS build.
 
-`make shell` uses Docker's incremental build checks: changes to `Dockerfile.dev`, `entrypoint.sh` or image build arguments automatically rebuild affected layers; unchanged layers use the existing cache. Ordinary application source changes are not image inputs. Image build failures stop entry into the container. APT downloads are retained in a BuildKit cache mount for reuse when a dependency layer needs rebuilding. Mirror overrides can be set in the local, ignored `.achbit-worktree.mk` using `ACHBIT_APT_MIRROR` and `ACHBIT_APT_SECURITY_MIRROR`.
+### Startup troubleshooting
 
-For a separate worktree, select a distinct container name and unused host port to keep an existing development container intact:
+- Run `make docker-info` to see the selected checkout, container, ports and cache volumes even when Docker is offline.
+- Run `make docker-check` to repeat the automatic startup checks without building an image or starting a container. Check `docker buildx version` and `docker info` in the same terminal if Docker is unavailable. The selected engine must run Linux containers. On macOS, check `python3 --version` as well.
+- If port 31246 is busy, choose a free one with `make shell ACHBIT_HOST_PORT=31346`. The port check uses Python 3 or `nc` when available. Docker checks the final binding when it starts the container.
+- The first build needs network access. If Docker cannot fetch `docker/dockerfile` or the Rust base image, check the engine's DNS, proxy and registry mirror settings. For later package download failures, set the relevant overrides in the ignored `.achbit-worktree.mk` and rerun `make shell`. APT uses `ACHBIT_APT_MIRROR` and `ACHBIT_APT_SECURITY_MIRROR`, Node.js and npm use `ACHBIT_NODE_DIST_BASE` and `ACHBIT_NPM_REGISTRY`, and rustup uses `ACHBIT_RUSTUP_DIST_SERVER` and `ACHBIT_RUSTUP_UPDATE_ROOT`.
+
+Docker rebuilds affected layers when image inputs or build arguments change. BuildKit retains APT downloads across rebuilds. Editing application source alone reuses the existing image layers. A failed build stops before opening the shell.
+
+### Multiple checkouts and caches
+
+Each checkout needs a distinct container name and a free host port. To keep another checkout's container running, use the following command in the second checkout.
 
 ```bash
 make shell CONTAINER_NAME=achbit-my-task CONTAINER_HOSTNAME=achbit-my-task ACHBIT_HOST_PORT=31346
 ```
 
-Reuse those settings for host-side entrypoints. `make docker-info` prints the selected checkout, container, port, and cache volume names. macOS `make shell` also prepares the checkout's native build bridge.
+Reuse the same settings for other host commands. To save them, copy [the example](../.achbit-worktree.mk.example) to `.achbit-worktree.mk` in the second checkout and adjust the name and port.
+
+New containers share the pnpm store and Cargo registry. The default `target` and `node_modules` volume names use a checksum of the physical checkout path, so two directories named `Achbit` can have separate build caches. Existing volumes stay on disk. To keep using the old `achbit-Achbit-cargo-target` and `achbit-Achbit-node-modules` volumes, set `ACHBIT_CACHE_SCOPE := Achbit` in `.achbit-worktree.mk` before creating the container. Substitute the previous scope for your checkout.
 
 ### Routine cache maintenance
 

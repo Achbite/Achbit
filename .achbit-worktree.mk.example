@@ -1,4 +1,5 @@
-# Copy this file to .achbit-worktree.mk in a persistent module worktree.
-# The local file is ignored by Git and must use a stable worktree identity.
-ACHBIT_WORKTREE_ID := module
-ACHBIT_HOST_PORT := 31247
+# Optional for a second checkout. Copy to .achbit-worktree.mk and choose
+# a unique container name and a free port. Git ignores the local file.
+CONTAINER_NAME := achbit-my-task
+CONTAINER_HOSTNAME := $(CONTAINER_NAME)
+ACHBIT_HOST_PORT := 31346
