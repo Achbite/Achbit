@@ -612,6 +612,28 @@ pub(crate) fn render_projection(
             |run| format!("{}:{}", run.run_id, run.status)
         )
     )?;
+    projection_contents(out, projection, true)
+}
+
+/// Interactive chat already identifies the session above the transcript.
+/// Keep /show and redirected output complete, even for an unused session.
+pub(super) fn render_chat_projection(
+    out: &mut impl Write,
+    projection: &SessionProjection,
+) -> io::Result<()> {
+    let usage = &projection.token_usage;
+    projection_contents(
+        out,
+        projection,
+        usage.provider_call_count > 0 || usage.input_tokens > 0 || usage.output_tokens > 0,
+    )
+}
+
+fn projection_contents(
+    out: &mut impl Write,
+    projection: &SessionProjection,
+    show_usage: bool,
+) -> io::Result<()> {
     if !projection.session_directory_indexes.is_empty() {
         writeln!(out, "{}", crate::language().text("cli.directoryIndex"))?;
         for binding in &projection.session_directory_indexes {
@@ -642,7 +664,9 @@ pub(crate) fn render_projection(
         }
         state.render_file_changes(out, projection, &round.run_id)?;
     }
-    render_usage(out, projection)?;
+    if show_usage {
+        render_usage(out, projection)?;
+    }
     state.render_action_required(out, projection)?;
     render_terminal_error(out, projection)
 }

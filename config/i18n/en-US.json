@@ -1811,6 +1811,8 @@
     "tui.todoEndedRemaining": "Run ended · {0} not marked complete",
     "tui.agentDecisionHint": "Agents need your input · /agents to view",
     "tui.chooseChildReply": "Several agents need input. Select a child first (TUI: /agent <ID>; CLI: --session <ID>).",
+    "cli.sessionHint": "/ Commands   /help   /sessions   /exit",
+    "cli.commandMenuHint": "↑↓ move  Tab complete  Esc close",
     "cli.answerHint": "/reply <answer>",
     "cli.apiKeyOption": "--api-key-file applies only to connections set.",
     "cli.approvalOptions": "{0} 1 allow once · {0} 2 deny",

@@ -1811,6 +1811,8 @@
     "tui.todoEndedRemaining": "运行已结束 · {0} 项未标记完成",
     "tui.agentDecisionHint": "子代理等待确认 · /agents 查看",
     "tui.chooseChildReply": "多个子代理等待回复，请先指定子会话（TUI：/agent <ID>；CLI：--session <ID>）。",
+    "cli.sessionHint": "/ 展开命令   /help   /sessions   /exit",
+    "cli.commandMenuHint": "↑↓ 选择  Tab 补全  Esc 收起",
     "cli.answerHint": "/reply <答复>",
     "cli.apiKeyOption": "--api-key-file 只用于 connections set。",
     "cli.approvalOptions": "{0} 1 允许一次 · {0} 2 拒绝",

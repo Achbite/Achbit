@@ -1,3 +1,5 @@
+#[path = "chat_editor_commands.rs"]
+mod commands;
 use crate::{
     language, new_id,
     regular::Regular,
@@ -12,6 +14,7 @@ use std::time::Instant;
 pub struct ChatEditor {
     pub editor: Editor,
     mentions: Mentions,
+    commands: commands::CommandMenu,
     approvals: ApprovalMenu,
     interrupt: Interrupt,
     pub notice: String,
@@ -30,6 +33,16 @@ impl ChatEditor {
                 usize::from(h.saturating_sub(5)).min(14),
                 w.saturating_sub(1),
             );
+        }
+        if !self.mentions.open() {
+            if !self.commands.open() {
+                return vec![];
+            }
+            let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
+            let occupied = self.editor.layout(Regular::width()).rows.len().min(4) as u16;
+            return self
+                .commands
+                .rows(w, h.saturating_sub(occupied.saturating_sub(1)));
         }
         let rows = self.mentions.candidates(Some(c), language());
         let sel = self.mentions.selected();
@@ -68,6 +81,7 @@ impl ChatEditor {
         let k = match ev {
             Event::Paste(s) => {
                 self.interrupt.disarm();
+                self.commands.close();
                 if !self.approvals.open() && self.editor.search_query().is_none() {
                     self.editor.paste(&s);
                     self.mentions.refresh(&self.editor.draft, c, Some(p), None)
@@ -111,6 +125,10 @@ impl ChatEditor {
             }
             return Action::Redraw;
         }
+        if self.commands.key(k, &mut self.editor) {
+            return Action::Redraw;
+        }
+        self.commands.close();
         if ctrl_c {
             if self.mentions.open() {
                 self.mentions.close();
@@ -194,6 +212,11 @@ impl ChatEditor {
         }
         if self.editor.key(k, Regular::width()) {
             if self.editor.search_query().is_none() {
+                if matches!(k.code, K::Char(_) | K::Backspace | K::Delete)
+                    && !k.modifiers.intersects(M::CONTROL | M::ALT)
+                {
+                    self.commands.update(&self.editor);
+                }
                 self.mentions.refresh(&self.editor.draft, c, Some(p), None)
             } else {
                 self.mentions.close()
