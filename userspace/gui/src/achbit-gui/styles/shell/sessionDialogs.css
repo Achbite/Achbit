@@ -45,6 +45,32 @@
   font-size: var(--ac-font-body-large);
 }
 
+/* Short system prompts keep their actions outside a single scrolling text region. */
+.achbit-gui-text-dialog:has(> .achbit-gui-text-dialog__body) {
+  display: flex;
+  flex-direction: column;
+}
+.achbit-gui-text-dialog__body {
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding-inline: var(--dlg-pad, 20px);
+  color: var(--ac-foreground);
+  font: var(--ac-font-label)/1.6 var(--ac-font-ui);
+}
+.achbit-gui-text-dialog__body :is(p, ul, details) {
+  padding: 0;
+  margin: 5px 0 8px;
+}
+.achbit-gui-text-dialog__body ul {
+  padding-inline-start: 20px;
+  margin-top: 0;
+}
+.achbit-gui-text-dialog__body [role="alert"] {
+  color: var(--ac-danger);
+  white-space: pre-wrap;
+}
+
 .achbit-gui-text-dialog__message,
 .achbit-gui-text-dialog__error {
   margin: 0;
@@ -125,3 +151,30 @@
 .achbit-gui-delete-impact summary { cursor: pointer; }
 .achbit-gui-text-dialog--delete-session:has(> .achbit-gui-delete-body) > :is(header, footer) { min-height: 52px; box-sizing: border-box; }
 .achbit-gui-text-dialog--delete-session:has(> .achbit-gui-delete-body) > footer { flex-wrap: wrap; }
+
+/* Only the session dialog has the impact body. The project checkbox keeps its own layout. */
+:root[data-product] .achbit-gui-text-dialog--delete-session:has(> .achbit-gui-delete-body) {
+  width:min(440px,calc(100vw - 48px)); max-height:calc(100dvh - 94px); min-height:0;
+}
+:root[data-product] .achbit-gui-text-dialog .achbit-gui-delete-body {
+  padding:0 18px 4px; gap:7px; line-height:1.55; color:var(--ac-muted);
+}
+:root[data-product] .achbit-gui-text-dialog .achbit-gui-delete-body :is(p,ul) {
+  margin:0; padding:0; line-height:inherit; font-size:inherit;
+}
+:root[data-product] .achbit-gui-delete-body .achbit-gui-delete-title {
+  margin:0; color:var(--ac-foreground-strong); font-weight:550; font-size:var(--ac-font-body);
+}
+:root[data-product] .achbit-gui-delete-body .achbit-gui-text-dialog__message + .achbit-gui-text-dialog__message {color:var(--ac-muted)}
+:root[data-product] .achbit-gui-delete-impact {
+  background:var(--ac-surface-subtle); padding:9px 11px; border:1px solid var(--ac-border); border-radius:10px; margin-top:5px;
+}
+:root[data-product] .achbit-gui-delete-impact summary {gap:6px; font-size:inherit; font-weight:500; color:var(--ac-foreground)}
+:root[data-product] .achbit-gui-delete-impact details[open] > :is(p,ul) {margin-block-start:6px;list-style:none}
+:root[data-product] .achbit-gui-delete-impact :is(li,.achbit-gui-delete-run) {display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+:root[data-product] .achbit-gui-delete-impact :is(li,.achbit-gui-delete-run) > span:last-child {flex:none;max-width:40%;color:var(--ac-foreground)}
+:root[data-product] .achbit-gui-session-move {max-height:calc(100dvh - 94px)}
+:root[data-product] .achbit-gui-session-move > :is(label,p,[role=alert]) {margin:0;padding:6px 18px;font-size:var(--ac-font-label);overflow-wrap:anywhere}
+:root[data-product='achbit-gui'] .achbit-gui-text-dialog--delete-session>label{grid-template-columns:16px minmax(0,1fr);align-items:start;gap:9px;font-size:var(--ac-font-label);padding-top:2px;line-height:1.55}
+:root[data-product='achbit-gui'] .achbit-gui-text-dialog--delete-session input[type=checkbox]{width:16px;height:16px;min-height:16px;padding:0;margin:2px 0 0;accent-color:var(--ac-accent)}
+:root[data-product='achbit-gui'] .achbit-gui-text-dialog--delete-session .achbit-gui-text-dialog__message{padding-top:0;font-size:var(--ac-font-label);color:var(--ac-foreground)}

@@ -84,7 +84,7 @@ export default function UsageChart({ report, connections, metric, showCost, onMe
             aria-description={description} aria-describedby={active?.index === index ? tooltipId : undefined}
             {...point(index)} onBlur={() => setFocused(null)}
             onMouseEnter={e => hover(index, e)} onMouseMove={e => hover(index, e)} onMouseLeave={() => setHovered(null)}
-            onClick={e => { if (isDaily) onSelectDay(e.detail === 0 && hovered ? buckets[hovered.index] : bucket); else if (e.detail) hover(index, e); else setFocused({ index, bar: e.currentTarget }); }}>
+            onClick={e => { if (isDaily) onSelectDay(bucket); else if (e.detail) hover(index, e); else setFocused({ index, bar: e.currentTarget }); }}>
             <span className="model-bar-fill" aria-hidden="true" style={{ height: `${values[index] / max * 100}%`, minHeight: values[index] > 0 ? 3 : 0 }}>
               {isTokens && series.map(s => {
                 const count = breakdowns[index][s.id];

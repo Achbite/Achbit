@@ -1,6 +1,6 @@
 import { t } from '../../../i18n';
 import { useState } from 'react';
-import { Button, NativeSelect, ToggleSwitch } from '../../../ui-components';
+import { Button, DisclosureSummary, NativeSelect, ToggleSwitch } from '../../../ui-components';
 import { useLocalAgentStore } from '../../../state/localAgentStore';
 import { openConversationMessage } from '../../../achbit-gui/openConversationMessage';
 import { useHistorySettings } from './storage/useHistorySettings';
@@ -40,7 +40,7 @@ export function HistorySettings({ chinese: zh }: { chinese: boolean }) {
         <ToggleSwitch aria-label={t(language, 'settings.historySettings.crossChatLookup')} disabled={!settings || busy} checked={!!settings?.enabled}
           onChange={e => share(e.target.checked)} /></div>
       {warning(null)}
-      {settings && <details><summary>{t(language, 'settings.historySettings.manageChatPermissions')}</summary>
+      {settings && <details><DisclosureSummary>{t(language, 'settings.historySettings.manageChatPermissions')}</DisclosureSummary>
         <input type="search" value={filter} placeholder={t(language, 'settings.historySettings.filterByTitle')} aria-label={t(language, 'settings.historySettings.filterByTitle')}
           onChange={e => { setFilter(e.target.value); setPage(0); }} />
         {matching.slice(page, page + 12).map(s => <div key={s.id}>
@@ -78,7 +78,7 @@ export function HistorySettings({ chinese: zh }: { chinese: boolean }) {
         <Button disabled={busy} onClick={() => setChoice(undefined)}>{t(language, 'settings.historySettings.cancel')}</Button>
         <Button disabled={busy || !current || !settings?.enabled} variant="primary" onClick={() => { if (current) configureNotes(current.selection); }}>{t(language, 'settings.historySettings.confirmModel')}</Button>
       </div>}
-      {notes && <details><summary>{t(language, 'settings.historySettings.summarizedTasks')} · {notes.notes.length}{notes.nextCursor && '+'}</summary>
+      {notes && <details><DisclosureSummary>{t(language, 'settings.historySettings.summarizedTasks')} · {notes.notes.length}{notes.nextCursor && '+'}</DisclosureSummary>
         <Button size="compact" disabled={busy} onClick={refreshNotes}>{t(language, 'settings.historySettings.refresh')}</Button>
         {notes.notes.map(n => <div className="history-note" key={JSON.stringify([n.sessionId, n.runId])}><small>{new Date(n.createdAt).toLocaleString()} · {n.model}</small>
           <p>{n.body}</p>

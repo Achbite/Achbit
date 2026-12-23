@@ -232,7 +232,7 @@ export default function LlmSection({ active = true, initialModelTarget }: { acti
     });
     return () => controller.abort();
   }, [revision]);
-  useSettingsSearchEntries('llm', [{ id: 'llm-connections', category: 'llm', title: t(language, 'model.connection.title'), keywords: 'API Coding Plan OpenAI Codex subagent delegation 子代理 协作成员 并发 连接 模型 用量 订阅' }]);
+  useSettingsSearchEntries('llm', [{ id: 'llm-connections', category: 'llm', title: t(language, 'model.connection.manageConnections'), keywords: 'Model Models API Coding Plan OpenAI Codex subagent delegation 子代理 协作成员 并发 连接 模型 用量 订阅' }]);
   const current = page.kind === 'connection' ? catalog?.connections.find(c => c.id === page.id) : undefined;
   const reorder = async (button: HTMLButtonElement, id: string, neighbour: string) => {
     if (!catalog) return;

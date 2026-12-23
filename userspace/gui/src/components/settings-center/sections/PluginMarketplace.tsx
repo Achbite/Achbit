@@ -162,9 +162,9 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
           <div className="plugin-market__meta">{entry.author} · {label(entry.kind)} · {entry.version}</div>
         </div>
         <div className="plugin-market__action">
-          {busy ? <Button variant="secondary" size="compact" disabled aria-busy="true">{label('installing')}</Button>
+          {busy ? <Button variant="outline" size="compact" disabled aria-busy="true">{label('installing')}</Button>
             : local ? <Button variant="secondary" size="compact" disabled={inventoryLoading} onClick={() => onManage(matches.length === 1 ? local : null)}>{label('manage')}</Button>
-            : entry.install ? <Button variant="primary" size="compact" disabled={inventoryLoading} onClick={() => void install(entry, key)}>{label('install')}</Button>
+            : entry.install ? <Button variant="outline" size="compact" disabled={inventoryLoading} onClick={() => void install(entry, key)}>{label('install')}</Button>
             : link(entry.downloadUrl, label('downloadShort'), 'plugin-market__download')}
         </div>
         {lastInstalled === key && local && <p role="status" className="plugin-market__success">{label('installed')}</p>}

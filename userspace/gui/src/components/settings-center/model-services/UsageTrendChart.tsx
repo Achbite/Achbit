@@ -113,7 +113,7 @@ export function UsageTrendChart({ report, groupBy, connections, asOf, onSelectDa
               aria-controls={detailId} aria-description={description}
               aria-label={`${b.label}: ${status || (count === null ? missing : exact(count) + ' tokens')}`}
               onBlur={() => setFocused(null)}
-              onClick={e => { if (e.detail === 0 && daily) onSelectDay(buckets[hovered ?? i]); }} />;
+              onClick={e => { if (e.detail === 0 && daily) onSelectDay(buckets[i]); }} />;
           })}
         </div>
       </div>

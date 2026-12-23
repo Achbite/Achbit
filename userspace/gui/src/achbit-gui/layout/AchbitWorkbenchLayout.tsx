@@ -1,3 +1,4 @@
+import { uiEvents } from '../../state/uiEvents';
 import { TeamGraphRegion } from '../../components/collaboration/TeamGraphRegion';
 import { onConversationNavigation, type Destination } from '../openConversationMessage';
 import { findArchivedSession } from '../../services/storageManagement';
@@ -52,6 +53,7 @@ import AchbitShellIcon from '../../components/shared/AchbitShellIcon';
 import ProjectFolderDialog from '../../components/workspace-open-dialog/ProjectFolderDialog';
 import '../styles/achbitShell.css';
 import '../styles/achbitWorkbench.css';
+import '../styles/workbenchDialogs.css';
 
 interface AchbitWorkbenchLayoutProps {
   apiStatus: string;
@@ -585,7 +587,10 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
             onClick={() => {
               const id = sessionMenu.value.id;
               setSessionMenu(null);
-              void copyText(id);
+              void copyText(id).then(
+                () => uiEvents.publish({ key: 'copy-session', tone: 'success', text: t(language, 'achbitGui.session.copied'), ttlMs: 2000 }),
+                () => uiEvents.publish({ key: 'copy-session', tone: 'warning', text: t(language, 'conversation.markdownTable.copyFailed') }),
+              );
             }}
           >
             <AchbitShellIcon name="copy" size={15}/>{t(language, 'achbitGui.session.copyId')}
@@ -664,11 +669,8 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
                 onClick={() => setDeleteSessionCandidate(null)} />
             </PanelHeader>
             <div className="achbit-gui-delete-body">
-              <p className="achbit-gui-text-dialog__message">
-                {t(language, 'achbitGui.session.deleteConfirm', {
-                  title: deleteSessionCandidate.title || t(language, 'agent.session.newTitle'),
-                })}
-              </p>
+              <strong className="achbit-gui-delete-title">{deleteSessionCandidate.title || t(language,'agent.session.newTitle')}</strong>
+              <p className="achbit-gui-text-dialog__message">{t(language, 'achbitGui.session.deleteWarning')}</p>
               <p className="achbit-gui-text-dialog__message">{t(language, 'agent.message.branchRetained')}</p>
               <SessionDeleteImpact key={deleteSessionCandidate.id} session={deleteSessionCandidate} language={language}/>
               {deleteSessionError && (
@@ -752,7 +754,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
               <p className="achbit-gui-text-dialog__error" role="alert">{workspaceManager.error}</p>
             )}
             <footer>
-              <Button onClick={() => setWorkspaceManager(null)}>{t(language, 'achbitGui.common.done')}</Button>
+              <Button disabled={workspaceManager.loading} onClick={() => setWorkspaceManager(null)}>{t(language, 'achbitGui.common.done')}</Button>
 
             </footer>
           </div>
@@ -812,8 +814,11 @@ async function copyText(text: string): Promise<void> {
   textarea.style.opacity = '0';
   document.body.appendChild(textarea);
   textarea.select();
-  document.execCommand('copy');
-  textarea.remove();
+  try {
+    if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
+  } finally {
+    textarea.remove();
+  }
 }
 
 export default AchbitWorkbenchLayout;

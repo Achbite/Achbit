@@ -85,6 +85,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
     [choosing, setChoosing] = useState(false);
   const [candidate, setCandidate] = useState<LocalPluginInspection | null>(null);
   const [updating, setUpdating] = useState<Item | null>(null);
+  const installOrigin = useRef<HTMLElement | null>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const readButton = useRef<HTMLButtonElement>(null);
   const interaction = useInteractionFocus();
@@ -308,7 +309,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
     }
   };
   const inspect = async (path: string) => {
-    const trigger = choosing ? addButton.current : readButton.current;
+    const trigger = choosing ? (installOrigin.current?.isConnected ? installOrigin.current : addButton.current) : readButton.current;
     inspectionTrigger.current = interaction ? interaction.capture(trigger) : captureFocusReturn(trigger);
     setChoosing(false);
     setBusy(true);
@@ -365,7 +366,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
         {tab !== 'discover' && <Button variant="secondary" className="plugin-manager__add"
           ref={addButton}
           disabled={busy}
-          onClick={() => { setUpdating(null); setChoosing(true); }}
+          onClick={event => { installOrigin.current = event.currentTarget; setUpdating(null); setChoosing(true); }}
         >
           <AchbitShellIcon name="plus" />
           {t(language, 'settings.pluginsSection.add')}
@@ -514,7 +515,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
                 <div className="settings-actions">
                   {item.managementTarget && (
                     <button className="settings-button" disabled={busy}
-                      onClick={() => { setUpdating(item); setChoosing(true); }}>
+                      onClick={event => { installOrigin.current = event.currentTarget; setUpdating(item); setChoosing(true); }}>
                       {t(language, 'settings.pluginsSection.update')}
                     </button>
                   )}

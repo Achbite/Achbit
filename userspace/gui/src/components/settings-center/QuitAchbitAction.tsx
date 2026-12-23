@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { localizedError, t, type UiLanguage } from '../../i18n';
 import { interfaceReloadGuards } from '../../services/interfaceReload';
 import { canQuitAchbit, quitAchbit, type QuitAchbitReply } from '../../services/runtimeAdapter';
-import { Button, DisclosureSummary, ModalDialog } from '../../ui-components';
+import { Button, DisclosureSummary, ModalDialog, PanelHeader } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useSettingsSearchTarget } from './settingsSearch';
 
@@ -63,16 +63,19 @@ export function QuitAchbitControls({ language, state, action }: {
     {prompt && <ModalDialog className="achbit-gui-text-dialog-backdrop" aria-label={t(language, 'settings.quit.title')}
       busy={busy} onClose={() => action.cancel(prompt)}>
       <section className="achbit-gui-text-dialog">
-        <header><h2>{t(language, 'settings.quit.title')}</h2></header>
-        <p className="achbit-gui-text-dialog__message">{t(language, prompt.desktopOnly ? 'settings.quit.desktopOnly' : 'settings.quit.scope')}</p>
-        {prompt.forceReason && <>
-          {!prompt.desktopOnly && <p className="achbit-gui-text-dialog__message">{t(language, 'settings.quit.forceWarning')}</p>}
-          <details><DisclosureSummary>{t(language, 'settings.quit.errorDetails')}</DisclosureSummary><p>{prompt.forceReason}</p></details>
-        </>}
-        {prompt.active && !prompt.forceReason && <p className="achbit-gui-text-dialog__message">{t(language, 'settings.quit.active')}</p>}
-        {prompt.unsaved.length > 0 && <div className="achbit-gui-text-dialog__message">
-          <p>{t(language, 'settings.quit.unsaved')}</p><ul>{prompt.unsaved.map(label => <li key={label}>{label}</li>)}</ul>
-        </div>}
+        <PanelHeader><h2>{t(language, 'settings.quit.title')}</h2></PanelHeader>
+        <div className="achbit-gui-text-dialog__body">
+          <p>{t(language, prompt.desktopOnly ? 'settings.quit.desktopOnly' : 'settings.quit.scope')}</p>
+          {prompt.forceReason && <>
+            {!prompt.desktopOnly && <p>{t(language, 'settings.quit.forceWarning')}</p>}
+            <details><DisclosureSummary>{t(language, 'settings.quit.errorDetails')}</DisclosureSummary><p>{prompt.forceReason}</p></details>
+          </>}
+          {prompt.active && !prompt.forceReason && <p>{t(language, 'settings.quit.active')}</p>}
+          {prompt.unsaved.length > 0 && <>
+            <p>{t(language, 'settings.quit.unsaved')}</p>
+            <ul>{prompt.unsaved.map(label => <li key={label}>{label}</li>)}</ul>
+          </>}
+        </div>
         <footer><Button {...owner.action('cancel', 'click')} ref={cancel} autoFocus disabled={busy}
           onClick={() => action.cancel(prompt)}>{t(language, 'app.closeConfirm.cancel')}</Button>
           <Button {...owner.action('confirm', 'click')} variant="danger" disabled={busy}
