@@ -99,6 +99,11 @@ test('slider uses supplied discrete capabilities, previews without saving and co
   const locked = findReactElement(disabled.tree, node => node.type === 'input');
   locked.props.onKeyUp({ key: 'End', currentTarget: { valueAsNumber: 2 } });
   await flush(); assert.equal(writes.length, 1);
+  for (const [key, valueAsNumber] of [['PageDown', 0], ['PageUp', 1]]) {
+    range.props.onKeyUp({ key, currentTarget: { valueAsNumber } });
+    await flush();
+  }
+  assert.deepEqual(writes, ['max', 'low', 'high']);
 });
 
 test('slider effect requires enabled subagents and the actual highest confirmed capability', async t => {
@@ -107,6 +112,11 @@ test('slider effect requires enabled subagents and the actual highest confirmed 
   const props = { efforts: ['low', 'high', 'max'], value: 'max', disabled: false, language: 'en-US',
     subagentsEnabled: true, onSelect: async value => { writes.push(value); } };
   assert.match(capture(Slider, props).html, /data-energized="true"/);
+  for (const subagentsEnabled of [false, true]) {
+    assert.match(capture(Slider, { ...props, subagentsEnabled }).html, /achbit-reasoning-slider__idle/,
+      'the same stars must survive the speed transition at maximum effort');
+  }
+  assert.doesNotMatch(capture(Slider, { ...props, value: 'high' }).html, /achbit-reasoning-slider__idle/);
   assert.doesNotMatch(capture(Slider, { ...props, subagentsEnabled: false }).html, /data-energized/);
   assert.doesNotMatch(capture(Slider, { ...props, value: 'high' }).html, /data-energized/);
   assert.doesNotMatch(capture(Slider, { ...props, value: null }).html, /data-energized/);

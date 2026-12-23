@@ -99,8 +99,7 @@ textarea {
 /* Entry motion follows existing mounting and disclosure state; it never delays input. */
 :is(.local-agent__attachment-menu, .local-agent__plugin-picker,
   .local-agent__command-suggestions, .local-agent__permission-menu,
-  .local-agent__path-menu, .achbit-session-model__menu,
-  .achbit-session-model__context-popover) {
+  .local-agent__path-menu, .achbit-session-model__context-popover) {
   transform-origin: center bottom;
   animation: ac-surface-enter var(--ac-motion-reveal) var(--ac-ease-out);
 }
