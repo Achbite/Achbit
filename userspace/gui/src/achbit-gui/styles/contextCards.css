@@ -8,15 +8,15 @@
   margin: 0;
   padding: 14px 16px;
   border: 1px solid var(--ac-pane-line, var(--ac-border));
-  border-radius: var(--ac-radius-inner);
+  border-radius: 14px;
   background: var(--conversation-paper, var(--ac-surface));
-  box-shadow: var(--ac-conversation-shadow);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ac-shadow-color) 2%, transparent);
 }
 .achbit-gui-task-list-card__title {
   align-items: baseline;
   gap: 8px;
-  margin: 0 0 10px;
-  color: var(--ac-muted);
+  margin: 0 0 6px;
+  color: var(--ac-foreground);
   font-size: var(--ac-font-label);
   font-weight: var(--ac-weight-medium);
 }

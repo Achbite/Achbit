@@ -8,18 +8,18 @@
 .achbit-gui-sidebar-actions { display: grid; flex: none; gap: 3px; }
 .achbit-gui-sidebar-section__heading {
   display: flex;
-  min-height: 27px;
+  min-height: 24px;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 15px;
+  margin-top: 16px;
   padding: 0 var(--sidebar-inset);
   border-radius: 8px;
 }
-.achbit-gui-sidebar-group-toggle.ac-button { flex: 1; justify-content: flex-start; padding-inline: 0 3px; color: var(--sidebar-secondary); font-size: var(--ac-font-body); font-weight: var(--ac-weight-medium); }
+.achbit-gui-sidebar-group-toggle.ac-button { flex: 1; justify-content: flex-start; padding-inline: 0 3px; color: var(--sidebar-secondary); font-size: var(--ac-font-label); font-weight: var(--ac-weight-regular); }
 
 .achbit-gui-sidebar-section__heading--project {
-  margin-top: 4px;
+  margin-top: 2px;
 }
 
 .achbit-gui-sidebar-section__label {
@@ -36,18 +36,18 @@
 }
 
 .achbit-gui-sidebar-section__heading:hover .achbit-gui-sidebar-reveal-action,
-.achbit-gui-sidebar-section__heading:focus-within .achbit-gui-sidebar-reveal-action,
+.achbit-gui-sidebar-section__heading:has(:focus-visible) .achbit-gui-sidebar-reveal-action,
 .achbit-gui-sidebar-reveal-action[aria-expanded='true'],
 .achbit-gui-sidebar-reveal-action:focus-visible,
 .achbit-gui-sidebar-section__heading:hover .achbit-gui-sidebar-new-chat,
-.achbit-gui-sidebar-section__heading:focus-within .achbit-gui-sidebar-new-chat,
+.achbit-gui-sidebar-section__heading:has(:focus-visible) .achbit-gui-sidebar-new-chat,
 .achbit-gui-sidebar-new-chat:focus-visible {
   pointer-events: auto;
   opacity: 1;
 }
 
 .achbit-gui-project-archive-list {
-  gap: 8px;
+  gap: 13px;
 }
 
 .achbit-gui-project-archive-group {
@@ -124,10 +124,10 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--sidebar-ink);
+  color: var(--ac-foreground);
   cursor: pointer;
   font-size: var(--ac-font-body);
-  font-weight: var(--ac-weight-regular);
+  font-weight: 480;
   text-align: left;
 }
 
@@ -139,7 +139,7 @@
   place-items: center;
 }
 .achbit-gui-project-symbol > svg { grid-area: 1 / 1; }
-.achbit-gui-project-folder { opacity: calc(1 - var(--sidebar-disclosure, 0)); }
+.achbit-gui-project-folder { stroke-width: 1.5; color: var(--sidebar-ink); opacity: calc(1 - var(--sidebar-disclosure, 0)); }
 .achbit-gui-sidebar-chevron { opacity: var(--sidebar-disclosure, 0); color: var(--ac-faint); }
 .achbit-gui-sidebar-group-toggle:focus-visible,
 .achbit-gui-project-archive-group__select:focus-visible { --sidebar-disclosure: 1; }
@@ -155,20 +155,16 @@
 }
 
 .achbit-gui-project-archive-group__actions {
-  position: absolute;
-  right: 3px;
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  padding-left: 7px;
-  background: linear-gradient(to right, transparent, var(--ac-surface-hover) 7px);
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms ease;
 }
 
 .achbit-gui-project-archive-group__title:hover .achbit-gui-project-archive-group__actions,
-.achbit-gui-project-archive-group__title:focus-within .achbit-gui-project-archive-group__actions {
+.achbit-gui-project-archive-group__title:has(:focus-visible) .achbit-gui-project-archive-group__actions {
   opacity: 1;
   pointer-events: auto;
 }
@@ -207,7 +203,8 @@
   position: relative;
   display: grid;
   min-width: 0;
-  grid-template-columns: minmax(0, 1fr) 27px;
+  grid-template-columns: minmax(0, 1fr);
+  --session-trailing: 0px;
   align-items: center;
   border-radius: var(--ac-radius-control);
   transition: background-color 120ms ease;
@@ -230,8 +227,9 @@
   min-height: var(--ac-navigation-row);
   align-items: center;
   justify-content: flex-start;
-  gap: 7px;
-  padding: 0 3px 0 var(--sidebar-inset);
+  gap: 6px;
+  line-height: 1.45;
+  padding: 0 var(--sidebar-inset);
   border: 0;
   border-radius: var(--ac-radius-control);
   background: transparent;
@@ -252,6 +250,8 @@
 }
 
 .achbit-gui-session-row__title {
+  /* Keep truncation stable when the row menu takes pointer or keyboard focus. */
+  margin-inline-end: 26px;
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -260,17 +260,31 @@
 }
 
 .achbit-gui-session-row .local-agent__run-label {
-  flex: 0 0 auto;
+  flex: 0 0 16px;
+  justify-content: center;
+  min-height: 20px;
+  margin-inline-start: auto;
 }
 
+.achbit-gui-project-archive-group--current > .achbit-gui-project-archive-group__title:has([aria-expanded=false]) {
+  background: var(--ac-selection);
+}
+.achbit-gui-session-row .local-agent__run-label--completed > svg { color: color-mix(in srgb, var(--ac-success) 62%, var(--ac-muted)); }
+.achbit-gui-session-row :is(.local-agent__run-label--running,.local-agent__run-label--releasing) > svg { color: var(--ac-accent); }
+.achbit-gui-session-row .local-agent__run-label--waiting > svg { width: 16px; height: 16px; flex-basis: 16px; color: var(--ac-warning); }
+
+/* Keep status at the trailing edge when the menu appears beside it. */
+.achbit-gui-session-row:has(.local-agent__run-label) { --session-trailing: 25px; }
 .achbit-gui-session-row__menu {
+  position: absolute;
+  inset-inline-end: calc(4px + var(--session-trailing));
   opacity: 0;
   pointer-events: none;
   color: var(--ac-faint);
 }
 
 .achbit-gui-session-row:hover .achbit-gui-session-row__menu,
-.achbit-gui-session-row:focus-within .achbit-gui-session-row__menu {
+.achbit-gui-session-row:has(:focus-visible) .achbit-gui-session-row__menu {
   opacity: 1;
   pointer-events: auto;
 }
@@ -280,7 +294,6 @@
 }
 
 @media (hover: none) {
-  .achbit-gui-project-archive-group__title .achbit-gui-project-archive-group__actions { position: static; }
   .achbit-gui-sidebar-reveal-action,
   .achbit-gui-sidebar-new-chat,
   .achbit-gui-project-archive-group__actions,

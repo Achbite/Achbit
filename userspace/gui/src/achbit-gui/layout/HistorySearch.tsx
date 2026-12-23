@@ -25,7 +25,6 @@ function SearchDialog({ zh, label, close }: { zh: boolean; label: string; close(
   const { projects, sessions } = useLocalAgentStore(s => s.catalog);
   const activeSession = useLocalAgentStore(s => s.sessionId);
   const [query, setQuery] = useState('');
-  const [failed, setFailed] = useState(false);
   const [project, setProject] = useState('');
   // The Host may cut a page short to fit the response byte budget.
   const [pageStarts, setPageStarts] = useState([0]);
@@ -44,7 +43,7 @@ function SearchDialog({ zh, label, close }: { zh: boolean; label: string; close(
   const indexing = t(language, 'workbench.historySearch.indexing');
   // The public catalog is already newest first. Only message search knows about past failures.
   const recent = useMemo(() => {
-    if (failed || term) return [];
+    if (term) return [];
     const visible = new Set(projects.map(p => p.id));
     const items: SearchItem[] = [];
     for (const s of sessions) {
@@ -54,24 +53,24 @@ function SearchDialog({ zh, label, close }: { zh: boolean; label: string; close(
       if (items.length === 7) break;
     }
     return items;
-  }, [sessions, projects, failed, project, term]);
+  }, [sessions, projects, project, term]);
   useEffect(() => {
     setPage(undefined); setError('');
     if (scope == null) { setError(unavailable); return; }
     if (!term) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void searchHistory(term, offset, failed, project, controller.signal)
+      void searchHistory(term, offset, false, project, controller.signal)
         .then(result => { if (!controller.signal.aborted) setPage(result); })
         .catch(e => { if (!controller.signal.aborted) setError(String(e)); });
     }, 180);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [term, failed, project, offset, version, scope, unavailable]);
+  }, [term, project, offset, version, scope, unavailable]);
 
   const items = term ? page?.hits : recent;
   const group = term ? (t(language, 'workbench.historySearch.matchingMessages')) : (t(language, 'workbench.historySearch.recentChats'));
   const empty = term ? (t(language, 'workbench.historySearch.noMatchingMessages'))
-    : failed ? (t(language, 'workbench.historySearch.emptySearch')) : help;
+    : help;
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const field = event.target === search.current;
@@ -114,7 +113,7 @@ function SearchDialog({ zh, label, close }: { zh: boolean; label: string; close(
               return <Button key={item.sessionId + '/' + (item.messageId ?? '')}
                 aria-current={!term && item.sessionId === activeSession ? 'page' : undefined}
                 onClick={() => { close(); openConversationMessage(item.sessionId, item.messageId, item.archived ? title : undefined); }}>
-                {item.failed && !failed ? <UiIcon name="warning" size={17} title={failures}/> : <UiIcon name="message" size={17}/>}
+                {item.failed ? <UiIcon name="warning" size={17} title={failures}/> : <UiIcon name="message" size={17}/>}
                 <strong title={title}>{item.archived && (t(language, 'workbench.historySearch.archived'))}{title}</strong>
                 <time>{Number.isFinite(stamp) ? dates.format(stamp) : item.occurredAt.slice(0, 10)}</time>
                 {item.messageId && <span title={item.snippet}>{item.snippet}</span>}
@@ -135,9 +134,6 @@ function SearchDialog({ zh, label, close }: { zh: boolean; label: string; close(
               {projects.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
             </NativeSelect>
           </label>
-          <Button aria-pressed={failed} onClick={() => { setFailed(!failed); setPageStarts([0]); }}>
-            <UiIcon name={failed ? 'check' : 'warning'} size={16}/>{failures}
-          </Button>
         </div>
         {page?.indexing && <Button className="history-search-refresh" size="compact" aria-label={t(language, 'workbench.historySearch.indexingRefresh')}
           title={t(language, 'workbench.historySearch.refresh')} onClick={() => { search.current?.focus(); setVersion(v => v + 1); }}>

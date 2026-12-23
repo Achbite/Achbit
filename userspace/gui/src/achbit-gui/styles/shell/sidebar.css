@@ -1,16 +1,16 @@
 .achbit-gui-left-rail {
-  --sidebar-ink: color-mix(in srgb, var(--ac-foreground) 80%, var(--ac-sidebar));
-  --sidebar-secondary: color-mix(in srgb, var(--ac-foreground) 61%, var(--ac-sidebar));
-  --sidebar-inset: 7px;
+  --sidebar-ink: color-mix(in srgb, var(--ac-foreground) 87%, var(--ac-sidebar));
+  --sidebar-secondary: var(--ac-muted);
+  --sidebar-inset: 9px;
   --sidebar-indent: 24px;
   display: flex;
   min-width: 0;
   min-height: 0;
   flex-direction: column;
-  gap: 9px;
+  gap: 12px;
   overflow: hidden;
   box-sizing: border-box;
-  padding: 12px 7px 0;
+  padding: 5px 6px 4px 8px;
 }
 
 .achbit-gui-sidebar-action,
@@ -37,19 +37,23 @@
 .achbit-gui-sidebar-footer__row { display: flex; align-items: center; height: 45px; padding-block-start: 1px; }
 /* One hit target for the gear and label. Opening settings leaves this surface; it is never a selected tab. */
 .achbit-gui-sidebar-footer .achbit-gui-sidebar-settings {
-  --settings-scale: 1.2;
-  --settings-diameter: calc(32px * var(--settings-scale));
-  display: inline-grid; grid-template-columns: var(--settings-diameter) auto; align-items: center;
-  justify-content: start; gap: 0; flex: 1; box-sizing: border-box;
-  min-width: var(--settings-diameter); height: var(--settings-diameter); min-height: var(--settings-diameter);
-  margin: 0; margin-inline-start: calc((32px - var(--settings-diameter)) / 2); padding: 0;
-  border: 0; border-radius: 999px; background: transparent;
-  color: var(--sidebar-ink); font-size: calc(var(--ac-font-label) * var(--settings-scale)); font-weight: var(--ac-weight-medium);
+  display: inline-grid;
+  grid-template-columns: 28px auto;
+  align-items: center;
+  justify-content: start;
+  gap: 2px;
+  flex: 1;
+  min-width: 32px;
+  height: 36px;
+  padding: 0 3px;
+  color: var(--sidebar-ink);
+  font-size: var(--ac-font-body);
+  font-weight: var(--ac-weight-regular);
 }
-.achbit-gui-sidebar-settings > svg { justify-self: center; width: calc(17px * var(--settings-scale)); height: calc(17px * var(--settings-scale)); }
+.achbit-gui-sidebar-settings > svg { justify-self: center; width: 17px; height: 17px; stroke-width: 1.5; }
 .achbit-gui-sidebar-settings > span:not([hidden]) { padding-inline-end: 14px; }
 .achbit-gui-sidebar-settings.ac-button:focus-visible:not(:disabled) { background: transparent; }
-.achbit-gui-sidebar-settings.ac-button:hover:not(:disabled) { background: color-mix(in srgb, var(--ac-foreground) 12%, var(--ac-sidebar)); }
+.achbit-gui-sidebar-settings.ac-button:hover:not(:disabled) { background: var(--ac-surface-hover); }
 .achbit-gui-sidebar-settings.ac-button:active:not(:disabled) { background: var(--ac-surface-active); }
 :root[data-product='achbit-gui'] .achbit-gui-sidebar-settings.ac-button:focus-visible, .achbit-gui-sidebar-settings.ac-button:focus-visible { outline: 2px solid var(--ac-focus-ring); outline-offset: -2px; }
 @media (forced-colors: active) { .achbit-gui-sidebar-footer .achbit-gui-sidebar-settings { border: 1px solid ButtonText; } }
@@ -81,21 +85,17 @@
 
 .achbit-gui-sidebar-action--primary:active:not(:disabled) { background: var(--ac-surface-active); }
 .achbit-gui-sidebar-action--primary {
-  min-height: 32px;
+  min-height: 33px;
   padding-inline: var(--sidebar-inset);
-  gap: 6px;
+  gap: 7px;
   border: 0;
-  border-radius: 11px;
+  border-radius: var(--ac-radius-control);
   justify-content: flex-start;
   color: var(--sidebar-ink);
-  font-weight: var(--ac-weight-medium);
+  font-weight: 450;
 }
-.achbit-gui-sidebar-action--primary > svg { width: 18px; height: 18px; }
-.achbit-gui-left-rail[data-collapsed] .achbit-gui-sidebar-brand {
-  grid-template-columns: var(--brand-mark-size);
-  justify-content: center;
-  padding-inline: 0;
-}
+.achbit-gui-sidebar-action--primary > svg { width: 17px; height: 17px; flex-basis: 17px; }
+.achbit-gui-left-rail[data-collapsed] { padding-inline: 6px; --sidebar-inset: 8px; }
 .achbit-gui-left-rail [hidden] { display: none; }
 
 .achbit-gui-sidebar-section {
