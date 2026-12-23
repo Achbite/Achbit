@@ -146,7 +146,7 @@
 .project-bus-filter > .ac-button { min-height: 30px; }
 .project-bus-tools { position: relative; flex-wrap: wrap; }
 .project-bus-filter { margin-inline-start: auto; }
-.project-bus-filter-menu { position: absolute; z-index: 3; inset-inline-end: 0; top: calc(100% + 4px); max-height: min(370px,48vh); overflow: auto;
+.project-bus-filter-menu { position: absolute; z-index: 3; inset-inline-end: 0; top: calc(100% + 4px); max-height: min(370px,48vh); overflow: auto; overscroll-behavior: contain;
   box-sizing: border-box; width: min(250px,100%); padding: 12px; display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; border: 1px solid var(--ac-border); border-radius: var(--ac-radius-control); background: var(--ac-surface-raised); box-shadow: var(--ac-shadow-panel); }
 .project-bus-filter-menu[data-above] { top: auto; bottom: calc(100% + 4px); }
 .project-bus-filter-menu > label { display: grid; gap: 4px; }
@@ -303,15 +303,13 @@
 .project-tool-record pre { margin: 4px 0; max-height: 24rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .project-blockers { display: grid; gap: 6px; min-width: 0; }
-.project-blockers h3, .project-attempt-failure h4 { margin: 0; font-size: var(--ac-font-label); }
+.project-blockers h3 { margin: 0; font-size: var(--ac-font-label); }
 .project-blockers h3 small { color: var(--ac-muted); }
 .project-blockers > details > summary { color: var(--ac-muted); font-size: var(--ac-font-caption); }
 .project-blockers .project-blocker { width: 100%; min-width: 0; height: auto; justify-content: flex-start; text-align: start; }
 .project-blocker > span { min-width: 0; flex: 1; display: grid; gap: 2px; }
 .project-blocker small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ac-muted); }
-.project-attempt-failure { padding: 8px; border-radius: 5px; }
-.project-attempt-failure p { margin: 4px 0; }
-.project-attempt-failure pre, .project-delivery-review pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.project-delivery-review pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .project-member-page [data-attempt-anchor][data-located] { background: var(--ac-selection); outline: 2px solid var(--ac-accent); outline-offset: -2px; scroll-margin: 12px; }
 @media (forced-colors:active) { .project-member-page [data-attempt-anchor][data-located] { outline-color: Highlight; } }
 
@@ -352,7 +350,6 @@
   grid-auto-rows: max-content;
   min-height: 2lh;
 }
-.local-agent .project-question-notice .local-agent__question-choice { padding-block: 4px; }
 @media (max-height: 700px) {
   .project-question-notice .local-agent__question { padding-block: 8px; gap: 5px; }
   .project-question-notice .local-agent__question-form textarea { max-height: 10dvh; }
@@ -392,3 +389,45 @@
 .member-tool-line__file { text-decoration: underline; text-underline-offset: 2px; }
 .member-tool-line__verb { color: var(--ac-foreground); }
 .member-tool-line > svg { color: var(--ac-muted); }
+
+/* Match Add and Dispatch, including focus and hover on both rail backgrounds. */
+:root[data-product='achbit-gui'] :is(.project-rail-heading > [data-project-dispatch],.project-session-members > .ac-panel-header > .ac-button) {
+  color:var(--ac-muted);background:transparent;box-shadow:none;border-color:transparent;
+  font-weight:400;min-height:24px;gap:5px;border-radius:7px;padding-inline:7px;
+}
+:root[data-product='achbit-gui'] :is(.project-rail-heading > [data-project-dispatch],.project-session-members > .ac-panel-header > .ac-button):enabled:is(:hover,:focus-visible) {color:var(--ac-foreground-strong);background:var(--ac-surface-hover)}
+:root[data-product='achbit-gui'] :is(.project-rail-heading > [data-project-dispatch],.project-session-members > .ac-panel-header > .ac-button):enabled:active {color:var(--ac-foreground-strong);background:var(--ac-selection)}
+:root[data-product='achbit-gui'] :is(.project-manual-review,.project-network-reads,[data-file-approval]) .project-actions .ac-button {
+  background:var(--ac-surface);color:var(--ac-foreground);box-shadow:inset 0 0 0 1px var(--ac-border);min-height:29px;
+}
+:root[data-product='achbit-gui'] :is(.project-manual-review,.project-network-reads,[data-file-approval]) .project-actions .ac-button:enabled:hover {background:var(--ac-surface-subtle);color:var(--ac-foreground-strong)}
+:root[data-product='achbit-gui'] :is(.project-manual-review,.project-network-reads,[data-file-approval]) .project-actions .ac-button:enabled:active {background:var(--ac-surface-hover)}
+:root[data-product='achbit-gui'] .project-retire > summary {color:var(--ac-foreground)}
+:root[data-product='achbit-gui'] .project-retire > .ac-button {color:var(--ac-danger);background:color-mix(in srgb,var(--ac-danger) 9%,var(--ac-surface));min-height:28px}
+:root[data-product='achbit-gui'] .project-retire > .ac-button:enabled:hover {background:color-mix(in srgb,var(--ac-danger) 15%,var(--ac-surface))}
+:root[data-product='achbit-gui'] .project-retire > .ac-button:enabled:active {background:color-mix(in srgb,var(--ac-danger) 21%,var(--ac-surface))}
+:root[data-product='achbit-gui'] .ac-button[data-variant=danger]:not(:disabled) {color:var(--ac-danger);filter:none}
+/* Visible editable bounds in the secondary forms. No change to the primary settings grid. */
+:root[data-product='achbit-gui'] .project-manual-review > label {display:grid;gap:6px;color:var(--ac-foreground);min-width:0}
+:root[data-product='achbit-gui'] .project-manual-review > label textarea {padding:8px 10px;min-height:70px;resize:vertical;font:inherit;line-height:1.5;margin-bottom:8px}
+:root[data-product='achbit-gui'] :is(.project-manual-review > label textarea,.model-form-grid input:not([type=checkbox],[type=radio],[type=range]),.model-form-grid select) {
+  display:block;width:100%;min-width:0;box-sizing:border-box;border-radius:8px;
+  color:var(--ac-foreground-strong);background-color:var(--ac-surface);border:1px solid var(--ac-border);
+}
+:root[data-product='achbit-gui'] :is(.project-manual-review,.model-form-grid) :is(input:not([type=checkbox],[type=radio],[type=range]),textarea,select):enabled:hover {border-color:color-mix(in srgb,var(--ac-foreground-strong) 26%,transparent)}
+:root[data-product='achbit-gui'] .model-form-grid :is(input,select):disabled {color:var(--ac-muted);background-color:var(--ac-sidebar);cursor:default}
+:root[data-product='achbit-gui'] .project-work-summary__heading h2 {white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
+:root[data-product='achbit-gui'] .project-question-notice .local-agent__question-options:has(> :nth-child(2)) {min-height:66px}
+:root[data-product='achbit-gui'] .project-question-notice .local-agent__question {grid-template-rows:auto minmax(1.5lh,1fr);padding-block:7px;gap:4px}
+:root[data-product='achbit-gui'] .project-member-page :is(.project-delivery-review,[data-file-approval]) {padding:8px 10px;border-radius:9px;min-width:0}
+:root[data-product='achbit-gui'] .project-rail-heading h2,
+:root[data-product='achbit-gui'] .project-rail-heading small {
+  min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+:root[data-product='achbit-gui'] .project-overview {scroll-padding-bottom:84px;padding-block-end:82px}
+:root[data-product='achbit-gui'] .project-overview .project-bus-filter-menu {overscroll-behavior:contain}
+@media(max-height:650px) {
+  :root[data-product='achbit-gui'] .local-agent__composer-shell:has(.project-question-notice[open]) .local-agent__composer > textarea:placeholder-shown {
+    min-height:42px;max-height:48px;padding-block:10px 4px;
+  }
+}

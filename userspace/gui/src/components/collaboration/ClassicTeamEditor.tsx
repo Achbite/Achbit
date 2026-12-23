@@ -147,7 +147,7 @@ export function ClassicTeamEditor({snapshot, language, onClose, onSave}:{
   const scope=snapshot.scopeSessionId;
   if(editing) return <TemplateEditor initial={editing} language={language} showGraph onClose={()=>setEditing(undefined)}
     onCreated={selectTemplate} onSave={()=>{setEditing(undefined);library.refresh();}}/>;
-  if(assist!==undefined) return <Editor language={language} title={tr('teamAssist')} draft={assist}
+  if(assist!==undefined) return <Editor language={language} step="assist" title={tr('teamAssist')} draft={assist}
     onClose={()=>setAssist(undefined)} onSave={onSave} submitLabel={tr('sendTeamRequest')} submit={async()=>{
       const state=useLocalAgentStore.getState();
       if(!scope || state.sessionId!==scope || !assist.trim()) throw new Error(tr('settingsRequireSession'));
@@ -178,7 +178,7 @@ export function ClassicTeamEditor({snapshot, language, onClose, onSave}:{
     }}>
     <div className="classic-switch"><strong>{tr('classicSource')}</strong><small>{tr('onlySession')}</small></div>
     <div className="team-source">
-      <NativeSelect aria-label={tr('classicSource')} value={template ? 'saved:'+template.id : 'classic'} onChange={e=>{
+      <NativeSelect data-editor-focus aria-label={tr('classicSource')} value={template ? 'saved:'+template.id : 'classic'} onChange={e=>{
         const key=e.target.value;
         if(key==='custom') customize(false);
         else selectTemplate(templates.find(t=>'saved:'+t.id===key));

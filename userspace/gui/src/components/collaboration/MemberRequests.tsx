@@ -3,7 +3,7 @@ import {failureSummary} from './attemptPresentation';
 import {projectText} from './projectView';
 import { useCallback, useEffect, useState } from 'react';
 import { t as translate, type UiLanguage } from '../../i18n';
-import { Button, DisclosureSummary } from '../../ui-components';
+import { Button, DisclosureSummary, IconButton } from '../../ui-components';
 import { readMemberRequest, type RequestDetail, type RequestInput, type RequestList, type RequestTarget } from '../../services/collaboration';
 
 type Props={target:RequestTarget;run:string;session:string;status:string;language:UiLanguage};
@@ -78,7 +78,7 @@ function RequestRow({identity,id,title,t,revision}:{identity:Identity;id:string;
     data?.error?<CollaborationErrorNotice language={identity.language} error={data.error} onRetry={()=>setRetry(x=>x+1)}/>:
     !detail?<p role="status">{t.loading}</p>:<>
       {detail.request.errorMessage && <CollaborationErrorNotice language={identity.language} error={[detail.request.errorCode,detail.request.errorMessage].filter(Boolean).join(' · ')} summary={failureSummary(detail.request.errorMessage,identity.language)}/>}
-      <details><DisclosureSummary>{tr('problem.technical')}</DisclosureSummary>
+      <details className="member-request-facts"><DisclosureSummary>{tr('problem.technical')}</DisclosureSummary>
         <dl className="project-fields"><dt>{t.id}</dt><dd><code>{id}</code></dd>
           {detail.request.profileId && <><dt>{t.profile}</dt><dd>{detail.request.profileId}</dd></>}
           {detail.request.apiSurface && <><dt>{tr('problem.api')}</dt><dd>{detail.request.apiSurface}</dd></>}
@@ -86,13 +86,13 @@ function RequestRow({identity,id,title,t,revision}:{identity:Identity;id:string;
           {detail.request.toolCallIds.length>0 && <><dt>{t.tools}</dt><dd>{detail.request.toolCallIds.join(', ')}</dd></>}
         </dl>
       </details>
-      {detail.request.inputCount!=null && <h4>{t.input} ({detail.request.inputCount})</h4>}
+      {detail.request.inputCount!=null && <span className="member-request-count">{t.input} ({detail.request.inputCount})</span>}
       {detail.messages.map(m=><article key={m.index}><div><strong>{tr('problem.role.'+(['user','assistant','system','developer','tool'].includes(m.role) ? m.role : 'other'))}</strong></div>
         <details><DisclosureSummary>{tr('problem.technical')}</DisclosureSummary>
           <p>{[m.source,m.label].filter(Boolean).join(' · ')}</p>
           {m.blocks.map((block,n)=>block.callId || block.resultForCallId || block.providerCallId ? <code key={n}>{block.callId||block.resultForCallId||block.providerCallId} </code>:null)}
         </details>
-        {m.filesystemReferences.map(ref=><div key={ref.itemId}>{ref.label}</div>)}
+        {m.filesystemReferences.map(ref=><div className="member-request-reference" key={ref.itemId}>{ref.label}</div>)}
         <InputBody identity={identity} id={id} index={m.index} t={t}/></article>)}
       {offset>0 && <Button onClick={()=>setOffset(n=>Math.max(0,n-40))}>{t.older}</Button>}
       {detail.nextMessageOffset!==null && <Button onClick={()=>setOffset(detail.nextMessageOffset!)}>{t.more}</Button>}
@@ -108,7 +108,7 @@ export function MemberRequests(props:Props){
   const data=useRead<RequestList>(open?{...props.target,action:'attempt.requests.list',beforeSequence:before}:null,props,revision);
   return <details className="project-member-requests" onToggle={e=>{if(e.target===e.currentTarget)setOpen(e.currentTarget.open);}}><DisclosureSummary>{t.requests}</DisclosureSummary>{open && (
     data?.error?<CollaborationErrorNotice language={props.language} error={data.error} onRetry={refresh}/>:!data?.value?<p role="status">{t.loading}</p>:<>
-      <Button onClick={refresh}>{t.refresh}</Button>
+      <IconButton icon="refresh" size="compact" aria-label={t.refresh} onClick={refresh}/>
       {data.value.requests.length===0 && <p>{t.empty}</p>}
       {data.value.requests.map(r=><RequestRow key={r.id} identity={props} id={r.id} t={t} revision={revision}
         title={[r.model || t.requests, statusLabel(t,r.outcome), '#'+r.sequence].filter(Boolean).join(' · ')}/>)}
