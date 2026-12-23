@@ -505,16 +505,7 @@ impl Renderer {
         let mut metrics = Vec::new();
         if let Some(projection) = app.projection() {
             if let Some(usage) = projection.context_usage.as_ref() {
-                metrics.push(language.format(
-                    "tui.contextMetric",
-                    &[format!(
-                        "{}",
-                        percent_label(
-                            usage.input_tokens.saturating_add(usage.output_tokens),
-                            usage.context_window_tokens
-                        )
-                    )],
-                ));
+                metrics.push(language.format("tui.contextMetric", &[percent_label(usage)]));
             }
             metrics.push(language.format(
                 "tui.tokenMetrics",

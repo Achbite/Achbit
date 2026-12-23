@@ -13,7 +13,6 @@ pub(super) fn context_lines(
     };
     let mut lines = Vec::new();
     if let Some(usage) = projection.context_usage.as_ref() {
-        let used = usage.input_tokens.saturating_add(usage.output_tokens);
         lines.push(Line::from(vec![
             Span::styled(
                 language.text("tui.contextPrefix"),
@@ -21,9 +20,9 @@ pub(super) fn context_lines(
             ),
             Span::raw(format!(
                 "{} / {} Token · {}",
-                format_number(used),
-                format_number(usage.context_window_tokens),
-                percent_label(used, usage.context_window_tokens),
+                format_number(used_tokens(usage)),
+                format_number(display_window(usage)),
+                percent_label(usage),
             )),
         ]));
         lines.push(context_usage_bar(usage, bar_width));
@@ -87,14 +86,9 @@ pub(super) fn context_lines(
 }
 
 fn context_usage_bar(usage: &ContextUsageProjection, width: usize) -> Line<'static> {
-    let total = usage.context_window_tokens;
-    if total == 0 {
+    let Some((input_width, output_width, free_width)) = segment_widths(usage, width) else {
         return Line::from(Span::styled("N/A", Style::default().fg(Color::DarkGray)));
-    }
-    let input = usage.input_tokens.min(total);
-    let output = usage.output_tokens.min(total.saturating_sub(input));
-    let free = total.saturating_sub(input.saturating_add(output));
-    let (input_width, output_width, free_width) = segment_widths(input, output, free, width);
+    };
     Line::from(vec![
         Span::styled("█".repeat(input_width), Style::default().fg(Color::Green)),
         Span::styled("█".repeat(output_width), Style::default().fg(Color::Yellow)),
@@ -103,8 +97,7 @@ fn context_usage_bar(usage: &ContextUsageProjection, width: usize) -> Line<'stat
 }
 
 fn context_usage_legend(language: Language, usage: &ContextUsageProjection) -> Line<'static> {
-    let used = usage.input_tokens.saturating_add(usage.output_tokens);
-    let free = usage.context_window_tokens.saturating_sub(used);
+    let free = display_window(usage).saturating_sub(used_tokens(usage));
     Line::from(vec![
         Span::styled(
             language.text("tui.usageInput"),
@@ -137,15 +130,27 @@ fn cache_bar(cache_hit_ratio: Option<f64>, width: usize) -> Line<'static> {
     ])
 }
 
-fn segment_widths(input: u64, output: u64, free: u64, width: usize) -> (usize, usize, usize) {
-    let total = input.saturating_add(output).saturating_add(free);
-    if total == 0 {
-        return (0, 0, width);
+fn display_window(usage: &ContextUsageProjection) -> u64 {
+    usage
+        .context_target_tokens
+        .unwrap_or(usage.context_window_tokens)
+}
+
+fn used_tokens(usage: &ContextUsageProjection) -> u64 {
+    usage.input_tokens.saturating_add(usage.output_tokens)
+}
+
+fn segment_widths(usage: &ContextUsageProjection, width: usize) -> Option<(usize, usize, usize)> {
+    let target = display_window(usage);
+    if target == 0 {
+        return None;
     }
-    let input_width = scaled_width(input, total, width).min(width);
-    let output_width = scaled_width(output, total, width).min(width.saturating_sub(input_width));
-    let free_width = width.saturating_sub(input_width.saturating_add(output_width));
-    (input_width, output_width, free_width)
+    // Over target, scale the bar to all used tokens so output is still visible.
+    let used = used_tokens(usage);
+    let span = target.max(used);
+    let input_width = scaled_width(usage.input_tokens, span, width);
+    let used_width = scaled_width(used, span, width);
+    Some((input_width, used_width - input_width, width - used_width))
 }
 
 fn scaled_width(value: u64, total: u64, width: usize) -> usize {
@@ -218,11 +223,23 @@ fn partition_color(label: &str) -> Color {
     }
 }
 
-pub(super) fn percent_label(value: u64, total: u64) -> String {
-    if total == 0 {
+pub(super) fn percent_label(usage: &ContextUsageProjection) -> String {
+    let target = display_window(usage);
+    if target == 0 {
         return "N/A".to_string();
     }
-    format!("{:.1}%", value as f64 * 100.0 / total as f64)
+    let used = used_tokens(usage);
+    let percent = used as f64 * 100.0 / target as f64;
+    if used > 0 && percent < 1.0 {
+        return "<1%".to_string();
+    }
+    if used < target && percent > 99.0 {
+        return ">99%".to_string();
+    }
+    if used > target && percent < 101.0 {
+        return ">100%".to_string();
+    }
+    format!("{percent:.1}%")
 }
 
 pub(super) fn format_number(value: u64) -> String {
@@ -243,13 +260,12 @@ pub(super) fn render_context_plain(
     projection: &SessionProjection,
 ) {
     if let Some(usage) = projection.context_usage.as_ref() {
-        let used = usage.input_tokens.saturating_add(usage.output_tokens);
         output.push_str(&language.format(
             "tui.contextPlain",
             &[
-                format!("{}", format_number(used)),
-                format!("{}", format_number(usage.context_window_tokens)),
-                format!("{}", percent_label(used, usage.context_window_tokens)),
+                format_number(used_tokens(usage)),
+                format_number(display_window(usage)),
+                percent_label(usage),
             ],
         ));
         output.push_str(&plain_usage_bar(usage, 40));
@@ -286,14 +302,9 @@ pub(super) fn render_context_plain(
 }
 
 fn plain_usage_bar(usage: &ContextUsageProjection, width: usize) -> String {
-    let total = usage.context_window_tokens;
-    if total == 0 {
+    let Some((input_width, output_width, free_width)) = segment_widths(usage, width) else {
         return "[N/A]".to_string();
-    }
-    let input = usage.input_tokens.min(total);
-    let output = usage.output_tokens.min(total.saturating_sub(input));
-    let free = total.saturating_sub(input.saturating_add(output));
-    let (input_width, output_width, free_width) = segment_widths(input, output, free, width);
+    };
     format!(
         "[{}{}{}]",
         "I".repeat(input_width),

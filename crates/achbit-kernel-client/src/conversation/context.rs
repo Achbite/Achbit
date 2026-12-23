@@ -26,6 +26,9 @@ pub struct ContextUsageProjection {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub context_window_tokens: u64,
+    /// Optional working budget below the physical context window.
+    #[serde(default, deserialize_with = "deserialize_present_field")]
+    pub context_target_tokens: Option<u64>,
     /// Reported subset of output_tokens; absent when the Provider does not supply it.
     #[serde(default, deserialize_with = "deserialize_present_field")]
     pub reasoning_output_tokens: Option<u64>,
@@ -252,6 +255,9 @@ impl SessionProjection {
                 || usage.sequence > self.revision
                 || usage.updated_at.is_empty()
                 || usage.context_window_tokens == 0
+                || usage
+                    .context_target_tokens
+                    .is_some_and(|target| target == 0 || target >= usage.context_window_tokens)
                 || usage
                     .reasoning_output_tokens
                     .is_some_and(|tokens| tokens > usage.output_tokens)
