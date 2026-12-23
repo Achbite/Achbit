@@ -1,19 +1,28 @@
 use std::{fs, path::Path};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as Item, Submenu};
 
-pub fn configured_language(config: &Path) -> Result<String, Box<dyn std::error::Error>> {
+pub(super) fn user_settings(
+    config: &Path,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let path = config.join("user/local/settings/user-settings.json");
     let settings: serde_json::Value = match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
         Err(error) => return Err(error.into()),
     };
-    Ok(if settings["workbench.language"] == "en-US" {
+    Ok(settings)
+}
+
+pub fn configured_language(config: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(settings_language(&user_settings(config)?).into())
+}
+
+pub(super) fn settings_language(settings: &serde_json::Value) -> &'static str {
+    if settings["workbench.language"] == "en-US" {
         "en-US"
     } else {
         "zh-CN"
     }
-    .into())
 }
 
 type Labels = Vec<(tauri::menu::MenuItemKind<tauri::Wry>, &'static str)>;
