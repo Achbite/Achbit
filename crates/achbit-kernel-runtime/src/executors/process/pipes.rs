@@ -11,11 +11,6 @@ fn set_pipe_nonblocking(reader: &impl AsRawFd, stream: &str) -> KernelResult<()>
     set_raw_fd_nonblocking(reader.as_raw_fd(), stream)
 }
 
-#[cfg(not(unix))]
-fn set_pipe_nonblocking(_reader: &impl Read, _stream: &str) -> KernelResult<()> {
-    Ok(())
-}
-
 /// Execute an already prepared CLI command. Kernel admission belongs to its caller.
 /// Plugins share the Shell runner's output, timeout and cancellation lifecycle.
 pub fn execute_cli_command(
@@ -104,7 +99,9 @@ pub(super) fn execute(
     let mut stop_process = |child: &mut Child| {
         let reaped = terminate_child(child).map(|_| ());
         #[cfg(windows)]
-        let descendants = process_job.terminate();
+        let descendants = process_job
+            .terminate()
+            .and_then(|()| process_job.wait_empty());
         #[cfg(all(unix, not(target_os = "macos")))]
         let descendants = terminate_remaining_process_group(child_id);
         #[cfg(target_os = "macos")]
@@ -137,8 +134,13 @@ pub(super) fn execute(
             .stderr
             .take()
             .ok_or_else(|| KernelError::Other("bash stderr pipe is unavailable".to_string()))?;
-        set_pipe_nonblocking(&stdout, "stdout")?;
-        set_pipe_nonblocking(&stderr, "stderr")?;
+        #[cfg(unix)]
+        {
+            set_pipe_nonblocking(&stdout, "stdout")?;
+            set_pipe_nonblocking(&stderr, "stderr")?;
+        }
+        #[cfg(windows)]
+        let (stdout, stderr) = (output::WindowsPipe(stdout), output::WindowsPipe(stderr));
         Ok((stdout, stderr))
     })();
     let (stdout, stderr) = match pipes {

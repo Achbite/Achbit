@@ -289,6 +289,11 @@ pub(super) fn spawn(
         trace.os_error("win32", error.raw_os_error());
         return Err(format!("Start LPAC Shell: {error}"));
     }
+    // The suspended child already owns its handles. Do not keep inheritable
+    // pipe ends open in the parent during token checks and ACL preparation.
+    drop(input_read);
+    drop(output_write);
+    drop(stderr_child);
     trace.process_reaped = Some(false);
     let process = Handle(info.hProcess);
     let thread = Handle(info.hThread);
@@ -315,9 +320,6 @@ pub(super) fn spawn(
         trace.os_error("win32", error.raw_os_error());
         return reject_suspended(process.0, format!("Resume LPAC Shell: {error}"), trace);
     }
-    drop(input_read);
-    drop(output_write);
-    drop(stderr_child);
     Ok(Child {
         process,
         job,

@@ -214,12 +214,8 @@ fn run(
                 .spawn(&command, terminal, trace)
                 .map_err(launch_error)?;
             let input = child.stdin.take();
-            let stdout =
-                Box::new(child.stdout.take().expect("LPAC stdout")) as Box<dyn Read + Send>;
-            let stderr = child
-                .stderr
-                .take()
-                .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>);
+            let stdout = output_pipe(child.stdout.take().expect("LPAC stdout"));
+            let stderr = child.stderr.take().map(output_pipe);
             (
                 Running::Lpac(child),
                 input,
@@ -235,8 +231,7 @@ fn run(
             let mut owner =
                 MxcTerminal::spawn(frame, &context.cancellation, trace).map_err(launch_error)?;
             let input = owner.child.stdin.take();
-            let output =
-                Box::new(owner.child.stdout.take().expect("ConPTY output")) as Box<dyn Read + Send>;
+            let output = output_pipe(owner.child.stdout.take().expect("ConPTY output"));
             (Running::MxcTerminal(owner), input, output, None, Vec::new())
         }
         #[cfg(feature = "windows-mxc")]
@@ -302,12 +297,17 @@ fn run(
         &context.cancellation,
     );
     let interrupt = !matches!(wait, Ok((_, false, false)));
-    if let Err(error) = child.stop(interrupt).map_err(KernelError::Other) {
+    let cleanup = child.stop(interrupt);
+    stop.store(true, AtomicOrdering::Release);
+    stdout.thread().unpark();
+    if let Some(reader) = &stderr {
+        reader.thread().unpark();
+    }
+    if let Err(error) = cleanup.map_err(KernelError::Other) {
         trace.at(Phase::Cleanup, "processTree");
         return shell_cleanup_failure(wait, error);
     }
     trace.reaped();
-    stop.store(true, AtomicOrdering::Release);
     let input_result = match input {
         Some(input) => input
             .join()
@@ -353,6 +353,10 @@ fn run(
         result.output["sandboxWarnings"] = warnings.into();
     }
     Ok(result)
+}
+
+fn output_pipe(pipe: fs::File) -> Box<dyn Read + Send> {
+    Box::new(output::WindowsPipe(pipe))
 }
 
 // A later failure must not erase a program exit, cancellation or archive.

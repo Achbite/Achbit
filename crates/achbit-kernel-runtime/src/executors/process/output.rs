@@ -79,6 +79,43 @@ pub(in crate::executors) struct CapturedOutput {
     pub(in crate::executors) truncated: bool,
 }
 
+/// The capture thread is the only reader. A duplicate write handle can outlive
+/// the process tree, so a blocking read waiting for EOF would also block quit.
+#[cfg(windows)]
+pub(super) struct WindowsPipe<R>(pub(super) R);
+
+#[cfg(windows)]
+impl<R: Read + std::os::windows::io::AsRawHandle> Read for WindowsPipe<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        use std::ptr::null_mut;
+        use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let mut available = 0;
+        // SAFETY: the pipe remains borrowed and only the byte count is requested.
+        if unsafe {
+            PeekNamedPipe(
+                self.0.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                &mut available,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        if available == 0 {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        let count = buffer.len().min(available as usize);
+        self.0.read(&mut buffer[..count])
+    }
+}
+
 pub(super) fn spawn_output_reader(
     mut reader: impl Read + Send + 'static,
     mut archive: fs::File,
