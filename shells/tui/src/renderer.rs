@@ -17,6 +17,7 @@ mod decisions;
 mod pet_picker;
 mod pickers;
 mod timeline;
+mod turn_navigation;
 mod welcome;
 use crate::app::TuiApp;
 use crate::document::Document;
@@ -47,6 +48,7 @@ use std::{
 pub struct Renderer {
     animation_started: Instant,
     transcript: RefCell<Option<TranscriptCache>>,
+    pub(crate) turn_navigation: std::cell::Cell<turn_navigation::TurnNavigation>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -70,6 +72,7 @@ impl Default for Renderer {
         Self {
             animation_started: Instant::now(),
             transcript: RefCell::new(None),
+            turn_navigation: Default::default(),
         }
     }
 }
@@ -178,6 +181,25 @@ pub(crate) fn working_indicator(app: &TuiApp, tick: usize) -> Option<String> {
             ],
         ),
     )
+}
+
+// Optional shortcuts may disappear, but a partial key combination is misleading.
+fn append_shortcuts(line: &mut String, hints: &str, width: u16) {
+    let mut available = usize::from(width).saturating_sub(Span::raw(line.as_str()).width());
+    for hint in hints
+        .split('·')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
+        let separator = if line.is_empty() { "" } else { " · " };
+        let needed = Span::raw(separator).width() + Span::raw(hint).width();
+        if needed > available {
+            break;
+        }
+        line.push_str(separator);
+        line.push_str(hint);
+        available -= needed;
+    }
 }
 
 fn clipped(text: &str, width: u16) -> String {
@@ -323,6 +345,7 @@ impl Renderer {
         } else {
             self.draw_header(frame, rows[0], app);
         }
+        let mut transcript_visible = false;
         if let Some(message) = app.startup_message.as_deref() {
             frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: false }), rows[1]);
         } else if app.context_open() {
@@ -333,6 +356,7 @@ impl Renderer {
             self.draw_todo(frame, rows[1], app);
         } else if !opening {
             self.draw_projection(frame, rows[1], app);
+            transcript_visible = rows[1].width > 1 && rows[1].height > 0;
         }
         if !decision.is_empty() {
             frame.render_widget(
@@ -359,7 +383,14 @@ impl Renderer {
                 }
             })
         });
+        let mut controls = rows[3];
         if let Some(label) = dock {
+            let used = Span::raw(label.as_str())
+                .width()
+                .saturating_add(2)
+                .min(usize::from(controls.width)) as u16;
+            controls.x += used;
+            controls.width -= used;
             frame.render_widget(
                 Paragraph::new(clipped(&label, rows[3].width)).style(Style::default().fg(
                     match run.map(|r| r.status.as_str()) {
@@ -408,6 +439,23 @@ impl Renderer {
                 ),
                 area,
             );
+        }
+        self.turn_navigation.set(Default::default());
+        if transcript_visible
+            && app.initialized()
+            && !app.command_picker_open()
+            && !app.plugin_picker_open()
+            && !app.model_picker_open()
+            && !app.agent_picker_open()
+            && !app.session_picker_open()
+            && app.appearance.picker.is_none()
+            && !app.approval_menu.open()
+            && app.search_query().is_none()
+        {
+            self.draw_navigation(frame, rows[1], controls, app);
+        }
+        if self.turn_navigation.get().count == 0 {
+            app.turn_selection.set(None);
         }
         self.draw_footer(frame, rows[5], app, opening);
     }
@@ -532,13 +580,13 @@ impl Renderer {
         };
         // Keep the current status (including errors) visible before optional metrics.
         metrics.insert(0, app.status().to_string());
-        metrics.push(hint.to_string());
-        let footer = metrics
+        let mut footer = metrics
             .iter()
             .filter(|part| !part.is_empty())
             .map(String::as_str)
             .collect::<Vec<_>>()
             .join(" · ");
+        append_shortcuts(&mut footer, hint, area.width);
         frame.render_widget(
             Paragraph::new(clipped(&footer, area.width))
                 .style(Style::default().fg(Color::DarkGray)),
@@ -913,7 +961,12 @@ impl Renderer {
                 }
                 title.push(' ');
             } else {
-                title.push_str(language.text("tui.inputPluginHint"));
+                append_shortcuts(
+                    &mut title,
+                    language.text("tui.inputPluginHint"),
+                    area.width.saturating_sub(3),
+                );
+                title.push(' ');
             }
         } else {
             title.push_str(&language.format(
@@ -963,7 +1016,10 @@ impl Renderer {
             ),
             inner,
         );
-        if !app.approval_menu.open() && app.appearance.picker.is_none() {
+        if !app.approval_menu.open()
+            && app.appearance.picker.is_none()
+            && app.turn_selection.get().is_none()
+        {
             frame.set_cursor_position((
                 inner.x + (column as u16).min(inner.width - 1),
                 inner.y + (row - start) as u16,

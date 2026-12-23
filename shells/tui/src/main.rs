@@ -29,7 +29,7 @@ use app::{TuiApp, TuiHostOptions};
 use crossterm::{
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event as CrosstermEvent, KeyEventKind, MouseEventKind,
+        Event as CrosstermEvent, KeyEventKind, MouseButton, MouseEventKind,
     },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
@@ -411,6 +411,9 @@ async fn run_terminal(mut app: TuiApp) -> io::Result<()> {
                 }
                 CrosstermEvent::Mouse(mouse) => {
                     match mouse.kind {
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            app.turn_click(mouse.column, mouse.row)
+                        }
                         MouseEventKind::ScrollUp => app.scroll_lines(false, 4),
                         MouseEventKind::ScrollDown => app.scroll_lines(true, 4),
                         _ => {}

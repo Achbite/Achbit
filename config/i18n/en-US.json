@@ -6,6 +6,9 @@
   "messages": {
     "shell.labelValue": "{0}: {1}",
     "shell.pluginProblem": "{0}: {1} ({2})",
+    "tui.turnNavigationHint": "↑↓ Select · Enter jump · Esc close",
+    "tui.latestTurn": "Latest",
+    "tui.turnNavigation": "Navigate",
     "tui.modelPickerHeading": "{0}:\n",
     "tui.pluginSeparator": "; ",
     "error.command_rule_denied": "A command rule blocked this action.",

@@ -477,3 +477,126 @@ fn plugin_picker_keeps_ninth_and_wrapped_selection_visible_and_selectable() {
     );
     assert_eq!(app.input(), "@Plugin 09 ");
 }
+
+fn navigation_app(lang: Language) -> TuiApp {
+    let mut app = test_app();
+    app.initialized = true;
+    app.host.language = lang;
+    app.push_input_text("keep draft");
+    let mut projection = waiting_projection("pendingPlan", serde_json::Value::Null);
+    projection.run.as_mut().unwrap().status = "completed".into();
+    for turn in 1..=12 {
+        let message_id = format!("message:{turn}");
+        projection.messages.push(
+            serde_json::from_value(json!({
+                "messageId":message_id, "sequence":turn, "role":"user",
+                "content":format!("Q-{turn:02}\n{}", "调整导航布局 ".repeat(12)),
+                "createdAt":"now", "filesystemReferences":[], "pluginSelections":[]
+            }))
+            .unwrap(),
+        );
+        projection.timeline.push(serde_json::from_value(json!({
+            "kind":"message","timelineId":format!("item:{turn}"),"messageId":message_id,"sequence":turn
+        })).unwrap());
+    }
+    app.projection = Some(projection);
+    app
+}
+
+#[tokio::test]
+async fn turn_navigation_jumps_to_visual_rows_and_restores_live_follow() {
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    for language in [Language::EnUs, Language::ZhCn] {
+        let mut app = navigation_app(language);
+        let latest = screen_rows(&app, 80, 23).join("\n");
+        assert!(latest.contains("F3") && !latest.contains("F6"), "{latest}");
+        app.terminal_key(key(KeyCode::F(3)), 74).await;
+        app.terminal_key(key(KeyCode::Home), 74).await;
+        app.terminal_key(key(KeyCode::Down), 74).await;
+        app.pasted("not editor input");
+        let menu = screen_rows(&app, 36, 16).join("\n");
+        assert!(menu.contains("2. Q-02"), "{menu}");
+        app.terminal_key(key(KeyCode::Enter), 30).await;
+        let first = screen_rows(&app, 36, 16);
+        assert!(first[2].contains("Q-02"), "{first:?}");
+        assert!(first
+            .iter()
+            .any(|line| line.contains("F6") && line.contains(language.text("tui.turnComplete"))));
+        app.terminal_key(key(KeyCode::F(3)), 30).await;
+        app.terminal_key(key(KeyCode::Esc), 30).await;
+        assert_eq!(screen_rows(&app, 36, 16), first);
+        app.terminal_key(key(KeyCode::F(6)), 30).await;
+        assert_eq!(screen_rows(&app, 80, 23).join("\n"), latest);
+        assert_eq!(app.input(), "keep draft");
+        assert_eq!(app.transcript_scroll.get(), None);
+    }
+}
+
+#[test]
+fn turn_navigation_clicks_use_the_current_frame_and_ignore_covered_controls() {
+    fn at(lines: &[String], text: &str) -> (u16, u16) {
+        lines
+            .iter()
+            .enumerate()
+            .find_map(|(row, line)| {
+                let (before, _) = line.split_once(text)?;
+                Some((ratatui::text::Span::raw(before).width() as u16, row as u16))
+            })
+            .unwrap_or_else(|| panic!("missing {text} in {lines:?}"))
+    }
+    for language in [Language::ZhCn, Language::EnUs] {
+        let mut app = navigation_app(language);
+        let bottom = screen_rows(&app, 92, 24);
+        let (x, y) = at(&bottom, "F3");
+        app.turn_click(x, y);
+        app.scroll_lines(false, 4);
+        assert_eq!(app.turn_selection.get(), Some(10));
+        assert_eq!(app.transcript_scroll.get(), None);
+        let menu = screen_rows(&app, 92, 24);
+        at(&menu, "› 11. Q-11");
+        // Select a turn above the final viewport so a jump detaches from the live tail.
+        for _ in 0..7 {
+            app.scroll_lines(false, 4);
+        }
+        let menu = screen_rows(&app, 92, 24);
+        let (x, y) = at(&menu, "› 4. Q-04");
+        app.turn_click(x, y);
+        let reading = screen_rows(&app, 92, 24);
+        assert!(reading[2].contains("Q-04"), "{reading:?}");
+        let (x, y) = at(&reading, "F6");
+        let position = app.transcript_scroll.get();
+        assert!(position.is_some());
+        app.appearance.picker = Some(app.appearance.pet);
+        assert!(!screen_rows(&app, 92, 24).join("\n").contains("F6"));
+        app.turn_click(x, y);
+        assert_eq!(app.transcript_scroll.get(), position);
+        app.appearance.picker = None;
+        let narrow = screen_rows(&app, 36, 16);
+        app.turn_click(x, y);
+        assert_eq!(screen_rows(&app, 36, 16), narrow);
+        let (x, y) = at(&narrow, "F6");
+        app.turn_click(x, y);
+        assert_eq!(app.transcript_scroll.get(), None);
+        assert_eq!(screen_rows(&app, 92, 24), bottom);
+        assert_eq!(app.input(), "keep draft");
+    }
+}
+
+#[test]
+fn turn_navigation_keeps_shortcuts_complete_in_narrow_windows() {
+    for language in [Language::ZhCn, Language::EnUs] {
+        let mut app = navigation_app(language);
+        screen_rows(&app, 80, 20);
+        app.scroll_content(false);
+        for width in 24..=88 {
+            let rows = screen_rows(&app, width, 16);
+            let dock = &rows[11];
+            assert!(dock.contains(language.text("tui.turnComplete")), "{dock}");
+            assert!(dock.contains("F6"), "{dock}");
+            assert!(!dock.contains("F…"), "{dock}");
+            let input = &rows[12];
+            assert!(!input.contains('…'), "width {width}: {input}");
+        }
+    }
+}
