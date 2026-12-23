@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { findReactElement, loadGuiModule } from './gui-projection-contract.mjs';
+import { findReactElement, loadGuiModule, loadGuiModules } from './gui-projection-contract.mjs';
 
 test('closed thumbnails mount no full image or modal controls; the open viewer uses the same source', async t => {
   const { ImageReview } = await loadGuiModule(t, '/src/components/local-agent/ImageReview.tsx');
@@ -15,7 +15,8 @@ test('closed thumbnails mount no full image or modal controls; the open viewer u
 });
 
 test('open viewers retain fit, zoom, close and native dismissal for intrinsic and decoded images', async t => {
-  const { ImageReviewDialog } = await loadGuiModule(t, '/src/components/local-agent/ImageReview.tsx');
+  const [{ ImageReviewDialog }, { CloseButton }] = await loadGuiModules(t, [
+    '/src/components/local-agent/ImageReview.tsx', '/src/ui-components/CloseButton.tsx']);
   const props = { source: 'blob:loaded-image', alt: 'Rendered chart' };
   for (const intrinsicSize of [undefined, { width: 500, height: 4200 }]) {
     const calls = [];
@@ -33,7 +34,12 @@ test('open viewers retain fit, zoom, close and native dismissal for intrinsic an
     for (const label of [/^(Zoom in|放大图片)$/, /^(Zoom out|缩小图片)$/]) assert.equal(button(label).props.disabled, true);
     dialog.props.onClick({ target: {}, currentTarget: element });
     assert.deepEqual(calls, [], 'content clicks do not dismiss');
-    button(/^(Close image|关闭图片)$/).props.onClick();
+    const close = findReactElement(dialog, node => node.type === CloseButton);
+    assert.match(close.props['aria-label'], /^(Close image|关闭图片)$/u);
+    const dismiss = [...html.matchAll(/<button\b[^>]*aria-label="(?:Close image|关闭图片)"[^>]*>/gu)];
+    assert.equal(dismiss.length, 1, 'one native image close action');
+    assert.doesNotMatch(dismiss[0][0], /\bdisabled\b/u);
+    close.props.onClick();
     dialog.props.onClick({ target: element, currentTarget: element });
     dialog.props.onCancel({ stopPropagation: () => calls.push('cancel') });
     dialog.props.onClose();

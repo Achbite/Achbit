@@ -7,7 +7,7 @@ import { useConversationHost, type ConversationHost } from './ConversationHost';
 import { useConversationRowState } from './ConversationVirtualRow';
 import { ImageReview } from './ImageReview';
 import { loadComposerImage } from './ComposerImageAttachment';
-import { browserAnnotationCapture } from './browserReview';
+import { browserAnnotationCapture, browserAnnotationComment } from './browserReview';
 import { FileAttachmentCard } from './FileAttachmentCard';
 import { isImageAttachment, retainedAttachment } from './attachmentPreview';
 
@@ -15,13 +15,14 @@ type Identity = Readonly<Record<`data-ui-${string}`, string>>;
 const isAnnotation = (reference: FilesystemReference) => reference.kind === 'file'
   && reference.source === 'pastedText' && ['浏览器批注', 'Browser annotation', '文件批注', 'File annotation', '对话批注', 'Conversation annotation'].includes(reference.displayName);
 
-type AttachmentImage = { kind: 'text' } | { kind: 'image'; url: string; release?(): void };
+type AttachmentImage = { kind: 'text' } | { kind: 'image'; url: string; comment?: string; release?(): void };
 
 /** Read through the message's resource handles, never through the quoted capture path. */
 export async function loadMessageAttachmentImage(sessionId: string, reference: FilesystemReference,
   references: FilesystemReference[], host: ConversationHost, signal: AbortSignal): Promise<AttachmentImage> {
   signal.throwIfAborted();
   let capture = reference;
+  let comment: string | undefined;
   if (isAnnotation(reference)) {
     if (!['浏览器批注', 'Browser annotation'].includes(reference.displayName)) return { kind: 'text' };
     const text = await host.resources.readResourceReference(sessionId,
@@ -30,8 +31,9 @@ export async function loadMessageAttachmentImage(sessionId: string, reference: F
     const associated = browserAnnotationCapture(text.content, references);
     if (!associated) return { kind: 'text' };
     capture = associated;
+    comment = browserAnnotationComment(text.content);
   }
-  return { kind: 'image', ...await loadComposerImage({ sessionId, workspaceId: capture.workspaceId, logicalPath: capture.logicalPath }, host, signal) };
+  return { kind: 'image', comment, ...await loadComposerImage({ sessionId, workspaceId: capture.workspaceId, logicalPath: capture.logicalPath }, host, signal) };
 }
 
 function AttachmentPreview({ sessionId, reference, references, language, label, identity, onOpen }: {
@@ -65,7 +67,14 @@ function AttachmentPreview({ sessionId, reference, references, language, label, 
   }, [host, key, error, setFailure]);
   const current = result?.key === key ? result : null;
   const className = label ? 'local-agent__message-note' : 'local-agent__message-image';
-  const note = label ? <><UiIcon name="compose" size={12} /><span>{label}</span></> : undefined;
+  const loaded = current?.image.kind === 'image' ? current.image : undefined;
+  const url = loaded?.url;
+  const decodeError = () => { setResult(null); setFailure({ key, reason: t(language, 'content.image.decodeError') }); };
+  const note = label ? <>
+    {url ? <img className="annotation-thumbnail" src={url} alt="" decoding="async" onError={decodeError} />
+      : <UiIcon name="compose" size={12} />}
+    <span>{label}</span>
+  </> : undefined;
   if (current?.image?.kind === 'text') return <Button {...identity} size="compact" className={className}
     title={reference.displayName} onClick={onOpen}>{note}</Button>;
   if (error !== undefined) return <details className="local-agent__attachment-unavailable">
@@ -74,11 +83,15 @@ function AttachmentPreview({ sessionId, reference, references, language, label, 
     <Button size="compact" onClick={() => setFailure(null)}>{t(language, 'conversation.messageAttachments.retryPreview')}</Button>
     <Button {...identity} size="compact" onClick={onOpen}>{t(language, 'conversation.messageAttachments.openOriginalReference')}</Button>
   </details>;
-  const url = current?.image.kind === 'image' ? current.image.url : undefined;
-  const decodeError = () => { setResult(null); setFailure({ key, reason: t(language, 'content.image.decodeError') }); };
   // The visibility queue has already scheduled the read. Decode immediately, even in a narrow rail.
   const preview = <ImageReview lightbox triggerRef={trigger} triggerIdentity={identity} source={url} alt={label ?? reference.displayName}
-    className={className} title={label ?? reference.displayName} onError={decodeError}>
+    className={className} title={label ?? reference.displayName} onError={decodeError}
+    renderCaption={label ? close => <>
+      {loaded?.comment && <span dir="auto">{loaded.comment}</span>}
+      <Button {...identity} size="compact" onClick={() => { close(); onOpen(); }}>
+        {t(language, 'conversation.messageAttachments.openOriginalReference')}
+      </Button>
+    </> : undefined}>
     {note ?? (url ? <img src={url} alt={reference.displayName} decoding="async" onError={decodeError} /> : <UiIcon name="artifact" size={14} />)}
   </ImageReview>;
   return note ? preview : <div className="local-agent__message-image-slot">{preview}</div>;

@@ -4,6 +4,50 @@ use achbit_kernel_client::{HttpKernelClient, KernelClientConfig};
 use ratatui::{backend::TestBackend, Terminal};
 
 #[test]
+fn context_target_keeps_overflow_visible_in_both_terminal_views() {
+    let mut value = crate::conversation_input::fixtures::projection_value();
+    value["contextUsage"] = serde_json::json!({
+        "providerRequestId": "request:current", "providerRuntimeRef": "runtime:current",
+        "runId": "run:test", "sequence": 1, "updatedAt": "now",
+        "inputTokens": 500_000, "outputTokens": 100_000, "contextWindowTokens": 1_000_000
+    });
+    let render = |sample| {
+        let projection = serde_json::from_value(sample).unwrap();
+        let lines = context_lines(Language::EnUs, Some(&projection), 12);
+        let mut plain = String::new();
+        render_context_plain(Language::EnUs, &mut plain, &projection);
+        assert_eq!(lines[0].to_string(), plain.lines().next().unwrap());
+        (lines, plain)
+    };
+    let (legacy, plain) = render(value.clone());
+    assert!(plain.contains("600,000 / 1,000,000 Token · 60.0%"));
+    assert!(legacy[2].to_string().contains("free 400,000"));
+
+    value["contextUsage"]["contextTargetTokens"] = serde_json::json!(512_000);
+    let (over, plain) = render(value.clone());
+    assert!(plain.contains("600,000 / 512,000 Token · 117.2%"));
+    assert_eq!(over[1].spans[1].content, "██");
+    assert!(over[1].spans[2].content.is_empty());
+    assert!(over[2].to_string().contains("free 0"));
+    assert_eq!(
+        plain.lines().nth(1).unwrap(),
+        format!("[{}{}]", "I".repeat(33), "O".repeat(7))
+    );
+
+    value["contextUsage"]["outputTokens"] = serde_json::json!(0);
+    for (tokens, expected) in [
+        (1, "<1%"),
+        (511_999, ">99%"),
+        (512_000, "100.0%"),
+        (512_001, ">100%"),
+    ] {
+        value["contextUsage"]["inputTokens"] = serde_json::json!(tokens);
+        let (lines, _) = render(value.clone());
+        assert!(lines[0].to_string().ends_with(expected), "{tokens}");
+    }
+}
+
+#[test]
 fn tool_details_keep_the_server_name_while_the_timeline_stays_compact() {
     let message = "MCP server docs-{0} timed out after 30 seconds.";
     let activity = serde_json::from_value(serde_json::json!({

@@ -22,7 +22,8 @@
 }
 .selection-review-editor:focus-within { border-color: var(--ac-border-strong); }
 .selection-review-editor:has(textarea:focus-visible) {
-  outline: 2px solid color-mix(in srgb, var(--ac-foreground) 11%, transparent);
+  border-color: color-mix(in srgb, var(--ac-accent) 76%, var(--ac-surface-raised));
+  outline: 2px solid color-mix(in srgb, var(--ac-accent) 20%, transparent);
 }
 .selection-review-editor [type='submit'] {
   --ac-accent: var(--ac-foreground-strong);

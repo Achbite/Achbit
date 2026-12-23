@@ -7,8 +7,8 @@ import { projectText } from './projectView';
 import { useInterfaceReloadGuard } from '../../services/interfaceReload';
 import './projectEditor.css';
 
-export function Editor({ title, titleHelp, children, language, draft, submit, submitLabel, onClose, onSave }: { language: UiLanguage; onClose(): void; onSave(): void;
-  title: string; titleHelp?: ReactNode; children: ReactNode; draft: unknown; submitLabel?: string; submit(): Promise<unknown>;
+export function Editor({ title, titleHelp, step, children, language, draft, submit, submitLabel, onClose, onSave }: { language: UiLanguage; onClose(): void; onSave(): void;
+  title: string; titleHelp?: ReactNode; step?: string; children: ReactNode; draft: unknown; submitLabel?: string; submit(): Promise<unknown>;
 }) {
   const tr = projectText(language);
   const titleId = useId();
@@ -22,7 +22,7 @@ export function Editor({ title, titleHelp, children, language, draft, submit, su
   useLayoutEffect(() => {
     // ModalDialog opens in its layout effect. React's mount-time autoFocus runs while it is still closed.
     form.current?.querySelector<HTMLElement>('[data-editor-focus]')?.focus({ preventScroll: true });
-  }, []);
+  }, [step]);
   async function handleSubmit(event: FormEvent) {
     event.preventDefault(); if (busy) return;
     setBusy(true); setError('');

@@ -441,7 +441,10 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
       content: () => <RichContentScope.Provider value={row.item?.type === 'message' || row.item?.type === 'narrative' || row.draft?.type === 'text'
         ? { sessionId: sessionKey, rowKey: row.key, contentKey: 'body' } : null}>{renderRow(row)}</RichContentScope.Provider>,
     }));
-    if (current && !displaySettled) rows.push({ key: `${round.key}:provider-status`, sequence: undefined, process: !answering, required: false, live: true, content: () => providerStatus });
+    // Recovery, cleanup and cancellation have one persistent status below the transcript.
+    if (current && !displaySettled && (runView?.run?.status === 'running' || runView?.run?.status === 'waiting')) {
+      rows.push({ key: `${round.key}:provider-status`, sequence: undefined, process: !answering, required: false, live: true, content: () => providerStatus });
+    }
     const changeActivities = displaySettled || terminal
       ? roundChangeActivities(content, round.runId)
       : [];

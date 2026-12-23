@@ -2,7 +2,7 @@ import { showContentDialog } from '../shared/interactionFocus';
 import { ContentImageSave } from './ContentImageSave';
 import { Button, CloseButton } from '../../ui-components';
 import { readContentImage, type ContentImage } from './contentImage';
-import { useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
+import { useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import { t } from '../../i18n';
 import { useUiLanguage } from '../../useUiLanguage';
 import { bindViewerZoom, captureZoomAnchor, centeredZoom, restoreZoomAnchor, type ZoomPoint } from './viewerZoom';
@@ -11,6 +11,7 @@ import './imageReview.css';
 
 type ImageReviewProps = {
   lightbox?: boolean;
+  renderCaption?(close: () => void): ReactNode;
   createImage?(signal: AbortSignal): Promise<ContentImage>;
   triggerIdentity?: Readonly<Record<`data-ui-${string}`, string>>;
   source?: string; alt: string; children?: ReactNode; className?: string; imageClassName?: string;
@@ -21,7 +22,7 @@ type ImageReviewProps = {
 };
 
 /** Keep the thumbnail and its native dialog paired. Mount the full viewer only while open. */
-export function ImageReview({ lightbox, source, alt, triggerIdentity, onContextMenu, children, className = '', imageClassName, title, onError, onThumbnailReady, intrinsicSize, triggerRef, hideTrigger, thumbnailPending = false, createImage }: ImageReviewProps) {
+export function ImageReview({ lightbox, renderCaption, source, alt, triggerIdentity, onContextMenu, children, className = '', imageClassName, title, onError, onThumbnailReady, intrinsicSize, triggerRef, hideTrigger, thumbnailPending = false, createImage }: ImageReviewProps) {
   const language = useUiLanguage();
   const [open, setOpen] = useState(false);
   const frameless = !className && typeof navigator !== 'undefined' && /Win/.test(navigator.platform);
@@ -32,13 +33,13 @@ export function ImageReview({ lightbox, source, alt, triggerIdentity, onContextM
       onClick={() => setOpen(true)}>
       {children ?? <img className={imageClassName} src={source} alt={alt} width={intrinsicSize?.width} height={intrinsicSize?.height} loading="lazy" decoding="async" onLoad={onThumbnailReady ? event => onThumbnailReady(event.currentTarget) : undefined} onError={onError} />}
     </button>
-    <ImageReviewDialog lightbox={lightbox} open={open && !!source} source={source} alt={alt} intrinsicSize={intrinsicSize}
+    <ImageReviewDialog lightbox={lightbox} renderCaption={renderCaption} open={open && !!source} source={source} alt={alt} intrinsicSize={intrinsicSize}
       onError={onError} createImage={createImage} onClose={() => setOpen(false)} />
   </>;
 }
 
-export function ImageReviewDialog({ lightbox, open, source, alt, intrinsicSize, createImage, onError, onClose }:
-  Pick<ImageReviewProps, 'lightbox' | 'source' | 'alt' | 'intrinsicSize' | 'createImage' | 'onError'> & { open: boolean; onClose(): void }) {
+export function ImageReviewDialog({ lightbox, renderCaption, open, source, alt, intrinsicSize, createImage, onError, onClose }:
+  Pick<ImageReviewProps, 'lightbox' | 'renderCaption' | 'source' | 'alt' | 'intrinsicSize' | 'createImage' | 'onError'> & { open: boolean; onClose(): void }) {
   const language = useUiLanguage();
   const dialog = useRef<HTMLDialogElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -78,8 +79,13 @@ export function ImageReviewDialog({ lightbox, open, source, alt, intrinsicSize, 
     if (ready) return bindViewerZoom(viewport.current!, 'direct', gestureZoom);
   }, [ready, source]);
   const resetFit = () => { anchor.current = centeredZoom; setZoom(null); };
+  const dialogSize = size && size.width > 0 && size.height > 0 ? {
+    width: Math.max(520, size.width + 42),
+    '--image-width': size.width + 'px',
+    '--image-proportion': size.height / size.width,
+  } as CSSProperties : undefined;
   return (
-    <dialog ref={dialog} className="conversation-viewer-dialog conversation-image-review__dialog" data-lightbox={lightbox || undefined} aria-label={alt || t(language, 'content.image.expand')}
+    <dialog ref={dialog} style={dialogSize} className="conversation-viewer-dialog conversation-image-review__dialog" data-lightbox={lightbox || undefined} aria-label={alt || t(language, 'content.image.expand')}
       onClose={() => { drag.current = null; resetFit(); onClose(); }}
       onCancel={event => event.stopPropagation()}
       onClick={event => {
@@ -102,9 +108,7 @@ export function ImageReviewDialog({ lightbox, open, source, alt, intrinsicSize, 
             disabled={scale === null || scale >= maxScale} onClick={() => changeZoom(1.25)}>+</button>
           <Button aria-pressed={zoom === null} onClick={resetFit}>{t(language, 'content.image.fit')}</Button>
         </div>
-        {lightbox ? <CloseButton className="conversation-image-review__close" aria-label={t(language, 'content.image.close')} onClick={() => dialog.current?.close()} />
-          : <button type="button" className="conversation-image-review__close" aria-label={t(language, 'content.image.close')} onClick={() => dialog.current?.close()}>
-              {t(language, 'content.image.close')}</button>}
+        <CloseButton className="conversation-image-review__close" aria-label={t(language, 'content.image.close')} onClick={() => dialog.current?.close()} />
       </div>
       <div ref={viewport} className="conversation-image-review__scroll" tabIndex={0} data-pannable={fit !== null && scale !== null && scale > fit || undefined}
         onPointerDown={event => {
@@ -122,7 +126,10 @@ export function ImageReviewDialog({ lightbox, open, source, alt, intrinsicSize, 
         <div className="conversation-image-review__canvas"><img ref={fullImage} src={source} alt={alt} onError={onError} draggable={false}
           onLoad={event => setImageSize({ source, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
           style={size && scale !== null ? { width: size.width * scale, height: size.height * scale } : undefined} /></div>
-      </div></>}
+      </div>
+      {renderCaption && <div className="conversation-image-review__caption">
+        {renderCaption(() => dialog.current?.close())}
+      </div>}</>}
     </dialog>
   );
 }

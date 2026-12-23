@@ -122,14 +122,14 @@ test('pending approvals sit above the ordinary input and preserve its separate d
   const run = renderToStaticMarkup(createElement(ConversationComposer, { language: 'zh-CN', composer: { ...composer,
     pendingApproval: { ...composer.pendingApproval, preview: runPreview },
   }, uiActionError: null }));
-  assert.match(run, /title="本会话允许 Host Shell"[^>]*>允许本会话<\/button>/);
+  assert.match(run, /<button[^>]*data-ui-action="composer.decision.allow-session"[^>]*aria-label="本会话允许 Host Shell" title="本会话允许 Host Shell"[^>]*>本会话允许<\/button>/);
   assert.match(run, /aria-label="仅允许本次" aria-keyshortcuts="Enter"/);
-  assert.match(run, /title="本次任务允许 Host Shell"[^>]*>本次任务允许 Host Shell<\/button>/);
+  assert.match(run, /<button[^>]*data-ui-action="composer.decision.allow-host-run"[^>]*aria-label="本次任务允许 Host Shell" title="本次任务允许 Host Shell"[^>]*>本任务允许<\/button>/);
   assert.doesNotMatch(run, /<option value="(?:runCommand|sessionHostShell)"/);
   const perCall = renderToStaticMarkup(createElement(ConversationComposer, { language: 'zh-CN', composer: { ...composer,
     pendingApproval: { ...composer.pendingApproval, preview: { ...runPreview, authorizationScopes: [] } },
   }, uiActionError: null }));
-  assert.doesNotMatch(perCall, /允许本轮|允许本会话/);
+  assert.doesNotMatch(perCall, /允许本轮|允许本会话|本会话允许|本任务允许|composer\.decision\.allow-(?:host-run|session)/);
   assert.match(perCall, /aria-label="仅允许本次" aria-keyshortcuts="Enter"/);
   const { emptySessionState, projectSession } = await import('../../../session-core/dist/index.js');
   const wire = projectSession(emptySessionState('session:browser-wire'));
@@ -171,14 +171,23 @@ test('questions use a dedicated answer and Plan revisions retain one primary act
       language: 'zh-CN', composer: { ...base, ...decision }, uiActionError: null,
     }));
     assert.equal((html.match(/<textarea\b/g) ?? []).length, decision.pendingPlan ? 1 : 2);
+    const primary = html.match(/<button\b[^>]*data-ui-action="composer\.controls\.submit"[^>]*>/g) ?? [];
+    assert.equal(primary.length, 1);
+    assert.match(primary[0], decision.pendingPlan ? /aria-label="提交修改意见"/ : /aria-label="发送"/);
+    const replies = html.match(/<button\b[^>]*data-ui-action="composer\.question\.submit"[^>]*>/g) ?? [];
+    assert.equal(replies.length, decision.pendingInteraction ? 1 : 0);
     if (decision.pendingInteraction) {
       assert.match(html, /问题的回答<\/textarea>[\s\S]*保留构建配置<\/textarea>/);
+      assert.equal((html.match(/<textarea\b[^>]*aria-label="回答"/g) ?? []).length, 1);
       assert.equal((html.match(/<button[^>]+type="submit"/g) ?? []).length, 1);
-      assert.match(html, /aria-label="发送"/);
+      assert.match(replies[0], /type="submit"/);
+      assert.match(replies[0], /aria-label="回答"/);
+      assert.match(html, /<button[^>]*data-ui-action="composer\.question\.close"[^>]*aria-label="跳过"[^>]*>跳过<\/button>/);
+    } else {
+      assert.match(html, /aria-label="关闭方案确认"/);
     }
     const primaryLabel = decision.pendingPlan ? '提交修改意见' : '回答';
-    assert.equal(html.split(`aria-label="${primaryLabel}"`).length - 1, 1);
-    assert.match(html, /aria-label="关闭(?:方案确认|问题)"/);
+    assert.equal((html.match(/<button\b[^>]*>/g) ?? []).filter(tag => tag.includes(`aria-label="${primaryLabel}"`)).length, 1);
     assert.match(html, /保留构建配置<\/textarea>/);
     assert.doesNotMatch(html, /aria-label="停止当前运行"/);
     const secondary = decision.pendingPlan ? '<span>取消并停止</span>' : 'title="跳过"';

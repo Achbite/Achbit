@@ -154,34 +154,139 @@ try {
     const trigger = '.achbit-session-model__selector';
     for (const control of ['default', 'segments']) {
       await navigate('model-panel', control === 'default' ? {} : { control });
+      await evaluate(`document.addEventListener('transitionstart', event => {
+        if (event.target.matches('.achbit-session-model__menu') && event.propertyName === 'opacity')
+          window.modelEntering = true;
+      })`);
       await click(trigger);
+      await until("getComputedStyle(document.querySelector('.achbit-session-model__menu')).opacity === '1'");
       const result = await evaluate(`({
+        entered: window.modelEntering === true,
         range: !!document.querySelector('.achbit-reasoning-slider input[type=range]'),
         buttons: document.querySelectorAll('.achbit-session-model__efforts [role=radio]').length,
         checked: document.querySelectorAll('.achbit-session-model__efforts [aria-checked=true]').length,
         effort: window.__modelPanel.snapshot().effort, writes: window.__modelPanel.snapshot().writes.length
       })`);
       const valid = control === 'default' ? result.range && !result.buttons : !result.range && result.buttons === 3 && result.checked === 1;
-      await record('reasoning-composer-' + control, result, valid && result.effort === 'high' && result.writes === 0);
+      await record('reasoning-composer-' + control, result, result.entered && valid && result.effort === 'high' && result.writes === 0);
     }
     for (const effort of ['high', 'max']) {
       await navigate('model-panel', { control: 'slider' });
       await click(trigger);
       if (effort === 'max') {
-        await evaluate("document.querySelector('.achbit-reasoning-slider input').focus()");
+        await evaluate(`(() => {
+          window.sliderImpacts = 0;
+          document.addEventListener('animationstart', event => {
+            if (event.animationName === 'achbit-reasoning-splash') window.sliderImpacts++;
+          });
+          document.querySelector('.achbit-reasoning-slider input').focus();
+        })()`);
         await key('End');
+        await until('window.sliderImpacts === 1');
       }
       await until(`window.__modelPanel.snapshot().effort === '${effort}'`);
       const layer = effort === 'max' ? '[data-energized]' : '[data-flowing]';
       const rates = `document.querySelector('.achbit-reasoning-slider${layer}')?.getAnimations({subtree:true}).map(animation => animation.playbackRate)`;
       await click('.achbit-session-model__subagents');
       await until(`${rates}?.some(rate => rate > 0 && rate < 1)`);
+      const reversal = await evaluate(`(async () => {
+        const panel = document.querySelector('.achbit-session-model__menu');
+        const button = document.querySelector('.achbit-session-model__selector');
+        const track = panel.querySelector('.achbit-reasoning-slider');
+        const motion = track.getAnimations({subtree:true}).find(a => a.playbackRate > 0 && a.playbackRate < 1);
+        const before = motion.currentTime;
+        button.click();
+        await new Promise(requestAnimationFrame);
+        const closing = panel.inert;
+        button.click();
+        await new Promise(requestAnimationFrame);
+        return { closing, resumed: panel.isConnected && !panel.inert &&
+          track.getAnimations({subtree:true}).includes(motion) && motion.currentTime > before };
+      })()`);
+      await record('reasoning-slider-reverse-' + effort, reversal, reversal.closing && reversal.resumed);
       await click(trigger);
+      await until("!document.querySelector('.achbit-session-model__menu')");
       await click(trigger);
       const reopenedRates = await evaluate(rates);
       const writes = await evaluate("window.__modelPanel.snapshot().writes.filter(write => write.type === 'session.subagent-settings.set').length");
       await record('reasoning-slider-reopen-' + effort, { reopenedRates, writes },
         reopenedRates?.length > 0 && reopenedRates.every(rate => rate === 1) && writes === 1);
+      const beforeClose = await evaluate(`(async () => {
+        const panel = document.querySelector('.achbit-session-model__menu');
+        await Promise.all(panel.getAnimations().map(a => a.finished));
+        const track = panel.querySelector('.achbit-reasoning-slider');
+        const motion = track.getAnimations({subtree:true}).find(a => a instanceof CSSAnimation);
+        document.addEventListener('pointerdown', () => {
+          const start = motion.currentTime;
+          const exit = window.modelExit = { dismissed: true, fading: false, continued: true };
+          requestAnimationFrame(function sample() {
+            if (!panel.isConnected) return;
+            const style = getComputedStyle(panel);
+            exit.dismissed &&= panel.inert && style.pointerEvents === 'none' &&
+              document.querySelector('.achbit-session-model__selector').getAttribute('aria-expanded') === 'false';
+            if (+style.opacity > 0 && +style.opacity < 1) {
+              exit.fading = true;
+              exit.continued &&= track.isConnected && motion.currentTime > start && motion.playbackRate === 1;
+            }
+            requestAnimationFrame(sample);
+          });
+        }, { once: true });
+        return window.__modelPanel.snapshot().writes.length;
+      })()`);
+      await click('.fixture-main');
+      await until("!document.querySelector('.achbit-session-model__menu')");
+      const outside = await evaluate('({ ...window.modelExit, writes: window.__modelPanel.snapshot().writes.length })');
+      await record('reasoning-slider-outside-' + effort, outside,
+        outside.dismissed && outside.fading && outside.continued && outside.writes === beforeClose);
+      await click(trigger);
+      if (effort !== 'max') continue;
+      // Follow the same visible stars, so fading between two unrelated animations cannot pass.
+      const motion = await evaluate(`(async () => {
+        const field = document.querySelector('.achbit-reasoning-slider__idle');
+        const toggle = document.querySelector('.achbit-session-model__subagents');
+        const stars = [...field.querySelectorAll('i')];
+        const positions = () => stars.map(star => star.getBoundingClientRect().left);
+        const orbitWidth = stars[0].parentElement.getBoundingClientRect().width;
+        const meanGap = orbitWidth / stars.length;
+        // Check the spacing along the flight path independently of each star's local drift.
+        const starts = stars.map(star => star.parentElement.getBoundingClientRect().left).sort((a, b) => a - b);
+        const gaps = starts.map((x, i) => (starts[i + 1] ?? starts[0] + orbitWidth) - x);
+        const gapRange = (Math.max(...gaps) - Math.min(...gaps)) / meanGap;
+        let maxGap = 0;
+        const samples = [];
+        let visible = true;
+        for (const enabled of [false, true]) {
+          toggle.click();
+          const start = performance.now();
+          let last = start, previous = positions();
+          const speeds = [];
+          while (last - start < 1400) {
+            await new Promise(requestAnimationFrame);
+            const now = performance.now();
+            visible &&= stars.every(star => star.isConnected) && getComputedStyle(field).opacity === '1';
+            if (now - last < 100) continue;
+            const next = positions();
+            // Include the gap across the loop seam, even when it sits behind the thumb.
+            const ordered = [...next].sort((a, b) => a - b);
+            ordered.push(ordered[0] + orbitWidth);
+            for (let i = 1; i < ordered.length; i++) maxGap = Math.max(maxGap, ordered[i] - ordered[i - 1]);
+            const speedsPx = next.map((x, i) => (previous[i] - x) * 1000 / (now - last)).sort((a,b) => a-b);
+            speeds.push(Math.round(speedsPx[Math.floor(stars.length / 2)]));
+            previous = next;
+            last = now;
+          }
+          samples.push(enabled ? speeds : speeds.reverse());
+        }
+        return { visible, samples, meanGap, maxGap, gapRange, orbitWidth, impacts: window.sliderImpacts };
+      })()`);
+      await record('reasoning-slider-star-spacing', { meanGap: motion.meanGap, maxGap: motion.maxGap },
+        motion.meanGap > 0 && motion.maxGap <= motion.meanGap * 2);
+      await record('reasoning-slider-spacing-variation', { gapRange: motion.gapRange }, motion.gapRange > 0.4 && motion.gapRange < 1);
+      const peakSpeeds = motion.samples.map(speeds => speeds.at(-1));
+      await record('reasoning-slider-peak-speed', { peakSpeeds }, peakSpeeds.every(speed => speed < motion.orbitWidth * 0.85));
+      await record('reasoning-slider-continuous-motion', motion, motion.visible && motion.impacts === 1 &&
+        motion.samples.every(speeds => Math.abs(speeds[0]) < 35 && speeds.at(-1) > 200 &&
+          speeds.filter(speed => speed > 35 && speed < 200).length >= 2));
     }
   }
   async function completionChecks() {

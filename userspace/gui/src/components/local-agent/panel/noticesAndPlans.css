@@ -1,12 +1,39 @@
 /* Notification-type UI: published once, scoped to its Session and expired by the store. */
-.local-agent__ui-events { display: flex; flex-direction: column; gap: 2px; margin: 8px 0; }
-.local-agent__ui-event { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 24px;
-  color: var(--ac-muted); font-size: var(--ac-font-caption); }
+.local-agent__ui-events {
+  position: sticky;
+  bottom: 8px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  margin: 6px auto;
+  width: fit-content;
+  max-width: 100%;
+}
+.local-agent__ui-event {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  gap: 7px;
+  min-width: 0;
+  min-height: 35px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 5px 6px 5px 12px;
+  background: var(--ac-surface-raised);
+  border: 1px solid var(--ac-border);
+  border-radius: 12px;
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--ac-shadow-color) 5%, transparent);
+  color: var(--ac-foreground);
+  font-size: var(--ac-font-label);
+}
+.local-agent__ui-event--info > svg { color: var(--ac-accent); }
 .local-agent__ui-event > svg { flex: none; }
 .local-agent__ui-event > span { min-width: 0; overflow-wrap: anywhere; }
 .local-agent__ui-event--success > svg { color: var(--ac-success); }
 .local-agent__ui-event--warning > svg { color: var(--ac-warning); }
-.local-agent__ui-event > button { flex: none; margin-left: auto; }
+.local-agent__ui-event > button { flex: none; }
 
 .local-agent__plan-card {
   width: 100%;

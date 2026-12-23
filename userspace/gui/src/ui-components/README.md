@@ -7,7 +7,7 @@ Use `SearchField` for sidebar searches. The default subtle field and the outline
 ## Reuse before adding
 
 1. Look up `UI_COMPONENTS` before writing a control. Import components from `ui-components`, not their implementation files. Icon names, props and `UI_ICON_ROLES` are exported here too; the existing `AchbitShellIcon` name is an identity-preserving alias of the same `UiIcon`.
-2. Use the existing props first: Button variants (`ghost`, `secondary`, `primary`, `danger`) and control sizes (`compact`, `standard`, `large`).
+2. Use the existing props first: Button variants (`ghost`, `secondary`, `primary`, `outline`, `danger-ghost`, `danger`) and control sizes (`compact`, `standard`, `large`).
 3. Compose a small specialized component when a semantic use needs fixed defaults. `CloseButton → IconButton → Button` is the example. Keep ordinary feature layout local; do not subclass React components or copy their chrome.
 4. Register a genuinely new reusable component in `UI_COMPONENTS` and expose its typed named export. Register a composition's `base` when applicable. Component-local imports may use implementation files to avoid catalog cycles.
 
@@ -23,6 +23,8 @@ function DetailsHeader({ title, closeLabel, busy, onClose }: {
   </PanelHeader>;
 }
 ```
+
+Choose the variant by the action's role on its surface. Use ghost actions in a rail or message, outline for a compact standalone action such as applying a filter or installing a plugin, and primary for the main action in a form. Form actions stay neutral. Reserve the strong fill for committing an input or an explicit approval. Use danger-ghost for opening a removal review and danger for the final destructive action. Keyboard focus should preserve the control's role and show one visible boundary.
 
 Labels and tooltips arrive localized from the owner. Icon-only controls require `aria-label`. Native refs, form attributes, event handlers and `data-ui-*` ownership/action markers pass through to the real control. The default button type is `button`; submitting forms opt into `type="submit"`.
 

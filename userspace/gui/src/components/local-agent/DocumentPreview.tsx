@@ -1,4 +1,4 @@
-import { IconButton } from '../../ui-components';
+import { IconButton, RadioSegment, SegmentedControl } from '../../ui-components';
 import { InterfaceLoadBoundary } from '../shared/InterfaceUpdateNotice';
 import { loadInterfaceModule } from '../../services/interfaceUpdates';
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -95,6 +95,7 @@ export function DocumentPreview({ sourceView, blob, format, filename, language, 
   const theme = useDisplayTheme();
   const [source, setSource] = useState<{ blob: Blob; text: string } | null>(null);
   const [imageUrl, setImageUrl] = useState('');
+  const viewGroup = React.useId();
   const [showSource, toggleSource] = useDocumentSource(sourceView);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -108,14 +109,25 @@ export function DocumentPreview({ sourceView, blob, format, filename, language, 
   }, [blob, format]);
   const content = source?.blob === blob ? source.text : null;
   const loading = <p role="status">{t(language, 'preview.readDocument')}</p>;
-  return <div className="document-preview">
+  return <div className="document-preview" data-format={format}>
     <div className="document-preview__toolbar document-preview__file-toolbar" aria-label={t(language, 'preview.documentActions')}>
-      <span className="document-preview__format">{format === 'markdown' ? 'Markdown' : format === 'image' ? t(language, 'preview.image') : format.toUpperCase()}</span>
+      {format !== 'markdown' && <span className="document-preview__format">{format === 'image' ? t(language, 'preview.image') : format.toUpperCase()}</span>}
       <div className="document-preview__actions">
-        {actions}
-        {format !== 'pdf' && format !== 'image' && <IconButton icon="code" className="reader-icon-button" aria-pressed={showSource} onClick={toggleSource}
-          aria-label={showSource ? t(language, 'preview.back') : t(language, 'preview.source')} />}
-        <DocumentDownload blob={blob} filename={filename} language={language} />
+        {format === 'markdown' && <SegmentedControl className="document-preview__mode" role="radiogroup"
+          aria-label={t(language, 'preview.documentView')}>
+          <RadioSegment name={viewGroup} checked={!showSource} value="markdown" onChange={toggleSource}>
+            {t(language, 'preview.rendered')}
+          </RadioSegment>
+          <RadioSegment name={viewGroup} checked={showSource} value="source" onChange={toggleSource}>
+            {t(language, 'preview.sourceFile')}
+          </RadioSegment>
+        </SegmentedControl>}
+        <div className="document-preview__tools">
+          {actions}
+          {format === 'html' && <IconButton icon="code" className="reader-icon-button" aria-pressed={showSource} onClick={toggleSource}
+            aria-label={showSource ? t(language, 'preview.back') : t(language, 'preview.source')} />}
+          <DocumentDownload blob={blob} filename={filename} language={language} />
+        </div>
       </div>
     </div>
     {error ? <p role="alert" className="local-agent__resource-error" title={error}>{localizedError(language, error)}</p>

@@ -17,6 +17,7 @@ export default function ThemeLibrarySettings({ language }: { language: UiLanguag
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   useAutoDismiss(notice, () => setNotice(null));
+  const readVersion = useRef(0);
   const [importing, setImporting] = useState(false);
   const [text, setText] = useState('');
   useInterfaceReloadGuard(importing && text.trim().length > 0, t(language, 'settings.themes.importTitle'), busy);
@@ -61,7 +62,7 @@ export default function ThemeLibrarySettings({ language }: { language: UiLanguag
       const current = decodeThemeLibrary(String(useSettingsStore.getState().effectiveSettings[THEME_LIBRARY_SETTING] ?? '[]'));
       if ([...builtinThemes(), ...current].some((theme) => theme.name === pending.name)) throw new Error(t(language, 'settings.themes.duplicate'));
       await persist(THEME_LIBRARY_SETTING, JSON.stringify([...current, { id: crypto.randomUUID(), ...pending }]));
-      setImporting(false); setText(''); setNotice(t(language, 'settings.themes.imported'));
+      readVersion.current++; setImporting(false); setText(''); setNotice(t(language, 'settings.themes.imported'));
     } catch (reason) { setError(String(reason)); }
     finally { setBusy(false); }
   };
@@ -93,25 +94,32 @@ export default function ThemeLibrarySettings({ language }: { language: UiLanguag
           mode={mode} accent={accent} disabled={loading || busy} onSelect={(id) => void apply(id, mode)} />;
       })}
       <div className="appearance-config-box__actions">
-        <button type="button" className="settings-button" disabled={loading || busy || !!configError} onClick={() => { setError(null); setImporting(true); }}>{t(language, 'settings.themes.import')}</button>
+        <button type="button" className="settings-button" disabled={loading || busy || !!configError} onClick={() => { setError(null); readVersion.current++; setImporting(true); }}>{t(language, 'settings.themes.import')}</button>
         <button type="button" className="settings-button" disabled={loading || busy || !!configError} onClick={() => void copy()}>{t(language, 'settings.themes.copy')}</button>
       </div>
       {notice && <p className="appearance-config-box__hint" role="status">{notice}</p>}
       {(configError || (!importing && error)) && <p className="settings-error" role="alert">{configError || error}</p>}
     </div>
-    {importing && <ModalDialog initialFocusRef={json} className="appearance-import-overlay" aria-labelledby="theme-import-heading" busy={busy} onClose={() => { setImporting(false); setError(null); }}>
+    {importing && <ModalDialog initialFocusRef={json} className="appearance-import-overlay" aria-labelledby="theme-import-heading" busy={busy} onClose={() => { readVersion.current++; setImporting(false); setError(null); }}>
       <div className="appearance-import-dialog">
         <h3 id="theme-import-heading">{t(language, 'settings.themes.importTitle')}</h3>
         <p>{t(language, 'settings.themes.importHint')}</p>
         <input hidden ref={file} type="file" accept=".json,application/json" onChange={async (event) => {
           const selected = event.target.files?.[0]; event.target.value = '';
           if (!selected) return;
-          try { setText(await selected.text()); setError(null); } catch (reason) { setError(String(reason)); }
+          const version = ++readVersion.current;
+          try {
+            const data = await selected.text();
+            if (version !== readVersion.current) return;
+            setText(data); setError(null);
+          } catch (reason) {
+            if (version === readVersion.current) setError(String(reason));
+          }
         }} />
         <button type="button" className="settings-button" disabled={busy} onClick={() => file.current?.click()}>{t(language, 'settings.themes.chooseFile')}</button>
         <label className="appearance-import-input">{t(language, 'settings.themes.json')}
           <textarea ref={json} value={text} disabled={busy} spellCheck={false} placeholder={'{ "name": "My Theme", "dark": { "accent": "…" } }'}
-            onChange={(event) => { setText(event.target.value); setError(null); }} />
+            onChange={(event) => { readVersion.current++; setText(event.target.value); setError(null); }} />
         </label>
         {pending && <div className="appearance-import-preview">
           <strong>{pending.name}</strong>
@@ -121,7 +129,7 @@ export default function ThemeLibrarySettings({ language }: { language: UiLanguag
         </div>}
         {(importError || error) && <p className="settings-error" role="alert">{importError || error}</p>}
         <div className="appearance-config-box__actions">
-          <Button disabled={busy} onClick={() => { setImporting(false); setError(null); }}>{t(language, 'settings.themes.cancel')}</Button>
+          <Button disabled={busy} onClick={() => { readVersion.current++; setImporting(false); setError(null); }}>{t(language, 'settings.themes.cancel')}</Button>
           <Button variant="primary" disabled={busy || !pending} onClick={() => void add()}>{t(language, 'settings.themes.add')}</Button>
         </div>
       </div>

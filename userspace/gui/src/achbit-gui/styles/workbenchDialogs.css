@@ -1,0 +1,599 @@
+/* Dialogs share an aligned header. Each body owns its scroll area and intrinsic size. */
+:root[data-product='achbit-gui'] {
+  --dlg-gap: clamp(10px, 2.25vmin, 20px);
+  --dlg-h: calc(100dvh - 2 * var(--dlg-gap));
+  --dlg-w: calc(100vw - 2 * var(--dlg-gap));
+  --dlg-pad: clamp(16px, 3vw, 20px);
+  --dlg-tail: calc(var(--dlg-pad) - 8px);
+  --dlg-shadow: var(--ac-shadow-panel);
+}
+:root[data-product='achbit-gui']
+  dialog.app-modal[open]:has(
+    > :is(
+        .achbit-gui-text-dialog,
+        .history-search-panel,
+        .ssh-connection-dialog,
+        .ws-open-dialog,
+        .project-editor-panel,
+        .agent-plan-review__card,
+        .storage-sheet,
+        .plugin-import,
+        .appearance-import-dialog,
+        .registration-removal-reader
+      )
+  ) {
+  display: grid;
+  place-items: center;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  box-sizing: border-box;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: var(--dlg-gap);
+  overflow: hidden;
+}
+:root[data-product='achbit-gui']
+  dialog[open]
+  > :is(
+    .achbit-gui-text-dialog,
+    .history-search-panel,
+    .ssh-connection-dialog,
+    .ws-open-dialog,
+    .project-editor-panel,
+    .agent-plan-review__card,
+    .storage-sheet,
+    .plugin-import,
+    .appearance-import-dialog,
+    .registration-removal-reader
+  ) {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  max-height: var(--dlg-h);
+  margin: 0;
+  border: 1px solid var(--ac-border);
+  border-radius: 16px;
+  background: var(--ac-surface);
+  box-shadow: var(--dlg-shadow);
+}
+:root[data-product='achbit-gui'] dialog[open]:is(.conversation-viewer-dialog, .local-agent__link-choices) {
+  inset: 0;
+  box-sizing: border-box;
+  margin: auto;
+  max-width: var(--dlg-w);
+  max-height: var(--dlg-h);
+  border: 1px solid var(--ac-border);
+  border-radius: 16px;
+  background: var(--ac-surface);
+  box-shadow: var(--dlg-shadow);
+}
+:root[data-product='achbit-gui']
+  dialog[open]
+  :is(
+    .project-editor-panel,
+    .achbit-gui-text-dialog,
+    .agent-plan-review__card,
+    .ws-open-dialog,
+    .ssh-connection-dialog
+  )
+  > header,
+:root[data-product='achbit-gui'] dialog[open].local-agent__link-choices > header,
+:root[data-product='achbit-gui']
+  dialog[open]
+  > :is(.conversation-image-review__toolbar, .conversation-table-dialog-header) {
+  box-sizing: border-box;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 12px var(--dlg-tail) 8px var(--dlg-pad);
+  border: 0;
+}
+:root[data-product='achbit-gui']
+  dialog[open]
+  :is(
+    .project-editor-panel,
+    .achbit-gui-text-dialog,
+    .agent-plan-review__card,
+    .ws-open-dialog,
+    .ssh-connection-dialog,
+    .storage-sheet,
+    .plugin-import,
+    .appearance-import-dialog,
+    .local-agent__link-choices
+  )
+  > :is(h2, h3),
+:root[data-product='achbit-gui']
+  dialog[open]
+  :is(
+    .ac-panel-header,
+    .achbit-gui-text-dialog > header,
+    .agent-plan-review__heading,
+    .local-agent__link-choices > header,
+    .conversation-table-dialog-header
+  )
+  :is(h2, h3, strong),
+:root[data-product='achbit-gui'] dialog[open] .conversation-image-review__title {
+  color: var(--ac-foreground-strong);
+  font: 550 15px/22px var(--ac-font-ui);
+  letter-spacing: normal;
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:root[data-product='achbit-gui'] dialog[open] :is(.ws-open-dialog, .agent-plan-review__card) > header {
+  align-items: start;
+  padding-bottom: 12px;
+}
+:root[data-product='achbit-gui'] dialog[open] :is(.ws-open-dialog, .agent-plan-review__card) > header :is(h2, strong),
+:root[data-product='achbit-gui'] dialog[open] :is(.ws-open-dialog, .agent-plan-review__card) > header > button {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  box-sizing: border-box;
+}
+:root[data-product='achbit-gui'] dialog[open] :is(.ws-open-dialog, .agent-plan-review__card) > header :is(small, p) {
+  display: block;
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 1px 0 0;
+  color: var(--ac-muted);
+  white-space: normal;
+}
+:root[data-product='achbit-gui']
+  dialog[open]
+  :is(.project-editor-panel, .achbit-gui-text-dialog, .ws-open-dialog, .ssh-connection-dialog)
+  > footer {
+  box-sizing: border-box;
+  gap: 8px;
+  flex: none;
+  padding: 12px var(--dlg-pad) 16px;
+  margin: 0;
+  border: 0;
+  flex-wrap: wrap;
+}
+:root[data-product='achbit-gui'] dialog[open] .project-editor-scroll {
+  padding: 6px var(--dlg-pad) 10px;
+}
+:root[data-product='achbit-gui'] dialog[open] .agent-plan-review__card {
+  width: min(672px, 100%);
+  overflow: hidden;
+}
+:root[data-product='achbit-gui'] dialog[open] .agent-plan-review__body {
+  padding: 6px var(--dlg-pad) 16px;
+  min-height: 0;
+  overflow: auto;
+}
+:root[data-product='achbit-gui'] dialog[open] .ws-open-dialog {
+  width: min(720px, 100%);
+}
+:root[data-product='achbit-gui'] dialog[open] .ws-open-dialog__addressbar {
+  padding-inline: var(--dlg-pad);
+}
+:root[data-product='achbit-gui'] dialog[open] .registration-removal-reader {
+  width: min(730px, 100%);
+  height: min(540px, var(--dlg-h));
+  overflow: hidden;
+}
+
+/* Reading uses the intrinsic document size up to the available work area. */
+:root[data-product='achbit-gui'] dialog[open].conversation-table-dialog {
+  width: fit-content;
+  min-width: min(480px, var(--dlg-w));
+  height: fit-content;
+  max-width: min(1220px, var(--dlg-w));
+  padding: 0;
+}
+:root[data-product='achbit-gui'] .conversation-table-dialog-header > div {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+:root[data-product='achbit-gui'] .conversation-table-dialog-body {
+  padding: 4px var(--dlg-pad) 18px;
+}
+:root[data-product='achbit-gui'] .conversation-table-dialog-body th {
+  top: -4px;
+}
+:root[data-product='achbit-gui'] dialog[open].conversation-image-review__dialog {
+  --image-extra: 80px;
+  height: clamp(
+    220px,
+    calc(
+      min(var(--image-width, 600px), 1440px - 2 * var(--dlg-pad) - 2px, var(--dlg-w) - 2 * var(--dlg-pad) - 2px) *
+        var(--image-proportion, 0.6) + var(--image-extra)
+    ),
+    900px
+  );
+  gap: 0;
+  padding: 0;
+  max-height: min(900px, var(--dlg-h));
+  max-width: min(1440px, var(--dlg-w));
+}
+:root[data-product='achbit-gui'] .conversation-image-review__scroll {
+  min-height: 0;
+  min-width: 0;
+  margin: 4px var(--dlg-pad) 16px;
+  border-radius: 8px;
+}
+:root[data-product='achbit-gui'] .conversation-image-review__toolbar .conversation-image-review__close {
+  height: 30px;
+  width: 30px;
+  padding: 0;
+  border: 0;
+  flex: none;
+}
+:root[data-product='achbit-gui'] dialog[open].local-agent__link-choices {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0;
+  width: min(500px, var(--dlg-w));
+  height: fit-content;
+  color: var(--ac-foreground);
+  overflow: hidden;
+}
+:root[data-product='achbit-gui'] dialog[open].local-agent__link-choices::backdrop {
+  background: var(--ac-modal-scrim);
+  backdrop-filter: blur(4px);
+}
+:root[data-product='achbit-gui'] .local-agent__link-choices > p {
+  margin: 0 var(--dlg-pad) 10px;
+  color: var(--ac-muted);
+  font-size: 13px;
+}
+:root[data-product='achbit-gui'] .local-agent__link-choices ul {
+  margin: 0 var(--dlg-pad) 18px;
+  min-height: 0;
+}
+:root[data-product='achbit-gui'] .local-agent__link-choices li button {
+  border: 0;
+  background: var(--ac-sidebar);
+  border-radius: 9px;
+  color: var(--ac-foreground-strong);
+  font: 13px/1.55 var(--ac-font-mono, monospace);
+}
+:root[data-product='achbit-gui'] .local-agent__link-choices li button:hover {
+  background: var(--ac-selection);
+}
+
+/* Compact decisions, adjustable forms and searchable collections. */
+:root[data-product='achbit-gui']
+  dialog[open]
+  > .achbit-gui-text-dialog:not(.model-picker-dialog, .achbit-gui-workspace-manager) {
+  overflow: auto;
+}
+:root[data-product='achbit-gui'] dialog[open] .achbit-gui-text-dialog > header:not(:has(button)) {
+  padding: 17px var(--dlg-pad) 8px;
+}
+:root[data-product='achbit-gui'] dialog[open] .achbit-gui-text-dialog > h2:first-child {
+  padding: 17px var(--dlg-pad) 4px;
+}
+:root[data-product='achbit-gui'] dialog[open] .achbit-gui-text-dialog > :is(p, label) {
+  padding-inline: var(--dlg-pad);
+  overflow-wrap: anywhere;
+}
+:root[data-product='achbit-gui'] dialog[open] .achbit-gui-text-dialog:has(> h2:first-child) > p {
+  margin: 4px 0;
+  line-height: 1.55;
+}
+:root[data-product='achbit-gui'] dialog[open] .achbit-gui-text-dialog:has(> header + footer) {
+  width: min(390px, 100%);
+}
+:root[data-product='achbit-gui'] dialog[open] .achbit-gui-text-dialog:has(.registration-removal-references) {
+  width: min(480px, 100%);
+}
+:root[data-product='achbit-gui'] dialog[open] .registration-removal-references {
+  padding-inline: var(--dlg-pad);
+  margin-inline: 0;
+}
+:root[data-product='achbit-gui'] dialog[open] .registration-removal-attempt {
+  width: min(640px, 100%);
+  padding-bottom: 16px;
+}
+:root[data-product='achbit-gui'] dialog[open] .registration-removal-attempt > :not(header, p) {
+  margin-inline: var(--dlg-pad);
+}
+:root[data-product='achbit-gui'] dialog[open] .achbit-gui-workspace-manager {
+  width: min(600px, 100%);
+  overflow: auto;
+  gap: 8px;
+}
+:root[data-product='achbit-gui']
+  dialog[open]
+  .achbit-gui-workspace-manager
+  :is(.achbit-gui-workspace-manager__heading, .achbit-gui-workspace-manager__list) {
+  margin-inline: var(--dlg-pad);
+}
+:root[data-product='achbit-gui'] dialog[open] .achbit-gui-workspace-manager__list {
+  min-height: 0;
+}
+:root[data-product='achbit-gui'] dialog[open] .model-picker-dialog {
+  width: min(560px, 100%);
+}
+:root[data-product='achbit-gui'] dialog[open] .ssh-connection-dialog {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 0;
+  padding: 0;
+  width: min(460px, 100%);
+  overflow: hidden;
+}
+:root[data-product='achbit-gui'] .ssh-connection-fields {
+  display: grid;
+  gap: 10px;
+  min-height: 0;
+  padding: 4px var(--dlg-pad) 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+:root[data-product='achbit-gui'] .ssh-connection-fields label {
+  min-width: 0;
+  gap: 4px;
+}
+:root[data-product='achbit-gui'] .ssh-connection-fields input {
+  min-width: 0;
+  box-sizing: border-box;
+  width: 100%;
+}
+:root[data-product='achbit-gui'] dialog[open] :is(.appearance-import-dialog, .plugin-import, .storage-sheet) {
+  padding: 17px var(--dlg-pad) 16px;
+  gap: 12px;
+}
+:root[data-product='achbit-gui'] dialog[open] :is(.appearance-import-dialog, .plugin-import) {
+  overflow: auto;
+}
+:root[data-product='achbit-gui'] dialog[open] .appearance-import-dialog {
+  width: min(560px, 100%);
+  height: auto;
+}
+:root[data-product='achbit-gui'] dialog[open] .appearance-import-input {
+  height: clamp(120px, 24vh, 205px);
+}
+:root[data-product='achbit-gui'] dialog[open] .storage-sheet:not(.storage-sheet--small) {
+  padding-top: 12px;
+  width: min(500px, 100%);
+}
+:root[data-product='achbit-gui'] dialog[open] .storage-sheet:not(.storage-sheet--small) > header {
+  margin-right: -8px;
+  align-items: center;
+}
+:root[data-product='achbit-gui'] dialog[open] .storage-sheet.storage-sheet--manager {
+  width: min(620px, 100%);
+  height: auto;
+  max-height: min(680px, var(--dlg-h));
+}
+:root[data-product='achbit-gui'] dialog[open] .storage-scroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+:root[data-product='achbit-gui'] dialog[open] .storage-sheet footer {
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (max-width: 620px) {
+  :root[data-product='achbit-gui'] dialog[open] > .conversation-image-review__toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 6px;
+  }
+  :root[data-product='achbit-gui'] .conversation-image-review__zoom {
+    grid-area: 2/1/3/-1;
+    justify-content: center;
+  }
+  :root[data-product='achbit-gui'] .conversation-image-review__close {
+    grid-area: 1/3;
+  }
+  :root[data-product='achbit-gui'] .conversation-image-review__title {
+    grid-area: 1/1;
+  }
+}
+
+:root[data-product='achbit-gui'] dialog[open] .registration-removal-reader .agent-tasks__toolbar {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: auto;
+  min-height: 50px;
+  padding: 12px var(--dlg-tail) 8px var(--dlg-pad);
+  border: 0;
+  box-shadow: none;
+  background: var(--ac-surface);
+}
+:root[data-product='achbit-gui'] dialog[open] .registration-removal-reader .project-member-heading-name {
+  color: var(--ac-foreground-strong);
+  font: 550 15px/22px var(--ac-font-ui);
+}
+:root[data-product='achbit-gui'] dialog[open] .registration-removal-reader .agent-tasks__toolbar > button:last-child {
+  height: 30px;
+  width: 30px;
+  flex: none;
+}
+:root[data-product='achbit-gui'] dialog[open] .achbit-gui-workspace-manager .settings-group {
+  margin: 12px 0 2px;
+}
+:root[data-product='achbit-gui'] dialog[open] .achbit-gui-workspace-manager .settings-group > h3 {
+  margin: 0 var(--dlg-pad) 4px;
+  font-size: 14px;
+}
+:root[data-product='achbit-gui'] dialog[open] .achbit-gui-workspace-manager .settings-field {
+  padding: 8px var(--dlg-pad);
+  min-height: 0;
+}
+:root[data-product='achbit-gui'] dialog[open] .achbit-gui-workspace-manager__heading {
+  margin-bottom: 7px;
+}
+:root[data-product='achbit-gui'] dialog[open] .model-picker-context {
+  padding: 4px var(--dlg-pad) 0;
+}
+:root[data-product='achbit-gui'] dialog[open] .model-picker-tabs {
+  margin: 10px var(--dlg-pad) 0;
+}
+:root[data-product='achbit-gui'] dialog[open] .model-picker-body {
+  padding: 12px var(--dlg-pad) 8px;
+}
+:root[data-product='achbit-gui'] dialog[open] .plugin-import > h3 {
+  margin-bottom: 12px;
+}
+:root[data-product='achbit-gui'] dialog[open] .plugin-import .settings-actions {
+  justify-content: flex-end;
+  padding: 0;
+  margin: 14px 0 0;
+  min-height: 0;
+}
+:root[data-product='achbit-gui'] dialog[open] .appearance-import-dialog .appearance-import-input {
+  height: auto;
+  margin: 14px 0;
+}
+:root[data-product='achbit-gui'] dialog[open] .appearance-import-input textarea {
+  box-sizing: border-box;
+  min-height: 112px;
+  height: clamp(120px, 24dvh, 190px);
+  max-height: 44dvh;
+}
+:root[data-product='achbit-gui'] dialog[open] .agent-plan-review__body > .conversation-markdown {
+  padding-inline: 0;
+}
+
+:root[data-product='achbit-gui'] dialog[open] .registration-removal-reader .project-member-page {
+  min-height: 0;
+  height: 100%;
+  max-height: 100%;
+}
+:root[data-product='achbit-gui'] dialog[open] .registration-removal-reader {
+  grid-template-rows: minmax(0, 1fr);
+}
+:root[data-product='achbit-gui'] dialog[open] .registration-removal-attempt > p {
+  line-height: 1.55;
+  white-space: pre-line;
+}
+:root[data-product='achbit-gui'] dialog[open] .ws-open-dialog__footer {
+  padding-block: 10px 14px;
+}
+@media (max-width: 620px) {
+  :root[data-product='achbit-gui'] dialog[open].conversation-image-review__dialog {
+    --image-extra: 113px;
+  }
+}
+/* Keep custom-model actions reachable when the form extends below the fold. */
+:root[data-product='achbit-gui'] .model-picker-body.model-services .model-editor form {
+  padding: 0;
+}
+:root[data-product='achbit-gui'] .model-picker-body.model-services .model-editor fieldset {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+:root[data-product='achbit-gui'] .model-picker-body.model-services .model-form-grid > :is(label, .model-context-row) {
+  padding: 8px 0;
+}
+:root[data-product='achbit-gui'] .model-picker-body.model-services {
+  scroll-padding-block: 8px 84px;
+}
+:root[data-product='achbit-gui'] .model-picker-body.model-services .model-actions {
+  position: sticky;
+  bottom: -8px;
+  padding: 12px 0 16px;
+  gap: 8px;
+  background: var(--ac-surface);
+  z-index: 2;
+  box-shadow: 0 -5px 10px -4px color-mix(in srgb, var(--ac-surface) 90%, transparent);
+}
+:root[data-product='achbit-gui'] .model-picker-body.model-services .model-actions .model-check {
+  margin-right: auto;
+}
+:root[data-product='achbit-gui'] .model-picker-body.model-services .model-push {
+  margin-inline-start: 0;
+}
+:root[data-product='achbit-gui'] .model-picker-body.model-services .model-save-state:empty {
+  display: none;
+}
+
+:root[data-product='achbit-gui'] .model-picker-body.model-services .model-context-row label {
+  display: block;
+  padding: 0;
+  font-size: inherit;
+  color: inherit;
+}
+:root[data-product='achbit-gui'] .model-picker-body.model-services .model-actions label.model-check {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  gap: 8px;
+  color: var(--ac-foreground);
+}
+:root[data-product='achbit-gui'] .model-picker-body.model-services .model-actions button {
+  flex: none;
+}
+:root[data-product='achbit-gui'] dialog.app-modal.conversation-queued-dialog[open] {
+  width: min(520px, calc(100vw - 32px));
+  height: fit-content;
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  border: 1px solid var(--ac-border);
+  border-radius: 16px;
+  background: var(--ac-surface);
+  box-shadow: var(--ac-shadow-panel);
+}
+:root[data-product='achbit-gui'] .conversation-queued-dialog__header {
+  box-sizing: border-box;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 0;
+  padding: 12px 12px 6px 20px;
+}
+:root[data-product='achbit-gui'] .conversation-queued-dialog__header h2 {
+  font: 550 15px/22px var(--ac-font-ui);
+  color: var(--ac-foreground-strong);
+  margin: 0;
+}
+:root[data-product='achbit-gui'] .conversation-queued-dialog__body {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 20px 21px;
+  color: var(--ac-foreground);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+:root[data-product='achbit-gui'] .conversation-queued-dialog__body:focus-visible {
+  outline: 2px solid var(--ac-accent);
+  outline-offset: -4px;
+  border-radius: 12px;
+}
+:root[data-product='achbit-gui'] .conversation-queued-dialog__body ul {
+  padding-left: 18px;
+  margin: 8px 0 0;
+}
+/* Collapse blank lines in the two-line summary only. The dialog preserves the draft verbatim. */
+:root[data-product='achbit-gui'] .local-agent__queued-preview > span {
+  white-space: normal;
+}
+:root[data-product='achbit-gui'] .achbit-gui-text-dialog:has(> h2:first-child):has(> ul) > h2 {
+  margin: 0;
+  padding: 17px 18px 0;
+  line-height: 1.4;
+}
+:root[data-product='achbit-gui'] .achbit-gui-text-dialog:has(> h2:first-child):has(> ul) > p {
+  padding: 0 18px;
+  margin: 9px 0;
+  line-height: 1.55;
+}
+:root[data-product='achbit-gui'] .achbit-gui-text-dialog:has(> h2:first-child):has(> ul) > ul {
+  padding-inline: 36px 18px;
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}

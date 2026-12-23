@@ -315,6 +315,7 @@ test('pointer-opened panels keep neutral focus while keyboard opening still focu
   const interaction = createInteractionFocus(), trigger = element('button'), panel = element(), current = element('button');
   interaction.pointerDown(trigger);
   focusOpenedPanel(panel, current, interaction);
+  assert.equal(panel.attributes.has('data-neutral-focus'), true);
   assert.equal(document.activeElement, panel, 'opening from the mouse must not highlight an unrelated action');
   interaction.keyDown('Meta');
   focusOpenedPanel(panel, current, interaction);
@@ -322,6 +323,7 @@ test('pointer-opened panels keep neutral focus while keyboard opening still focu
   interaction.keyDown('Tab');
   focusOpenedPanel(panel, current, interaction);
   assert.equal(document.activeElement, current);
+  assert.equal(panel.attributes.has('data-neutral-focus'), false);
   current.disabled = true;
   focusOpenedPanel(panel, current, interaction);
   assert.equal(document.activeElement, panel, 'a disabled initial control must not lose panel keyboard access');
@@ -341,6 +343,7 @@ test('content viewers focus their scrollable content after opening rather than t
   showContentDialog(dialog, content);
   assert.equal(opened, true);
   assert.equal(document.activeElement, content);
+  assert.equal(content.attributes.has('data-viewer-focus'), true);
   assert.notEqual(document.activeElement, save);
   save.focus();
   assert.equal(document.activeElement, save, 'toolbar actions remain keyboard reachable');

@@ -1,5 +1,47 @@
 use super::*;
 
+fn show_session(
+    projection: &SessionProjection,
+    interactive: bool,
+    startup: bool,
+) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    if interactive {
+        write!(out, "Achbit CLI · {}", projection.session_id)?;
+        if let Some(run) = &projection.run {
+            write!(out, " · {}:{}", run.run_id, run.status)?;
+        }
+        writeln!(out)?;
+    } else {
+        writeln!(out, "session: {}", projection.session_id)?;
+    }
+    if startup && projection.mode.as_deref() == Some("minimal") {
+        writeln!(
+            out,
+            "{}",
+            language().format("cli.nextMode", &["minimal".into()])
+        )?;
+    }
+    if interactive {
+        if startup {
+            let cols = regular::Regular::width() as usize;
+            let hint = language().text("cli.sessionHint");
+            use unicode_width::UnicodeWidthStr;
+            let line = if hint.width() <= cols {
+                hint
+            } else if cols >= 24 {
+                "/help   /sessions   /exit"
+            } else {
+                "/help"
+            };
+            writeln!(out, "{line}")?;
+        }
+        render::render_chat_projection(&mut out, projection)
+    } else {
+        render_projection(&mut out, projection)
+    }
+}
+
 pub(super) async fn run_chat(
     client: &HttpKernelClient,
     session_id: Option<&str>,
@@ -30,22 +72,19 @@ pub(super) async fn run_chat(
     } else {
         plugin_binding_from_catalog(plugin_catalog.clone(), initial_plugin_uris)?.selections
     };
-    println!("session: {}", projection.session_id);
-    if projection.mode.as_deref() == Some("minimal") {
-        println!("{}", language().format("cli.nextMode", &["minimal".into()]))
+    let rich = io::stdout().is_terminal() && env::var("TERM").as_deref() != Ok("dumb");
+    show_session(&projection, rich, true).map_err(|error| error.to_string())?;
+    if !rich {
+        println!("{}", language().text("cli.navigationHelp"));
+        println!("{}", language().text("cli.chatHelp"));
+        println!("{}", language().text("cli.chatManagement"));
+        render_action_required_if_any(&mut io::stdout().lock(), &projection)
+            .map_err(|error| error.to_string())?;
     }
-    render_projection(&mut io::stdout().lock(), &projection).map_err(|error| error.to_string())?;
-    println!("{}", crate::language().text("cli.navigationHelp"));
-    println!("{}", crate::language().text("cli.chatHelp"));
-    println!("{}", language().text("cli.chatManagement"));
-    render_action_required_if_any(&mut io::stdout().lock(), &projection)
-        .map_err(|error| error.to_string())?;
     render_pending_agent_decisions(client, &projection).await?;
-    let rich = io::stdout().is_terminal();
     let mut editor = chat_editor::ChatEditor::default();
     editor.editor.draft.extra_plugins = std::mem::take(&mut selected_plugins);
     let (mut screen, mut keys, mut lines) = if rich {
-        println!("{}", language().text("terminal.keys"));
         let (s, rx) = regular::Regular::enter().map_err(|e| e.to_string())?;
         (Some(s), Some(rx), None)
     } else {
@@ -200,6 +239,9 @@ pub(super) async fn run_chat(
             "help" if !argument.is_empty() => command_help(argument),
             "help" => {
                 command_help("chat");
+                if rich {
+                    println!("{}", language().text("cli.navigationHelp"));
+                }
                 println!("{}", language().text("terminal.keys"));
             }
             "status" => println!("{}", manage::status(&projection)),
@@ -301,8 +343,7 @@ pub(super) async fn run_chat(
                         output = CliRenderState::after(&projection);
                         rendered_revision = projection.revision;
                         rendered_agent_decisions = projection.pending_agent_decisions.clone();
-                        println!("session: {}", projection.session_id);
-                        render_projection(&mut io::stdout().lock(), &projection)
+                        show_session(&projection, rich, false)
                             .map_err(|error| error.to_string())?;
                         render_pending_agent_decisions(client, &projection).await?;
                     }

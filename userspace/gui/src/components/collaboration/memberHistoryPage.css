@@ -1,0 +1,160 @@
+.local-agent .project-member-page { background: var(--ac-surface); }
+.project-member-page .project-member-history {
+  padding: clamp(16px, 3vw, 32px) clamp(14px, 3vw, 28px) 52px;
+  scrollbar-gutter: stable both-edges;
+  color: var(--ac-foreground);
+  font: 400 var(--ac-font-reading-size,var(--ac-font-body))/var(--ac-line-reading,1.65) var(--ac-font-reading,var(--ac-font-ui));
+}
+.project-member-page .agent-tasks__transcript {max-width: 748px; margin-inline: auto;}
+.project-member-page .member-message-flow {gap: 13px;}
+.project-member-page .member-message-flow > [data-conversation-anchor^="task:"]:not(:first-child) {margin-block-start: 17px;}
+.project-member-page .member-flow-message[data-member-message="human"] .member-flow-meta:has(> span:only-child) {
+  position: absolute;
+  width: 1px; height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.project-member-page .project-member-heading-name {font-size: var(--ac-font-body); font-weight: 550}
+.project-member-page .project-status {font-size: var(--ac-font-caption); font-weight: 400;}
+.project-member-page .conversation-process-heading { margin-block: 1px; }
+.project-member-page .conversation-process-toggle { color: var(--ac-muted); }
+.project-member-page .member-attempt-meta:empty,
+.project-member-page .member-flow-attempt:has(> .member-attempt-meta:only-child:empty) {display: none;}
+.project-member-page .member-attempt-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+  margin-block: 6px 0;
+  color: var(--ac-muted);
+  font: 400 var(--ac-font-caption)/1.55 var(--ac-font-ui);
+}
+.project-member-page .member-attempt-meta > .member-flow-meta {
+  flex: 0 1 auto; min-width: 0; max-width: 100%; overflow-wrap: anywhere; margin: 0; font: inherit; color: inherit;
+}
+.project-member-page .member-attempt-meta > details {
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  font: inherit;
+}
+/* Keep both native summaries in the header. Only the disclosure bodies wrap below it. */
+.project-member-page .member-attempt-meta > details > summary {
+  flex: 0 1 auto;
+  width: max-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+  border-radius: 5px;
+  font-weight: 400;
+}
+@supports selector(details::details-content) {
+  .project-member-page .member-attempt-meta > details {display: contents;}
+  .project-member-page .member-attempt-meta > details:not([open])::details-content {display: none;}
+  .project-member-page .member-attempt-meta > details[open]::details-content {
+    display: block;
+    order: 1;
+    flex: 0 0 100%;
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 0 0 4px;
+    color: var(--ac-foreground);
+    overflow-wrap: anywhere;
+  }
+}
+.project-member-page .member-attempt-meta summary {
+  display: flex;
+  align-items: center;
+  min-height: 27px;
+  min-width: 0;
+  gap: 5px;
+  color: var(--ac-muted);
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.project-member-page .member-attempt-meta summary:hover,
+.project-member-page .member-attempt-meta details[open] > summary {color: var(--ac-foreground)}
+/* Projected request summaries share the transcript. Keep refresh beside the
+   first result and leave a full line for the request body and its metadata. */
+.project-member-page .project-member-requests > .ac-icon-button {
+  float: inline-end;
+  color: var(--ac-muted);
+}
+.project-member-page .project-member-requests > details > summary {
+  width: fit-content;
+  max-width: calc(100% - 36px);
+  font-variant-numeric: tabular-nums;
+  gap: 5px;
+}
+.project-member-page .project-member-requests .member-request-count {color: var(--ac-muted)}
+.project-member-page .project-member-requests > details > article {min-width: 0}
+.project-member-page .project-member-requests > details > article strong {font-weight: 500;}
+@supports selector(details::details-content) {
+  .project-member-page .project-member-requests[open]::details-content {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+  }
+  .project-member-page .project-member-requests > *:not(summary,.ac-icon-button) {grid-column: 1/-1}
+  .project-member-page .project-member-requests > .ac-icon-button {
+    grid-column: 2;
+    grid-row: 1;
+    z-index: 1;
+    justify-self: end;
+  }
+  .project-member-page .project-member-requests > .ac-icon-button + * {grid-row: 1}
+  .project-member-page .project-member-requests > .ac-icon-button + p {padding-inline-end: 36px}
+  .project-member-page .project-member-requests > details[open]::details-content,
+  .project-member-page .project-member-requests > details > article {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 14px;
+    padding-inline-start: 12px;
+  }
+  .project-member-page .project-member-requests > details > article,
+  .project-member-page .project-member-requests .member-request-reference {
+    flex: 0 0 100%;
+    padding-inline-start: 0;
+    overflow-wrap: anywhere;
+  }
+  .project-member-page .project-member-requests :is(.member-request-facts,article > details) {display: contents;}
+  .project-member-page .project-member-requests :is(.member-request-facts,article > details):not([open])::details-content {display: none;}
+  .project-member-page .project-member-requests :is(.member-request-facts,article > details)[open]::details-content {
+    flex: 0 0 100%;
+    min-width: 0;
+    order: 1;
+    overflow-wrap: anywhere;
+  }
+  .project-member-page .project-member-requests .member-request-count {order: -1;}
+  .project-member-page .project-member-requests > details > article {order: 2;}
+}
+.project-member-page .project-member-requests :is(pre,p,dl) {margin-block: 4px}
+.project-member-page .project-member-requests pre {color: var(--ac-foreground); font: inherit;}
+.project-member-page .project-attempt-failure.local-agent__run-note {
+  margin-block: 0;
+  font-size: var(--ac-font-body);
+}
+.project-attempt-failure .local-agent__continuity-line > details {min-width: 0; max-width: 100%}
+.project-attempt-failure .local-agent__continuity-line > details > summary {
+  display: flex; align-items: center; min-height: var(--ac-control-size-compact); width: fit-content;
+  gap: 5px; color: var(--ac-muted); font-size: var(--ac-font-caption); cursor: pointer;
+}
+.project-attempt-failure .local-agent__continuity-details pre {margin: 0; white-space: pre-wrap; overflow-wrap: anywhere}
+@supports selector(details::details-content) {
+  .project-attempt-failure .local-agent__continuity-line > details {display: contents}
+  .project-attempt-failure .local-agent__continuity-line > details[open]::details-content {flex: 0 0 100%; min-width: 0}
+}
+.project-member-page .member-attempt-meta pre {white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; max-width: 100%}
+.project-member-page .member-attempt-meta .project-attempt-options {line-height: 1.6;}
+.project-member-page .member-attempt-queued {justify-content: flex-end; align-items: center; gap: 6px;}
+.project-member-page .member-attempt-queued::before {content: ''; display: block; width: 5px; height: 5px; border-radius: 50%; background: currentColor;}
+@container (max-width: 380px) {
+  .project-member-page .member-attempt-meta {gap: 4px 8px}
+}

@@ -19,6 +19,19 @@
 .conversation-image-review__toolbar button { flex-shrink: 0; min-width: 32px; padding: 6px 10px; border: 1px solid var(--ac-border); border-radius: 7px; color: var(--ac-foreground); background: var(--ac-surface-raised); font: inherit; cursor: pointer; }
 .conversation-image-review__toolbar button:where(:hover:enabled) { background: var(--ac-surface-hover); }
 .conversation-image-review__toolbar button:disabled { opacity: 0.45; cursor: default; }
+.conversation-image-review__dialog:has(> .conversation-image-review__caption) {
+  --caption-limit: min(20dvh, 132px);
+  min-height: min(calc(312px + var(--caption-limit)), var(--dlg-h, 85dvh));
+}
+.conversation-image-review__caption {
+  display: flex; flex: none; flex-wrap: wrap; align-items: flex-start; justify-content: flex-end; gap: 4px 12px;
+  margin: 0 var(--dlg-pad, 12px) 16px; color: var(--ac-foreground); text-align: start;
+}
+.conversation-image-review__caption > span {
+  flex: 1 0 min(100%, 16rem); min-width: 0; max-height: var(--caption-limit); overflow: auto; overscroll-behavior: contain;
+  user-select: text; overflow-wrap: anywhere; white-space: pre-wrap; font: var(--ac-font-body)/1.55 var(--ac-font-ui);
+}
+.conversation-image-review__caption > button { flex: none; color: var(--ac-muted); }
 .conversation-image-review__scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; }
 .conversation-image-review__scroll[data-pannable] { cursor: grab; }
 .conversation-image-review__scroll[data-pannable]:active { cursor: grabbing; }

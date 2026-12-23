@@ -4,13 +4,14 @@ import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { t, type UiLanguage } from '../../i18n';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
-import { Button, CloseButton, DisclosureSummary, IconButton, PanelHeader } from '../../ui-components';
+import { Button, IconButton, NativeSelect, PanelHeader } from '../../ui-components';
 import type { AgentComposer } from './useAgentComposer';
 import { MarkdownContent, MarkdownInline } from './BufferedMarkdown';
 import { planOperationDetail } from './planReview';
-import { ApprovalOperationDetails, approvalSummary } from './ApprovalOperationDetails';
+import { ApprovalOperationDetails, approvalSummary, hasApprovalDetails } from './ApprovalOperationDetails';
 import { ApprovalReviewReason } from './ApprovalReviewReason';
 import { submitReplyOnEnter } from './replyKeyboard';
+import { InputSend } from './InputSend';
 import { InteractionOptions } from './InteractionOptions';
 import { isAutomaticApproval, isAutomaticPlanReview } from './composerDecisions';
 import type { LocalAgentState } from '../../state/localAgentStore';
@@ -58,20 +59,19 @@ export function ComposerQuestionPrompt({ language, composer, forwarded, drafts }
                   title={t(language, 'agent.interaction.next')} disabled={submitting || interactionNavigation.index === interactionNavigation.count - 1}
                   onClick={interactionNavigation.next} />
               </div>}
-              {(forwarded ? forwarded.onDefer : pendingPlan || pendingInteraction?.allowFreeform) && <CloseButton
-                {...identity.action('close', 'click')}
-                size="compact"
-                aria-label={t(language, pendingPlan ? 'agent.plan.closeReview' : confirmation ? 'agent.interaction.closeConfirmation' : 'agent.interaction.closeQuestion')}
+              {(forwarded ? forwarded.onDefer : pendingPlan || pendingInteraction?.allowFreeform) && <Button
+                {...identity.action('close', 'click')} type="button" variant="ghost" size="compact" disabled={submitting}
                 title={t(language, forwarded ? 'agent.team.reviewLater' : pendingPlan ? 'agent.plan.ignoreAndStop' : 'agent.interaction.skip')}
-                disabled={submitting}
+                aria-label={t(language, forwarded ? 'agent.team.reviewLater' : pendingPlan ? 'agent.plan.closeReview' : 'agent.interaction.skip')}
                 onClick={forwarded ? forwarded.onDefer : () => pendingPlan
                   ? void submitPlanDecision({ kind: 'cancel' })
-                  : void sendDecision(t(language, 'agent.interaction.skip'))}
-              />}
+                  : void sendDecision(t(language, 'agent.interaction.skip'))}>
+                {t(language, forwarded ? 'agent.team.reviewLater' : pendingPlan ? 'agent.plan.ignoreAndStop' : 'agent.interaction.skip')}
+              </Button>}
               </div>
             </PanelHeader>
           <div
-            key={pendingInteraction?.interactionId}
+            key={JSON.stringify(['prompt', composer.conversationKey, pendingInteraction?.interactionId, pendingPlan?.planId, pendingPlan?.revision])}
             className="local-agent__interaction-document-scroll"
             tabIndex={0}
             role="region"
@@ -88,7 +88,7 @@ export function ComposerQuestionPrompt({ language, composer, forwarded, drafts }
                 : <MarkdownContent decisionProse>{pendingInteraction?.prompt ?? ''}</MarkdownContent>}
             </div>
           </div>
-          {drafts && pendingInteraction && <QuestionAnswers key={pendingInteraction.interactionId}
+          {drafts && pendingInteraction && <QuestionAnswers key={JSON.stringify(['answers', composer.conversationKey, pendingInteraction.interactionId])}
             identity={identity} interaction={pendingInteraction} drafts={drafts} language={language}
             submitting={submitting} respond={respondInteraction} />}
         </section>
@@ -118,14 +118,12 @@ export function QuestionAnswers({ identity, interaction, drafts, language, submi
   return <>
     <InteractionOptions interactionId={interactionId} surface="composer" options={options} disabled={disabled} onAnswer={answer} />
     {allowFreeform && <form className="local-agent__question-form" onSubmit={event => { event.preventDefault(); return answer(text); }}>
-      <span className="local-agent__question-input-mark" aria-hidden="true"><AchbitShellIcon name="compose" size={16} /></span>
       <textarea {...identity.action('input', 'type')} rows={1} disabled={disabled}
         aria-label={t(language, 'agent.question.answer')} placeholder={t(language, 'agent.composer.placeholder.interaction')}
         value={text} onChange={event => drafts.updateInteractionDraft(interactionId, event.target.value)}
         onKeyDown={submitReplyOnEnter} />
-      <Button {...identity.action('submit', 'click')} type="submit" size="compact" disabled={disabled || !text.trim()}>
-        {t(language, 'agent.question.answer')}
-      </Button>
+      <InputSend {...identity.action('submit', 'click')} type="submit" disabled={disabled || !text.trim()}
+        aria-label={t(language, 'agent.question.answer')} title={t(language, 'agent.composer.sendEnter')} />
     </form>}
   </>;
 }
@@ -150,9 +148,26 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
   const sessionScope = approvalScope && sessionAuthorizationScope(approvalScope);
   const hostApproval = proposedScope === 'runHostShell' || pendingApproval?.preview.operation?.executionScope === 'host';
   const primaryScope = hostApproval ? undefined : approvalScope;
+  const allowHostRun = hostApproval && offeredScopes.includes('runHostShell');
+  const allowSession = sessionScope && offeredScopes.includes(sessionScope);
   const approvalRef = useRef<HTMLElement>(null);
   const sessionBrowser = pendingApproval?.preview.authorizationScope === 'sessionBrowser';
   const runCommand = pendingApproval?.preview.authorizationScopes?.includes('runCommand');
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const detailsButton = useRef<HTMLButtonElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const restoreDetailsFocus = useRef(false);
+  const canInspect = Boolean(pendingApproval && (hasApprovalDetails(pendingApproval.preview) || runCommand));
+  const showDetails = canInspect && detailsOpen;
+  useLayoutEffect(() => {
+    if (showDetails) {
+      restoreDetailsFocus.current = true;
+      backButton.current?.focus({ preventScroll: true });
+    } else if (restoreDetailsFocus.current) {
+      restoreDetailsFocus.current = false;
+      detailsButton.current?.focus({ preventScroll: true });
+    }
+  }, [showDetails]);
   const setMainPermissions = useLocalAgentStore(state => state.setPermissions);
   const identity = useUiOwner('composer.decision', undefined, {
     sessionId: useConversationSessionId(), approvalId: pendingApproval?.approvalId,
@@ -162,18 +177,23 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
   const savedRules = useSettingsStore(state => state.effectiveSettings['agent.permissions.commandRules']);
   const patchSetting = useSettingsStore(state => state.patchUserSetting);
   const [ruleDecision, setRuleDecision] = useState<'allow' | 'ask' | 'deny'>('allow');
-  const [ruleSaved, setRuleSaved] = useState(false);
+  const [savedDecision, setSavedDecision] = useState<'allow' | 'ask' | 'deny' | null>(null);
+  const ruleSaved = savedDecision === ruleDecision;
   const [ruleSaving, setRuleSaving] = useState(false);
   const pendingRuleSave = useRef<symbol | null>(null);
   const [ruleError, setRuleError] = useState<string | null>(null);
   const reviewing = isAutomaticApproval(pendingApproval, projection?.run);
   const approvalTitleId = deferApprovalOnEscape ? `${identity.instanceId}-approval` : `approval-${pendingApproval?.approvalId}`;
   const reviewingPlan = isAutomaticPlanReview(pendingPlan, projection?.effectivePermissions);
+  // Keep draft rules within one request, including when the next call is in the same turn.
   useLayoutEffect(() => {
     pendingRuleSave.current = null;
-    setRuleSaved(false); setRuleSaving(false); setRuleError(null);
+    restoreDetailsFocus.current = false;
+    setDetailsOpen(false);
+    setRuleDecision('allow');
+    setSavedDecision(null); setRuleSaving(false); setRuleError(null);
     return () => { pendingRuleSave.current = null; };
-  }, [projection?.sessionId, pendingApproval?.runId, pendingApproval?.approvalId]);
+  }, [projection?.sessionId, pendingApproval?.runId, pendingApproval?.callId, pendingApproval?.approvalId]);
   const saveRule = async () => {
     if (!pendingApproval?.preview.authorizationContext || pendingRuleSave.current) return;
     const sessionId = projection?.sessionId;
@@ -193,8 +213,9 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
       if (!saved) throw new Error(useSettingsStore.getState().errorMessage ?? t(language, 'settings.common.saveFailed'));
       if (!stillCurrent()) return;
       persisted = true;
+      setSavedDecision(null);
       await setPermissions({ 'agent.permissions.commandRules': next });
-      if (stillCurrent()) setRuleSaved(true);
+      if (stillCurrent()) setSavedDecision(ruleDecision);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       if (stillCurrent()) setRuleError(persisted ? t(language, 'agent.permission.ruleSaved') + ' · ' + detail : detail);
@@ -208,8 +229,8 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
   useLayoutEffect(() => {
     // A native Reader WebView can own focus while this document still reports body.
     // A forwarded request must not take over a keystroke meant for the parent conversation.
-    if (pendingApproval && !reviewing && !deferApprovalOnEscape && document.hasFocus() && document.activeElement === document.body) approvalRef.current?.focus({ preventScroll: true });
-  }, [pendingApproval?.approvalId, reviewing, deferApprovalOnEscape]);
+    if (pendingApproval && !reviewing && !showDetails && !deferApprovalOnEscape && document.hasFocus() && document.activeElement === document.body) approvalRef.current?.focus({ preventScroll: true });
+  }, [pendingApproval?.approvalId, reviewing, deferApprovalOnEscape, showDetails]);
   const answerApproval = async (decision: 'allow' | 'deny', scope?: ShellAuthorizationScope) => {
     if (!pendingApproval || submitting || reviewing) return;
     try { await respondApproval(decision, scope); } catch { /* The store retains the original error. */ }
@@ -270,10 +291,19 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
         <section
           ref={approvalRef}
           tabIndex={-1}
-          className="local-agent__decision"
+          className="local-agent__decision" data-approval-view={showDetails ? 'details' : 'summary'} data-browser={sessionBrowser || undefined}
           aria-labelledby={approvalTitleId}
           onKeyDown={(event) => {
             if (event.repeat || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
+            if (showDetails) {
+              // Leave Enter to this view's HTML controls. Escape can only go back one level.
+              if (event.key === 'Enter' || event.key === 'Escape') event.stopPropagation();
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                setDetailsOpen(false);
+              }
+              return;
+            }
             // The forwarding surface owns deferral; Escape is never a child approval response there.
             if ((event.key === 'Escape' && !deferApprovalOnEscape) || (event.key === 'Enter' && event.target === approvalRef.current)) {
               event.preventDefault();
@@ -282,74 +312,93 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
             }
           }}
         >
-          <header className="local-agent__decision-heading">
-            <span className="local-agent__decision-mark" aria-hidden="true">
-              <AchbitShellIcon name={sessionBrowser ? 'browser' : 'shield'} />
-            </span>
-            <span>{t(language, sessionBrowser ? 'agent.approval.browser' : 'agent.approval.toolPermission')}</span>
-          </header>
-          <strong className="local-agent__decision-title" id={approvalTitleId}>
-                {sessionBrowser
-                  ? t(language, 'agent.approval.browserQuestion')
-                  : t(language, 'agent.approval.question')}
-          </strong>
-          {!sessionBrowser && <pre className="local-agent__decision-command">
-            <code>{approvalSummary(pendingApproval.preview, language)}</code>
-          </pre>}
-          {pendingApproval.preview.review && <ApprovalReviewReason review={pendingApproval.preview.review} language={language} />}
-          <ApprovalOperationDetails preview={pendingApproval.preview} language={language} />
-          <div className="local-agent__decision-controls">
-          {(sessionBrowser || runCommand) ? (
-            <details className="local-agent__decision-scope">
-              <DisclosureSummary {...identity.action('scope', 'click')}>
-                <span>{t(language, 'agent.approval.scope')}</span>
-              </DisclosureSummary>
-              {sessionBrowser && <pre className="local-agent__decision-command"><code>{approvalSummary(pendingApproval.preview, language)}</code></pre>}
-              {runCommand && <p>{t(language, 'agent.permission.grantHelp')}</p>}
-              {runCommand && <div className="local-agent__permission-save-rule">
-                <select {...identity.action('rule-decision', 'select')} aria-label={t(language, 'settings.commandRules.title')} disabled={ruleSaving} value={ruleDecision} onChange={event => setRuleDecision(event.target.value as 'allow' | 'ask' | 'deny')}>
-                  {(['allow', 'ask', 'deny'] as const).map(mode => <option key={mode} value={mode}>{t(language, `agent.permission.${mode}`)}</option>)}
-                </select>
-                <button {...identity.action('save-rule', 'click')} type="button" disabled={submitting || reviewing || ruleSaving || ruleSaved} onClick={() => void saveRule()}>{t(language, ruleSaved ? 'agent.permission.ruleSaved' : 'agent.permission.saveRule')}</button>
-                {ruleError && <p role="alert">{ruleError}</p>}
-              </div>}
-
-            </details>
-          ) : <span />}
-          <div className="local-agent__decision-actions">
-            {hostApproval && offeredScopes.includes('runHostShell') && <button {...identity.action('allow-host-run', 'click')} type="button"
-              className="local-agent__decision-session" disabled={submitting || reviewing}
-              title={t(language, 'agent.permission.scope.runHostShell')}
-              onClick={() => void answerApproval('allow', 'runHostShell')}
-            >{t(language, 'agent.permission.scope.runHostShell')}</button>}
-            {sessionScope && offeredScopes.includes(sessionScope) && <button
-              {...identity.action('allow-session', 'click')}
-              type="button"
-              className="local-agent__decision-session"
-              title={t(language, `agent.permission.scope.${sessionScope}`)}
-              disabled={submitting || reviewing}
-              onClick={() => void answerApproval('allow', sessionScope)}
-            >{t(language, 'agent.approval.allowSession')}</button>}
-            <button
-              {...identity.action('deny', 'click')}
-              type="button"
-              aria-label={t(language, 'agent.approval.deny')}
-              aria-keyshortcuts={deferApprovalOnEscape ? undefined : 'Escape'}
-              disabled={submitting || reviewing}
-              onClick={() => void answerApproval('deny')}
-            ><span>{t(language, 'agent.approval.deny')}</span>{!deferApprovalOnEscape && <kbd aria-hidden="true">Esc</kbd>}</button>
-            <button
-              {...identity.action('allow', 'click')}
-              type="button"
-              className="local-agent__decision-allow"
-              aria-label={t(language, sessionBrowser ? 'agent.approval.allowSession' : hostApproval ? 'agent.approval.allowOnce' : primaryScope ? 'agent.approval.allowRun' : 'agent.approval.allow')}
-              title={primaryScope ? t(language, `agent.permission.scope.${primaryScope}`) : undefined}
-              aria-keyshortcuts="Enter"
-              disabled={submitting || reviewing}
-              onClick={() => void answerApproval('allow', primaryScope)}
-            ><span>{t(language, sessionBrowser ? 'agent.approval.allowSession' : hostApproval ? 'agent.approval.allowOnce' : primaryScope ? 'agent.approval.allowRun' : 'agent.approval.allow')}</span><kbd aria-hidden="true">↵</kbd></button>
-          </div>
-          </div>
+          {canInspect && <div className="local-agent__approval-page" hidden={!showDetails}>
+            <div className="local-agent__approval-subheader">
+              <Button size="compact" {...identity.action('back', 'click')} className="local-agent__approval-back" ref={backButton} type="button"
+                aria-keyshortcuts="Escape" onClick={() => setDetailsOpen(false)}>
+                <AchbitShellIcon name="chevronLeft" size={15} />{t(language, 'agent.approval.back')}
+              </Button>
+              <strong id={showDetails ? approvalTitleId : undefined}>{t(language, 'agent.approval.detailsTitle')}</strong>
+            </div>
+            <div className="local-agent__approval-body">
+              {showDetails && <ApprovalOperationDetails preview={pendingApproval.preview} language={language} inline />}
+              {runCommand && <section className="local-agent__approval-rule local-agent__decision-scope">
+                <h4>{t(language, 'agent.approval.commandRules')}</h4>
+                {pendingApproval.preview.authorizationContext && <div className="local-agent__permission-save-rule">
+                  <NativeSelect {...identity.action('rule-decision', 'select')} aria-label={t(language, 'settings.commandRules.title')} disabled={ruleSaving} value={ruleDecision}
+                    onChange={event => { setRuleError(null); setRuleDecision(event.target.value as 'allow' | 'ask' | 'deny'); }}>
+                    {(['allow', 'ask', 'deny'] as const).map(mode => <option key={mode} value={mode}>{t(language, `agent.permission.${mode}`)}</option>)}
+                  </NativeSelect>
+                  <Button size="compact" variant="secondary" {...identity.action('save-rule', 'click')} type="button"
+                    disabled={submitting || reviewing || ruleSaving || ruleSaved} onClick={() => void saveRule()}>
+                    {t(language, ruleSaved ? 'agent.permission.ruleSaved' : 'agent.permission.saveRule')}
+                  </Button>
+                  {ruleError && <p role="alert">{ruleError}</p>}
+                </div>}
+                <p>{t(language, 'agent.permission.grantHelp')}</p>
+              </section>}
+            </div>
+          </div>}
+          {!showDetails && <>
+            <header className="local-agent__decision-heading">
+              <span className="local-agent__decision-mark" aria-hidden="true">
+                <AchbitShellIcon name={sessionBrowser ? 'browser' : 'shield'} />
+              </span>
+              <span>{t(language, sessionBrowser ? 'agent.approval.browser' : 'agent.approval.toolPermission')}</span>
+            </header>
+            <strong className="local-agent__decision-title" id={approvalTitleId}>
+              {t(language, sessionBrowser ? 'agent.approval.browserQuestion' : 'agent.approval.question')}
+            </strong>
+            {canInspect && <Button size="compact" {...identity.action('scope', 'click')} type="button" ref={detailsButton}
+              className="local-agent__approval-details" onClick={() => setDetailsOpen(true)}>
+              {t(language, 'agent.approval.details')}<AchbitShellIcon name="chevronRight" size={14} />
+            </Button>}
+            <pre className="local-agent__decision-command">
+              <code>{approvalSummary(pendingApproval.preview, language)}</code>
+            </pre>
+            {pendingApproval.preview.review && <ApprovalReviewReason review={pendingApproval.preview.review} language={language} />}
+            <div className="local-agent__decision-actions">
+              {(allowHostRun || allowSession) &&
+                <div className="local-agent__approval-extended" role="group"
+                  aria-label={t(language, 'agent.approval.extended')}>
+                  {allowHostRun && <button {...identity.action('allow-host-run', 'click')} type="button"
+                    className="local-agent__decision-session" disabled={submitting || reviewing}
+                    aria-label={t(language, 'agent.permission.scope.runHostShell')}
+                    title={t(language, 'agent.permission.scope.runHostShell')}
+                    onClick={() => void answerApproval('allow', 'runHostShell')}
+                  >{t(language, 'agent.approval.forTask')}</button>}
+                  {allowSession && <button
+                    {...identity.action('allow-session', 'click')}
+                    type="button"
+                    className="local-agent__decision-session"
+                    aria-label={t(language, `agent.permission.scope.${sessionScope}`)}
+                    title={t(language, `agent.permission.scope.${sessionScope}`)}
+                    disabled={submitting || reviewing}
+                    onClick={() => void answerApproval('allow', sessionScope)}
+                  >{t(language, 'agent.approval.forSession')}</button>}
+                </div>}
+              <div className="local-agent__approval-primary">
+                <button
+                  {...identity.action('deny', 'click')}
+                  type="button"
+                  aria-label={t(language, 'agent.approval.deny')}
+                  aria-keyshortcuts={deferApprovalOnEscape ? undefined : 'Escape'}
+                  disabled={submitting || reviewing}
+                  onClick={() => void answerApproval('deny')}
+                ><span>{t(language, 'agent.approval.deny')}</span>{!deferApprovalOnEscape && <kbd aria-hidden="true">Esc</kbd>}</button>
+                <button
+                  {...identity.action('allow', 'click')}
+                  type="button"
+                  className="local-agent__decision-allow"
+                  aria-label={t(language, sessionBrowser ? 'agent.approval.allowSession' : hostApproval ? 'agent.approval.allowOnce' : primaryScope ? 'agent.approval.allowRun' : 'agent.approval.allow')}
+                  title={primaryScope ? t(language, `agent.permission.scope.${primaryScope}`) : undefined}
+                  aria-keyshortcuts="Enter"
+                  disabled={submitting || reviewing}
+                  onClick={() => void answerApproval('allow', primaryScope)}
+                ><span>{t(language, sessionBrowser ? 'agent.approval.allowSession' : hostApproval ? 'agent.approval.allowOnce' : primaryScope ? 'agent.approval.allowRun' : 'agent.approval.allow')}</span><kbd aria-hidden="true">↵</kbd></button>
+              </div>
+            </div>
+          </>}
         </section>
       )}
     </>

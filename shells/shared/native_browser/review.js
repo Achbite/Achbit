@@ -1,35 +1,64 @@
-(function startReview({ labels, annotation, reviewId }) {
+(function startReview({ labels, annotation, reviewId, palette }) {
   window.__achbitReview?.dispose();
   const host = document.createElement('div');
   host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none';
+  // Only pass color values to the closed overlay. Older callers have no palette.
+  function applyPalette(colors) {
+    for (const key of ['accent', 'contrast', 'paper', 'ink', 'muted']) {
+      const value = colors?.[key];
+      if (typeof value === 'string' && /^#(?:[a-f0-9]{3,4}|[a-f0-9]{6}|[a-f0-9]{8})$/i.test(value)) {
+        host.style.setProperty('--review-' + key, value);
+      }
+    }
+  }
+  applyPalette(palette);
   const root = host.attachShadow({ mode: 'closed' });
   root.innerHTML = `<style>
-    :host { color-scheme:light; }
+    :host {
+      --accent:var(--review-accent,#1268c5); --on-accent:var(--review-contrast,#fff);
+      --paper:var(--review-paper,#fff); --ink:var(--review-ink,#25282d); --muted:var(--review-muted,#656d77);
+      --hover:color-mix(in srgb,var(--ink) 8%,var(--paper));
+    }
     * { box-sizing:border-box; }
-    .box { position:fixed; border:1.5px solid #588870; background:#608a7408; pointer-events:none; border-radius:3px; }
-    .label { position:absolute; left:-8px; top:-10px; background:#fff; color:#547861; border:1px solid #9fb9a9; border-radius:12px; padding:1px 6px; font:11px/1.4 system-ui; }
+    .box {
+      position:fixed; border:2px solid color-mix(in srgb,var(--accent) 64%,transparent);
+      background:color-mix(in srgb,var(--accent) 4%,transparent); pointer-events:none; border-radius:4px;
+    }
+    /* Keep the confirmed target marked while the host captures it, until acknowledgement. */
+    .box:has(+ .editor:not([hidden]), ~ .hint[hidden]) {
+      border-color:var(--accent); background:color-mix(in srgb,var(--accent) 8%,transparent);
+      box-shadow:0 0 0 1px color-mix(in srgb,var(--paper) 80%,transparent);
+    }
+    .box:has(+ .editor[hidden] + .hint:not([hidden])) .label { display:none; }
+    .label {
+      position:fixed; display:grid; place-items:center; width:19px; height:19px;
+      left:clamp(2px,var(--pin-x),calc(100vw - 21px)); top:clamp(2px,var(--pin-y),calc(100vh - 21px));
+      background:var(--accent); color:var(--on-accent); border:1px solid var(--paper);
+      border-radius:12px; font:600 11px/1 system-ui; padding:0 3px; box-shadow:0 1px 3px #0002;
+    }
     .editor {
       position:fixed; pointer-events:auto; display:flex; align-items:flex-end; gap:3px;
       width:min(296px,calc(100vw - 16px)); padding:6px 6px 6px 14px; border-radius:22px;
-      border:1px solid #dce0e5; background:#fff; color:#25282d;
+      border:1px solid color-mix(in srgb,var(--ink) 17%,var(--paper)); background:var(--paper); color:var(--ink);
       box-shadow:0 2px 5px #18212c0a,0 5px 18px #18212c10; font:14px/20px system-ui;
     }
-    .editor:focus-within { border-color:#b7c1ca; }
+    .editor:focus-within { border-color:color-mix(in srgb,var(--accent) 60%,var(--paper)); }
     textarea {
       flex:1; min-width:0; height:30px; max-height:min(130px,max(30px,100vh - 30px));
       padding:5px 0; margin:0; resize:none; font:inherit; color:inherit; background:transparent;
       border:0; outline:none; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
     }
-    textarea::placeholder { color:#717984; opacity:1; }
-    button { display:grid; place-items:center; width:30px; height:30px; padding:0; border:0; border-radius:50%; color:#656d77; background:transparent; cursor:pointer; }
-    button:focus-visible { outline:2px solid #70839b; outline-offset:1px; }
-    button:hover { background:#f0f2f4; }
-    button[type=submit] { color:white; background:#26292e; }
-    button[type=submit]:hover { background:#41454c; }
-    button[type=submit]:disabled { background:#c8cdd3; cursor:default; }
+    textarea::selection { background:color-mix(in srgb,var(--accent) 22%,var(--paper)); }
+    textarea::placeholder { color:var(--muted); opacity:1; }
+    button { display:grid; place-items:center; width:30px; height:30px; padding:0; border:0; border-radius:50%; color:var(--muted); background:transparent; cursor:pointer; }
+    button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+    button:hover { background:var(--hover); }
+    button[type=submit] { color:var(--paper); background:var(--ink); }
+    button[type=submit]:hover { background:color-mix(in srgb,var(--ink) 85%,var(--paper)); }
+    button[type=submit]:disabled { background:var(--hover); color:var(--muted); cursor:default; }
     svg { width:18px; height:18px; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; fill:none; }
     .editor:not([hidden]) + .hint { display:none; }
-    .hint { position:fixed; bottom:0; left:0; right:0; padding:5px 10px; background:#f8faf9e8; color:#7c8c83; font:10px/1.4 system-ui; }
+    .hint { position:fixed; bottom:0; left:0; right:0; padding:5px 10px; background:var(--paper); color:var(--muted); font:10px/1.4 system-ui; }
     [hidden] { display:none !important; }
   </style>
   <div class="box" hidden><span class="label">1</span></div>
@@ -57,7 +86,7 @@
   let selected = null, origin = null, pending = null, dragging = false, editingId = null, pointerId = null;
   modal?.addEventListener('close', () => dispose(), { once: true, signal: events.signal });
   const dragThreshold = 8;
-  const state = { reviewId, active: true, pending: null, dispose, acknowledge };
+  const state = { reviewId, active: true, pending: null, dispose, acknowledge, applyPalette };
   window.__achbitReview = state;
   function dispose(reason) {
     endGesture(); events.abort(); host.remove(); state.active = false;
@@ -80,6 +109,9 @@
   }
   function paint(rect) {
     box.hidden = false;
+    box.style.setProperty('--pin-x', (rect.x - 8) + 'px');
+    box.style.setProperty('--pin-y', (rect.y - 9) + 'px');
+    box.style.borderColor = dragging ? 'var(--accent)' : '';
     Object.assign(box.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` });
   }
   function selector(element) {
@@ -152,6 +184,12 @@
   const shield = document.createElement('div');
   shield.style.cssText = 'position:fixed;inset:0;pointer-events:auto;cursor:crosshair;touch-action:none;user-select:none';
   root.prepend(shield);
+  function clearHover() {
+    if (origin || !editor.hidden || pending) return;
+    selected = null;
+    box.hidden = true;
+  }
+  shield.addEventListener('pointerleave', clearHover);
   shield.addEventListener('pointermove', event => {
     if (!editor.hidden || pending) return;
     if (origin) {
@@ -226,7 +264,7 @@
     composing = false;
     updateHint();
   }, { signal: events.signal });
-  window.addEventListener('blur', () => { if (origin) cancel(); }, { signal: events.signal });
+  window.addEventListener('blur', () => { if (origin) cancel(); else clearHover(); }, { signal: events.signal });
   window.addEventListener('pagehide', dispose, { signal: events.signal });
   updateHint();
   if (annotation) {

@@ -168,6 +168,7 @@ pub struct TuiApp {
     detail_scroll: Cell<usize>,
     detail_scroll_max: Cell<usize>,
     viewport_height: Cell<u16>,
+    pub(crate) turn_selection: Cell<Option<usize>>,
     transcript_scroll: Cell<Option<usize>>,
     transcript_scroll_max: Cell<usize>,
 }
@@ -214,6 +215,7 @@ impl TuiApp {
             detail_scroll: Cell::new(0),
             detail_scroll_max: Cell::new(0),
             viewport_height: Cell::new(1),
+            turn_selection: Cell::new(None),
             transcript_scroll: Cell::new(None),
             transcript_scroll_max: Cell::new(0),
         }
@@ -699,6 +701,10 @@ impl TuiApp {
     pub fn scroll_lines(&mut self, down: bool, lines: u16) {
         // An open picker owns navigation; do not scroll the obscured document.
         let delta = if down { 1 } else { -1 };
+        if self.turn_selection.get().is_some() {
+            self.turn_key(if down { KeyCode::Down } else { KeyCode::Up });
+            return;
+        }
         if self.appearance.picker.is_some() {
             self.appearance.move_picker(delta);
             return;

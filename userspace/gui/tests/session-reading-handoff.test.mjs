@@ -122,7 +122,8 @@ test('unfinished cleanup can be retried from the workbench for the same run', as
     const errors = [];
     function Panel() {
       const tree = RunFailureDetails({ projection: view, language: 'zh-CN', onError: error => errors.push(error) });
-      button = findReactElement(tree, node => node.props.children === '重试结束运行');
+      button = findReactElement(tree, node => node.props.children === '重试释放');
+      assert.ok(button, 'the release action is available when cleanup fails');
       return tree;
     }
     renderToStaticMarkup(createElement(Panel));

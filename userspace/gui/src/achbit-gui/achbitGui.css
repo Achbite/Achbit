@@ -53,16 +53,16 @@ button, select, summary, [role='button'] {
 }
 
 ::selection {
-  background: color-mix(in srgb, var(--ac-accent) 22%, transparent);
-  color: inherit;
+  background: var(--ac-text-selection);
+  color: var(--ac-foreground-strong);
 }
 
 /* Native selection still owns copy and keyboard navigation; reading highlights
    paint text fragments without WebKit's block-wide selection bands. */
 html[data-reading-selection] ::selection { background: transparent; }
 ::highlight(achbit-reading-selection) {
-  background: color-mix(in srgb, var(--ac-accent) 22%, transparent);
-  color: inherit;
+  background: var(--ac-text-selection);
+  color: var(--ac-foreground-strong);
 }
 
 button,
@@ -82,6 +82,10 @@ textarea {
   vertical-align: -.125em;
 }
 
+@media (forced-colors: active) {
+  ::selection, ::highlight(achbit-reading-selection) { background: Highlight; color: HighlightText; }
+}
+
 /* Move the glyph only: labels, hit targets and neighboring controls stay still. */
 @media (prefers-reduced-motion: no-preference) {
   button > [data-ui-icon]:not([data-ui-icon='spinner']) {
@@ -95,8 +99,7 @@ textarea {
 /* Entry motion follows existing mounting and disclosure state; it never delays input. */
 :is(.local-agent__attachment-menu, .local-agent__plugin-picker,
   .local-agent__command-suggestions, .local-agent__permission-menu,
-  .local-agent__path-menu, .achbit-session-model__menu,
-  .achbit-session-model__context-popover) {
+  .local-agent__path-menu, .achbit-session-model__context-popover) {
   transform-origin: center bottom;
   animation: ac-surface-enter var(--ac-motion-reveal) var(--ac-ease-out);
 }
@@ -259,61 +262,32 @@ textarea {
 }
 
 .achbit-gui-brand {
-  display: flex;
   min-width: 0;
-  align-items: center;
-  gap: 10px;
   overflow: hidden;
   white-space: nowrap;
-}
-
-.achbit-gui-brand {
+  text-overflow: ellipsis;
   color: var(--ac-foreground-strong);
-  font-size: calc(19px * var(--ac-ui-font-scale, 1));
-  line-height: 1.2;
-  letter-spacing: -.7px;
-  font-weight: var(--ac-weight-semibold);
+  font: 590 calc(19px * var(--ac-ui-font-scale, 1))/1.35 var(--ac-font-ui);
+  letter-spacing: -.52px;
 }
-
-.achbit-gui-brand__mark {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  flex: 0 0 28px;
-  border-radius: 7px;
-  background: var(--ac-foreground-strong);
-  place-items: center;
-  color: var(--ac-surface);
-}
-
-.achbit-gui-brand__mark svg { width: 21px; height: 21px; display: block; }
 
 .achbit-gui-sidebar-brand {
-  --brand-mark-size: 29px;
   container: sidebar-brand / inline-size;
   display: grid;
-  grid-template-columns: minmax(0, max-content) auto;
-  justify-content: start;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 4px 6px;
-  flex: 0 0 auto;
+  gap: 6px;
+  flex: none;
   min-height: 32px;
-  padding: 0 3px;
-}
-.achbit-gui-sidebar-brand .achbit-gui-brand { justify-self: start; max-width: 100%; gap: 6px; font-size: calc(20px * var(--ac-ui-font-scale, 1)); color: var(--sidebar-ink); }
-.achbit-gui-sidebar-brand .achbit-gui-brand__mark { color: inherit; background: transparent; border-radius: 0; }
-.achbit-gui-sidebar-brand .achbit-gui-brand__mark,
-.achbit-gui-sidebar-brand .achbit-gui-brand__mark svg {
-  width: var(--brand-mark-size);
-  height: var(--brand-mark-size);
-  flex-basis: var(--brand-mark-size);
+  padding: 0 4px 0 var(--sidebar-inset);
 }
 .achbit-gui-sidebar-brand > .project-collaboration-control { display: contents; }
 .achbit-gui-sidebar-brand .ac-segmented-control {
   --ac-surface-hover: transparent;
   background: transparent;
-  --ac-control-padding: 6px;
-  --ac-control-size-compact: calc(var(--brand-mark-size) - 4px);
+  --ac-control-padding: 8px;
+  --ac-control-size-compact: 26px;
+  gap: 1px;
   grid-column: 2;
   justify-self: end;
   flex-wrap: nowrap;
@@ -332,14 +306,11 @@ textarea {
   grid-column: 1 / -1;
   overflow-wrap: anywhere;
 }
-@container sidebar-brand (max-width: 185px) {
-  .achbit-gui-brand:has(+ .project-collaboration-control) > .achbit-gui-brand__name {
-    position: absolute;
-    clip-path: inset(50%);
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-  }
+@container sidebar-brand (max-width: 205px) {
+  .achbit-gui-brand { font-size: var(--ac-font-title); }
+  .achbit-gui-sidebar-brand .ac-segmented-control { --ac-control-padding: 5px; }
 }
-.achbit-gui-left-rail[data-collapsed] .project-collaboration-control { display: none; }
-.achbit-gui-left-rail[data-collapsed] .achbit-gui-brand > span:not(.achbit-gui-brand__mark) { display: none; }
+@container sidebar-brand (max-width: 162px) {
+  .achbit-gui-sidebar-brand .ac-segmented-control { grid-column: 1 / -1; justify-self: start; }
+}
+.achbit-gui-left-rail[data-collapsed] .achbit-gui-sidebar-brand { display: none; }

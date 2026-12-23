@@ -1,29 +1,45 @@
 import { t } from '../../i18n';
-import { useEffect, useLayoutEffect, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { IconButton, UiIcon } from '../../ui-components';
 import { useDismissibleLayer } from '../shared/useDismissibleLayer';
 import { useConversationHost } from './ConversationHost';
 import { loadComposerImage } from './ComposerImageAttachment';
+import { whenPreviewVisible } from './visibleImageReads';
 import type { ComposerState } from './composerSubmission';
 import './annotationList.css';
 
 type Draft = ComposerState['pastedTexts'][number];
 
-function CaptureThumbnail({ path }: { path: string }) {
+function CaptureThumbnail({ path, expandLabel }: { path: string; expandLabel?: string }) {
   const host = useConversationHost();
-  const [url, setUrl] = useState<string>();
+  const slot = useRef<HTMLSpanElement>(null);
+  const [capture, setCapture] = useState<{ host: typeof host; path: string; url: string }>();
   useEffect(() => {
+    if (!slot.current) return;
     const controller = new AbortController();
     let release: (() => void) | undefined;
-    void loadComposerImage({ path }, host, controller.signal).then(image => {
+    const stop = whenPreviewVisible(slot.current, () => loadComposerImage({ path }, host, controller.signal).then(image => {
       if (controller.signal.aborted) { image.release?.(); return; }
       release = image.release;
-      setUrl(image.url);
-    }).catch(() => { /* The comment and original region remain available without a thumbnail. */ });
-    return () => { controller.abort(); release?.(); };
+      setCapture({ host, path, url: image.url });
+    }).catch(() => { /* The original region and comment remain available. */ }));
+    return () => { stop(); controller.abort(); release?.(); };
   }, [host, path]);
-  return url ? <img src={url} alt="" onError={() => setUrl(undefined)} /> : <UiIcon name="browser" size={16} />;
+  if (capture?.host !== host || capture.path !== path) return <span ref={slot}><UiIcon name="browser" size={16} /></span>;
+  const image = <img className="annotation-thumbnail" src={capture.url} alt="" onError={() => setCapture(undefined)} />;
+  return expandLabel ? <details className="annotation-list__capture">
+    <summary aria-label={expandLabel} title={expandLabel}>{image}</summary>
+  </details> : image;
+}
+
+export function AnnotationIcon({ notes, children }: { notes: Draft[]; children: ReactNode }) {
+  const captures = notes.flatMap(note => note.browserReview?.screenshot
+    ? [{ key: note.inputId, path: note.browserReview.screenshot }] : []).slice(-2);
+  if (!captures.length) return children;
+  return <span className="annotation-stack" aria-hidden="true">
+    {captures.map(({ key, path }) => <CaptureThumbnail key={key} path={path} />)}
+  </span>;
 }
 
 function annotationKind(item: Draft, zh: boolean) {
@@ -45,6 +61,7 @@ export function AnnotationList({ id, list, trigger, notes, chinese: zh, onClose,
   onRemove(id: string): void;
 }) {
   const language = zh ? 'zh-CN' : 'en-US';
+  const maxHeight = notes.some(note => note.browserReview?.screenshot) ? 440 : 360;
   useDismissibleLayer({ open: true, escapeCapture: true, roots: [list, trigger], trigger, onDismiss: onClose });
   useLayoutEffect(() => {
     const panel = list.current!, button = trigger.current!;
@@ -53,7 +70,7 @@ export function AnnotationList({ id, list, trigger, notes, chinese: zh, onClose,
       const above = rect.top - 14, below = innerHeight - rect.bottom - 14;
       const up = above >= Math.min(240, below);
       panel.style.left = Math.max(8, Math.min(rect.left, innerWidth - panel.offsetWidth - 8)) + 'px';
-      panel.style.maxHeight = Math.min(360, Math.max(above, up ? 0 : below)) + 'px';
+      panel.style.maxHeight = Math.max(0, Math.min(maxHeight, up ? above : below)) + 'px';
       panel.style.bottom = up ? innerHeight - rect.top + 6 + 'px' : '';
       panel.style.top = up ? '' : rect.bottom + 6 + 'px';
     };
@@ -69,15 +86,14 @@ export function AnnotationList({ id, list, trigger, notes, chinese: zh, onClose,
       window.removeEventListener('resize', align);
       window.removeEventListener('scroll', align, true);
     };
-  }, [trigger, list]);
-  return createPortal(<ol className="annotation-list" id={id} ref={list} tabIndex={-1}
+  }, [trigger, list, maxHeight]);
+  return createPortal(<ol className="annotation-list" id={id} ref={list} tabIndex={-1} data-viewer-focus
     aria-label={t(language, 'conversation.annotationList.draftAnnotations')} data-native-overlay>
     {notes.map((note, i) => {
       const page = note.browserReview;
       return <li key={note.inputId}>
         <div className="annotation-list__heading">
           <span>{i + 1}</span>
-          {page?.screenshot && <CaptureThumbnail key={page.screenshot} path={page.screenshot} />}
           <span className="annotation-list__kind">{annotationKind(note, zh)}</span>
           <IconButton size="compact" icon="compose" aria-label={t(language, 'conversation.annotationList.editAnnotation', { index: i + 1 })}
             onClick={e => onEdit(note, e.currentTarget.closest<HTMLElement>('.annotation-list__heading')!)} />
@@ -87,6 +103,8 @@ export function AnnotationList({ id, list, trigger, notes, chinese: zh, onClose,
               onRemove(note.inputId);
             }} />
         </div>
+        {page?.screenshot && <CaptureThumbnail key={page.screenshot} path={page.screenshot}
+          expandLabel={t(language, 'conversation.annotationList.toggleCapture')} />}
         <p>{note.textReview?.comment ?? page?.annotation.comment}</p>
       </li>;
     })}

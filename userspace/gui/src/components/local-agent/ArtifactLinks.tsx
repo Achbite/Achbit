@@ -27,6 +27,7 @@ export function ArtifactLinks({ artifacts, onOpen, location }: {
   const [error, setError] = React.useState<string | null>(null);
   const [menu, setMenu] = React.useState<{ x: number; y: number; artifact: ArtifactProjection;
     resource: { workspaceId: string; logicalPath: string } } | null>(null);
+  const menuAnchor = React.useRef<HTMLButtonElement>(null);
   const sequence = React.useRef(0);
   const owner = artifacts[0]?.sessionId;
   React.useLayoutEffect(() => {
@@ -50,6 +51,7 @@ export function ArtifactLinks({ artifacts, onOpen, location }: {
       const context = resource ? (event: React.MouseEvent<HTMLButtonElement>) => {
         event.preventDefault();
         event.stopPropagation();
+        menuAnchor.current = event.currentTarget;
         const rect = event.currentTarget.getBoundingClientRect();
         setMenu({ artifact, resource, x: event.clientX || rect.left, y: event.clientY || rect.bottom });
       } : undefined;
@@ -70,7 +72,7 @@ export function ArtifactLinks({ artifacts, onOpen, location }: {
         })}>{content}</Button>
         : <div className="achbit-gui-output-item document-artifacts__item" title={resourceLocation} key={artifact.artifactId}>{content}</div>;
     })}
-    {menu && artifacts.includes(menu.artifact) && <FileLocationMenu x={menu.x} y={menu.y} close={() => setMenu(null)}
+    {menu && artifacts.includes(menu.artifact) && <FileLocationMenu anchor={menuAnchor} x={menu.x} y={menu.y} close={() => setMenu(null)}
       copy={() => run(() => host.copyText(menu.resource.logicalPath))}
       locate={host.locatePath ? () => run(current => openBoundResource(host, menu.artifact.sessionId, menu.resource.workspaceId,
         menu.resource.logicalPath, undefined, current, () => {}, 'locate')) : undefined} />}

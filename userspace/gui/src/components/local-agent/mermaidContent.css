@@ -12,7 +12,6 @@
 .conversation-diagram .conversation-diagram__open { display: block; width: min(100%,var(--diagram-width, 100%)); min-width: var(--diagram-min-width, 0); margin: 0 auto; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
 .conversation-diagram .conversation-diagram__open img { display: block; width: 100%; height: auto; }
 .conversation-diagram .conversation-diagram__open[hidden] { display: none; }
-.conversation-diagram .conversation-code .conversation-copy-button { opacity: 1; pointer-events: auto; }
 .conversation-diagram .conversation-code pre { max-height: 340px; }
 @media (pointer: coarse) {
   .conversation-diagram__actions .reader-icon-button, .conversation-diagram .conversation-diagram__menu button { min-width: 44px; min-height: 44px; }

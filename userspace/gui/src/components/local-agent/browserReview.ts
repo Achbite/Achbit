@@ -28,6 +28,17 @@ export function formatBrowserAnnotation(note: BrowserAnnotation, previewId: stri
     t(language, 'conversation.browserReview.myComment'), note.comment].join('\n\n');
 }
 
+/** Only the unquoted section after the evidence is a user comment. The note
+ * can be reopened after changing the display language. */
+export function browserAnnotationComment(text: string): string | undefined {
+  const sections = text.replace(/\r\n/g, '\n').split('\n\n');
+  const evidence = sections.findIndex(section => section.startsWith('> '));
+  if (evidence < 0) return undefined;
+  const heading = sections[evidence + 1];
+  if (heading !== t('zh-CN', 'conversation.browserReview.myComment') && heading !== t('en-US', 'conversation.browserReview.myComment')) return undefined;
+  return sections.slice(evidence + 2).join('\n\n') || undefined;
+}
+
 /** A capture is optional; when present, only a unique attached image may be opened. */
 export function browserAnnotationCapture(text: string, references: FilesystemReference[]): FilesystemReference | undefined {
   const lines = text.split('\n');

@@ -20,11 +20,15 @@ function capture(Component, props) {
 }
 
 test('annotation capture evidence keeps user comments separate and names only a unique attached image', async t => {
-  const [{ formatBrowserAnnotation, browserAnnotationCapture }] = await loadGuiModules(t, ['/src/components/local-agent/browserReview.ts']);
+  const [{ formatBrowserAnnotation, browserAnnotationCapture, browserAnnotationComment }] = await loadGuiModules(t, ['/src/components/local-agent/browserReview.ts']);
   for (const chinese of [true, false]) {
     const text = formatBrowserAnnotation(annotation, 'preview:one', chinese, '/private/captures/capture.png');
     assert.doesNotMatch(text, /\/private\/captures/);
     assert.ok(text.endsWith(annotation.comment));
+    assert.equal(browserAnnotationComment(text), annotation.comment);
+    const quoted = formatBrowserAnnotation({ ...annotation, text: 'My comment: page text', comment: '我的点评：\n\nMy comment:\n\nsecond' }, 'preview:one', chinese);
+    assert.equal(browserAnnotationComment(quoted), '我的点评：\n\nMy comment:\n\nsecond');
+    assert.equal(browserAnnotationComment('> My comment: page text'), undefined);
     assert.equal(browserAnnotationCapture(text, [image]), image);
     assert.equal(browserAnnotationCapture(text, [{ ...image, logicalPath: 'imported/capture.png' }]).workspaceId, image.workspaceId);
     assert.equal(browserAnnotationCapture(formatBrowserAnnotation(annotation, 'preview:one', chinese), []), undefined,
@@ -56,7 +60,9 @@ test('sent image and annotation previews use retained resource handles and prese
     ['text', 'session:one', { workspaceId: note.workspaceId, logicalPath: note.logicalPath }, signal],
     ['image', 'session:one', { workspaceId: image.workspaceId, logicalPath: image.logicalPath }, 'image', signal],
   ]);
-  assert.equal(loaded.kind, 'image'); loaded.release();
+  assert.equal(loaded.kind, 'image');
+  assert.equal(loaded.comment, annotation.comment);
+  loaded.release();
   content = formatBrowserAnnotation(annotation, 'preview:one', true);
   assert.deepEqual(await loadMessageAttachmentImage('session:one', note, [note], host, signal), { kind: 'text' });
   const error = new Error('original_resource_failure');
@@ -94,7 +100,7 @@ test('compact sent attachments keep localized annotation labels, original file a
       identity: reference => ({ 'data-ui-action': 'conversation.references.open', 'data-ui-target': reference.referenceId }),
       onOpen: async ref => { assert.ok(refs.includes(ref)); opened.push([ref.workspaceId, ref.logicalPath]); }, onError: error => errors.push(error) });
     const preview = findReactElement(tree, node => node.props.reference === note);
-    assert.equal(preview.props.label, language === 'zh-CN' ? '标注 1' : 'Annotation 1');
+    assert.equal(preview.props.label, language === 'zh-CN' ? '批注 1' : 'Annotation 1');
     const viewer = capture(preview.type, preview.props);
     assert.equal(viewer.type, ImageReview);
     assert.equal(viewer.props.triggerIdentity['data-ui-target'], note.referenceId);

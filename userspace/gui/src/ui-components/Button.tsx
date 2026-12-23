@@ -1,7 +1,7 @@
 import type { ComponentPropsWithRef } from 'react';
 import './controls.css';
 
-export type ButtonVariant = 'ghost' | 'secondary' | 'primary' | 'danger';
+export type ButtonVariant = 'ghost' | 'secondary' | 'primary' | 'outline' | 'danger-ghost' | 'danger';
 export type ControlSize = 'compact' | 'standard' | 'large';
 export type ButtonProps = ComponentPropsWithRef<'button'> & {
   variant?: ButtonVariant;

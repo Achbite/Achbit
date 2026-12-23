@@ -8,7 +8,7 @@ export function ConfirmRemoval({ label, name, language, disabled, remove }: {
   const [open,setOpen]=useState(false);
   const question = t(language, 'settings.removal.confirm', { name });
   return <>
-    <Button variant="danger" disabled={disabled} onClick={()=>setOpen(true)}>{label}</Button>
+    <Button variant="danger-ghost" disabled={disabled} onClick={()=>setOpen(true)}>{label}</Button>
     {open && <ModalDialog className="achbit-gui-text-dialog-backdrop" aria-label={question} onClose={()=>setOpen(false)}>
       <section className="achbit-gui-text-dialog">
         <header><h2>{question}</h2></header>

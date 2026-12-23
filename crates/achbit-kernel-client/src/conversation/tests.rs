@@ -1064,6 +1064,41 @@ fn project_role_decodes_independently_for_session_and_frozen_run() {
     assert!(serde_json::from_value::<SessionProjection>(input).is_err());
 }
 
+#[test]
+fn context_target_is_optional_and_does_not_reduce_the_physical_window() {
+    let mut value = projection_value();
+    let without_target: SessionProjection = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(without_target.validate(), Ok(()));
+    assert_eq!(
+        without_target.context_usage.unwrap().context_target_tokens,
+        None
+    );
+
+    // Observed usage (80 input + 10 output) may exceed the configured target.
+    value["contextUsage"]["contextTargetTokens"] = json!(85);
+    let targeted: SessionProjection = serde_json::from_value(value).unwrap();
+    assert_eq!(targeted.validate(), Ok(()));
+    assert_eq!(
+        targeted.context_usage.unwrap().context_target_tokens,
+        Some(85)
+    );
+}
+
+#[test]
+fn context_target_rejects_invalid_values() {
+    for invalid in [json!(null), json!(-1), json!(1.5), json!("80")] {
+        let mut value = projection_value();
+        value["contextUsage"]["contextTargetTokens"] = invalid;
+        assert!(serde_json::from_value::<SessionProjection>(value).is_err());
+    }
+    for invalid in [0, 1000, 1001] {
+        let mut value = projection_value();
+        value["contextUsage"]["contextTargetTokens"] = json!(invalid);
+        let projection: SessionProjection = serde_json::from_value(value).unwrap();
+        assert!(projection.validate().is_err());
+    }
+}
+
 fn reported_reasoning_projection_value() -> Value {
     let mut value = projection_value();
     value["contextUsage"]["reasoningOutputTokens"] = json!(4);
@@ -1253,4 +1288,56 @@ fn rejects_context_usage_without_its_exact_request_receipt() {
     value["contextUsage"]["providerRequestId"] = json!("provider-request:other");
     let projection: SessionProjection = serde_json::from_value(value).expect("projection decodes");
     assert!(projection.validate().is_err());
+}
+
+#[test]
+fn catalog_keeps_failed_deletions_separate_from_visible_sessions() {
+    let mut value = json!({
+        "projects": [],
+        "sessions": [{
+            "id": "session:kept", "title": "Visible", "workspaceBindings": [],
+            "createdAt": "1", "updatedAt": "1"
+        }]
+    });
+    let clean: ConversationCatalog = serde_json::from_value(value.clone()).unwrap();
+    clean.validate().unwrap();
+    assert!(clean.deletion_failures.is_empty());
+
+    value["deletionFailures"] = json!([{
+        "sessionId": "owner", "title": "Example", "message": "private directory changed"
+    }]);
+    let catalog: ConversationCatalog = serde_json::from_value(value).unwrap();
+    catalog.validate().unwrap();
+    assert_eq!(catalog.sessions, clean.sessions);
+    assert_eq!(catalog.deletion_failures.len(), 1);
+    let failure = &catalog.deletion_failures[0];
+    assert_eq!(failure.session_id, "owner");
+    assert_eq!(failure.title, "Example");
+    assert_eq!(failure.message, "private directory changed");
+}
+
+#[test]
+fn catalog_rejects_malformed_deletion_failures_and_unknown_fields() {
+    let mut value = json!({"projects": [], "sessions": []});
+    for malformed in [
+        json!(null),
+        json!({}),
+        json!([{"sessionId": "owner", "title": "Example"}]),
+        json!([{"sessionId": "owner", "title": "Example", "message": 42}]),
+        json!([{"sessionId": "owner", "title": "Example", "message": "failed", "other": 1}]),
+    ] {
+        value["deletionFailures"] = malformed;
+        assert!(serde_json::from_value::<ConversationCatalog>(value.clone()).is_err());
+    }
+    for field in ["sessionId", "title", "message"] {
+        value["deletionFailures"] = json!([{
+            "sessionId": "owner", "title": "Example", "message": "failed"
+        }]);
+        value["deletionFailures"][0][field] = json!(" ");
+        let catalog: ConversationCatalog = serde_json::from_value(value.clone()).unwrap();
+        assert!(catalog.validate().is_err(), "{field}");
+    }
+    value["deletionFailures"] = json!([]);
+    value["workspaces"] = json!([]);
+    assert!(serde_json::from_value::<ConversationCatalog>(value).is_err());
 }

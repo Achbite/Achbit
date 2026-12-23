@@ -17,6 +17,12 @@ use std::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+// Leave the last terminal cell unused to avoid automatic wrapping.
+fn prompt(width: u16) -> (&'static str, u16) {
+    let prefix = if width > 10 { "achbit> " } else { "" };
+    (prefix, width.saturating_sub(prefix.len() as u16 + 1).max(1))
+}
+
 pub struct Regular {
     row: Option<u16>,
     tail: String,
@@ -81,11 +87,7 @@ impl Regular {
         Ok((view, rx))
     }
     pub fn width() -> u16 {
-        terminal::size()
-            .unwrap_or((80, 24))
-            .0
-            .saturating_sub(9)
-            .max(1)
+        prompt(terminal::size().unwrap_or((80, 24)).0).1
     }
     pub fn hide(&mut self) -> io::Result<()> {
         if let Some(row) = self.row.take() {
@@ -129,7 +131,8 @@ impl Regular {
         let (width, height) = terminal::size().unwrap_or((80, 24));
         let max = usize::from(height.saturating_sub(1).max(1));
         let w = usize::from(width.saturating_sub(1).max(1));
-        let layout = e.layout(Self::width());
+        let (prefix, input_width) = prompt(width);
+        let layout = e.layout(input_width);
         let visible = layout.rows.len().min(max.min(4));
         let start = (layout.cursor.0 + 1).saturating_sub(visible);
         let mut above = vec![];
@@ -163,7 +166,6 @@ impl Regular {
         let skip = above.len().saturating_sub(budget);
         let mut lines: Vec<String> = above.into_iter().skip(skip).collect();
         let row = lines.len() + layout.cursor.0 - start;
-        let prefix = if width > 10 { "achbit> " } else { "" };
         for (i, s) in layout.rows.iter().skip(start).take(visible).enumerate() {
             lines.push(format!(
                 "{}{}",
@@ -220,5 +222,18 @@ impl Drop for Regular {
         let _ = self.finish_tail();
         let _ = execute!(io::stdout(), DisableBracketedPaste);
         let _ = terminal::disable_raw_mode();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_and_input_fit_the_same_terminal_width() {
+        assert_eq!(prompt(80), ("achbit> ", 71));
+        assert_eq!(prompt(10), ("", 9));
+        assert_eq!(prompt(0), ("", 1));
+        assert_eq!(Editor::from("中文").layout(prompt(12).1).rows.len(), 2);
     }
 }

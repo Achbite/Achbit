@@ -240,7 +240,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
               else if (event.key === 'ArrowUp') searchInput.current?.focus();
             }}
             onClick={() => navigate(entry.category as SettingsKey, entry.id)}>
-            <strong>{entry.title}</strong><span>{items.find((item) => item.key === entry.category)?.label}</span>
+            <strong>{entry.title}</strong>{!entry.id.startsWith('page-') && <span>{items.find((item) => item.key === entry.category)?.label}</span>}
           </button>)}
           {!matches.length && <p>{t(language, 'settings.noSearchMatch')}</p>}
         </div>}

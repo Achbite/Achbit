@@ -478,7 +478,10 @@ test('a pending confirmation remains interactive and cannot be replaced by anoth
   assert.deepEqual(b.calls.at(-1), { command: 'achbit_update_prepare_response', args: { nonce: 8, storage: null } });
   assert.equal(updates.productUpdateConfirmation(), pending);
   assert.equal(b.calls.some(call => call.command === 'achbit_update_prepare_response' && call.args.nonce === 7), false);
-  findReactElement(notice, node => node.type === 'button' && /继续更新并重启|Update and restart/.test(node.props.children)).props.onClick();
+  const confirm = findReactElement(notice, node => node.type === Button && /继续更新并重启|Update and restart/.test(node.props.children));
+  assert.match(renderToStaticMarkup(confirm), /^<button type="button"/);
+  assert.equal(confirm.props.variant, 'secondary');
+  confirm.props.onClick();
   await flush();
   assert.equal(updates.productUpdateConfirmation(), null);
   const reply = b.calls.at(-1);
@@ -490,14 +493,17 @@ test('a pending confirmation remains interactive and cannot be replaced by anoth
 
 test('cancel and dismiss decline the preparation without requesting another install', async t => {
   const b = browser(t);
-  const [updates, { ProductUpdateNotice }] = await loadGuiModules(t, [
-    '/src/services/productUpdates.ts', '/src/components/shared/ProductUpdateNotice.tsx',
+  const [updates, { ProductUpdateNotice }, { Button }] = await loadGuiModules(t, [
+    '/src/services/productUpdates.ts', '/src/components/shared/ProductUpdateNotice.tsx', '/src/ui-components/index.ts',
   ]);
   const stop = await updates.installProductUpdateMonitor(); b.cleanups.push(stop); await flush();
   for (const nonce of [10, 11]) {
     b.handlers.get('achbit:update-prepare')({ payload: { nonce, manual: true, busy: true } }); await flush();
     const notice = capture(ProductUpdateNotice, undefined, false).tree;
-    if (nonce === 10) findReactElement(notice, node => node.type === 'button' && node.props.autoFocus).props.onClick();
+    const cancel = findReactElement(notice, node => node.type === Button && node.props.autoFocus);
+    assert.match(renderToStaticMarkup(cancel), /^<button type="button"/);
+    assert.match(cancel.props.children, /暂不更新|Not now/);
+    if (nonce === 10) cancel.props.onClick();
     else findReactElement(notice, node => typeof node.props.onClose === 'function').props.onClose();
     await flush();
     assert.equal(updates.productUpdateConfirmation(), null);

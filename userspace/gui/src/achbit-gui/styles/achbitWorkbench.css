@@ -3,9 +3,9 @@
   --ac-rail-width: 46px;
   --ac-drawer-width: min(var(--ac-navigation-width), calc(100vw - 54px));
   --ac-sidebar-width: var(--ac-navigation-width);
-  --ac-conversation-shadow: 0 0 14px color-mix(in srgb, var(--ac-shadow-color) 5%, transparent),
-    0 2px 5px color-mix(in srgb, var(--ac-shadow-color) 4%, transparent);
-  --ac-pane-line: color-mix(in srgb, var(--ac-border) 42%, transparent);
+  --ac-conversation-shadow: 0 1px 3px color-mix(in srgb, var(--ac-shadow-color) 2.5%, transparent),
+    0 6px 24px -6px color-mix(in srgb, var(--ac-shadow-color) 7%, transparent);
+  --ac-pane-line: var(--ac-border);
   --ac-navigation-leading: calc(var(--ac-navigation-inset) + 3 * var(--ac-control-size) + 2 * var(--ac-navigation-control-gap) + var(--ac-navigation-title-gap));
   --ac-title-inset: max(8px, calc(var(--ac-navigation-leading) - var(--ac-sidebar-width)));
   /* Leave a scrollable tab beside the Reader tools and desktop window controls. */
@@ -15,7 +15,8 @@
   --ac-workbench-layer-titlebar: 21;
   --ac-workbench-layer-navigation: 22;
   --ac-workbench-layer-feedback: 30;
-  --ac-navigation-row: 31px;
+  --ac-navigation-row: 32px;
+  --ac-radius-control: 9px;
   display: grid;
   position: relative;
   width: 100%;
@@ -135,7 +136,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 14px;
   overflow: auto;
   padding: 12px 16px 0;
   border-radius: 0;
@@ -354,3 +355,14 @@
   justify-items: start;
   background: var(--ac-surface-raised);
 }
+
+:root[data-product='achbit-gui'] .local-agent__empty--welcome strong{font-size:clamp(21px,2.1vw,28px);font-weight:450;letter-spacing:-.025em}
+:root[data-product='achbit-gui'] .local-agent--workbench .local-agent__composer{border-radius:20px}
+:root[data-product='achbit-gui'] .local-agent__composer-footer{padding:5px 10px 9px 13px}
+:root[data-product='achbit-gui'] .local-agent__composer-tools{gap:4px}
+:root[data-product='achbit-gui'] .local-agent__composer .local-agent__permission-summary{width:30px;min-height:30px}
+:root[data-product='achbit-gui'] .achbit-session-model__selector{font-size:var(--ac-font-label);gap:5px}
+:root[data-product='achbit-gui'] .achbit-session-model__selector:is(:hover,[aria-expanded=true]),:root[data-product='achbit-gui'] .local-agent__composer-tools [aria-expanded=true]{background:var(--ac-selection);color:var(--ac-foreground)}
+:root[data-product='achbit-gui'] :is(.local-agent__attachment-menu,.achbit-gui-session-context-menu,.achbit-gui-project-create-menu,.achbit-session-model__menu,.local-agent__permission-menu,.achbit-session-model__context-popover){border-radius:14px;padding:6px;border:1px solid var(--ac-border);box-shadow:var(--ac-shadow-panel)}
+:root[data-product='achbit-gui'] .achbit-session-model__menu :is(button[role=menuitemradio],.ac-button[role=radio])[aria-disabled=true] {cursor:default;opacity:.5;filter:none}
+:root[data-product='achbit-gui'] .achbit-session-model__menu :is(button[role=menuitemradio],.ac-button[role=radio])[aria-disabled=true]:not([aria-checked=true]) {background:transparent}

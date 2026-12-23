@@ -5,7 +5,7 @@ import { productUpdateSnapshot, subscribeProductUpdates, requestProductUpdate, p
 import { useSettingsStore } from '../../state/settingsStore';
 import AchbitShellIcon from './AchbitShellIcon';
 import './productUpdateNotice.css';
-import { ModalDialog } from '../../ui-components';
+import { Button, ModalDialog, PanelHeader } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 
 export function ProductUpdateNotice() {
@@ -53,15 +53,19 @@ export function ProductUpdateNotice() {
     {confirmation && <ModalDialog aria-label={t(language, 'productUpdate.confirmTitle')}
       className="achbit-gui-text-dialog-backdrop" onClose={() => respondProductUpdate(false)}>
       <div {...identity.part('confirmation')} className="achbit-gui-text-dialog">
-        <header><h2>{t(language, 'productUpdate.confirmTitle')}</h2></header>
-        <p className="achbit-gui-text-dialog__message">{t(language, confirmation.busy ? 'productUpdate.confirmBusy' : 'productUpdate.confirmRestart')}</p>
-        {confirmation.petDraft && <p className="achbit-gui-text-dialog__message">{t(language, 'productUpdate.confirmPetDraft')}</p>}
-        {confirmation.unsaved.length > 0 && <div className="achbit-gui-text-dialog__message">
-          <p>{t(language, 'productUpdate.confirmUnsaved')}</p>
-          <ul>{[...new Set(confirmation.unsaved)].map(label => <li key={label}>{label}</li>)}</ul>
-        </div>}
-        <footer><button {...identity.action('cancel', 'click')} autoFocus onClick={() => respondProductUpdate(false)}>{t(language, 'productUpdate.cancel')}</button>
-          <button {...identity.action('confirm', 'click')} onClick={() => respondProductUpdate(true)}>{t(language, 'productUpdate.confirm')}</button></footer>
+        <PanelHeader><h2>{t(language, 'productUpdate.confirmTitle')}</h2></PanelHeader>
+        <div className="achbit-gui-text-dialog__body">
+          <p>{t(language, confirmation.busy ? 'productUpdate.confirmBusy' : 'productUpdate.confirmRestart')}</p>
+          {confirmation.petDraft && <p>{t(language, 'productUpdate.confirmPetDraft')}</p>}
+          {confirmation.unsaved.length > 0 && <>
+            <p>{t(language, 'productUpdate.confirmUnsaved')}</p>
+            <ul>{[...new Set(confirmation.unsaved)].map(label => <li key={label}>{label}</li>)}</ul>
+          </>}
+        </div>
+        <footer>
+          <Button {...identity.action('cancel', 'click')} autoFocus onClick={() => respondProductUpdate(false)}>{t(language, 'productUpdate.cancel')}</Button>
+          <Button {...identity.action('confirm', 'click')} variant="secondary" onClick={() => respondProductUpdate(true)}>{t(language, 'productUpdate.confirm')}</Button>
+        </footer>
       </div>
     </ModalDialog>}
   </>;

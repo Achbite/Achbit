@@ -177,7 +177,12 @@ pub(super) async fn execute_request(
             if !page.visible {
                 return Err("Open the page before annotating it.".into());
             }
-            let options = json!({"labels": input["labels"], "annotation": input["annotation"], "reviewId": input["reviewId"]});
+            let options = json!({
+                "labels": input["labels"],
+                "annotation": input["annotation"],
+                "reviewId": input["reviewId"],
+                "palette": input["palette"],
+            });
             return eval(view, format!("{}({options})", include_str!("review.js"))).await;
         }
         "reviewRead" | "reviewAcknowledge" | "reviewEnd" => {
@@ -186,7 +191,12 @@ pub(super) async fn execute_request(
             } else {
                 None
             };
-            let options = json!({"action":action,"reviewId":input["reviewId"],"id":annotation_id});
+            let options = json!({
+                "action": action,
+                "reviewId": input["reviewId"],
+                "id": annotation_id,
+                "palette": input["palette"],
+            });
             return eval(
                 view,
                 format!("{}({options})", include_str!("review_command.js")),

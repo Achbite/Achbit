@@ -47,7 +47,11 @@ export function sourcedReplies(events: readonly CollaborationAttemptActivity[], 
   const replies = new Map<string, CollaborationAttemptActivity>();
   for (const fact of events) {
     if (!sourceSpeaker(fact,attempt)) continue;
-    if (attempt.status==='succeeded' && attempt.result && fact.itemId && fact.itemId===attempt.deliveryItemId) continue;
+    if (attempt.result && fact.itemId && fact.itemId===attempt.deliveryItemId) {
+      if (attempt.status==='succeeded') continue;
+      // Only the exact final diagnostic belongs to the failure row. Keep partial or distinct replies.
+      if (attempt.status==='failed' && fact.role==='assistant' && fact.phase==='final' && fact.text===attempt.result) continue;
+    }
     const key = fact.itemId ?? String(fact.sequence);
     const previous = replies.get(key);
     if (!previous || fact.sequence >= previous.sequence) replies.set(key, fact);

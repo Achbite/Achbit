@@ -2,15 +2,35 @@
 .document-preview__toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--ac-border, var(--line)); color: var(--ac-muted, var(--text-muted)); font-size: var(--ac-font-caption, 12px); }
 .document-preview__toolbar button:not(.ac-button) { min-height:30px; padding:4px 9px; border:0; border-radius:var(--ac-radius-control); background:transparent; color:var(--ac-foreground); font:inherit; }
 .document-preview__toolbar button:not(.ac-button):hover:not(:disabled) { background:var(--ac-surface-hover); }
-.document-preview__toolbar select, .document-preview__toolbar input { min-height: 30px; padding: 4px 9px; border: 1px solid var(--ac-border, var(--line)); border-radius: 7px; background: var(--ac-surface-raised, var(--bg-panel)); color: var(--ac-foreground, var(--text-main)); font: inherit; }
+.document-preview__toolbar select, .document-preview__toolbar input:not([type=radio]) { min-height: 30px; padding: 4px 9px; border: 1px solid var(--ac-border, var(--line)); border-radius: 7px; background: var(--ac-surface-raised, var(--bg-panel)); color: var(--ac-foreground, var(--text-main)); font: inherit; }
 .document-preview__toolbar button { cursor: pointer; }
 .document-preview__toolbar button:disabled { opacity: .45; cursor: default; }
 .document-preview__toolbar label { display: flex; align-items: center; gap: 6px; }
-.document-preview__toolbar input { width: 70px; }
+.document-preview__toolbar input:not([type=radio]) { width: 70px; }
 .document-preview__toolbar a { margin-left: auto; color: var(--ac-accent, var(--accent)); text-decoration: none; }
 .document-preview__html-surface { position:relative; height:min(66dvh,760px); min-height:0; overflow:hidden; background:var(--ac-surface); }
 .document-preview__html { position:absolute; inset:0; width:100%; height:100%; border:0; background:var(--ac-document-paper); }
-.document-preview__markdown { padding: 24px clamp(18px, 4vw, 48px); overflow-wrap: anywhere; }
+.document-preview__markdown {
+  box-sizing: border-box; width: 100%; max-width: 790px; margin-inline: auto;
+  padding: clamp(14px,3.5%,28px) clamp(16px,4%,32px) 40px; overflow-wrap: anywhere;
+}
+.document-preview__markdown .conversation-markdown { color: var(--ac-foreground); line-height: 1.62; font-family: var(--ac-font-ui); }
+.document-preview__markdown .conversation-markdown :is(h1,h2,h3,h4,h5,h6) { margin: 1.05em 0 .34em; font-weight: 570; line-height: 1.38; }
+.document-preview__markdown .conversation-markdown h1 { font-size: 1.42em; letter-spacing: -.018em; }
+.document-preview__markdown .conversation-markdown h2 { font-size: 1.15em; }
+.document-preview__markdown .conversation-markdown > :is(p,ul,ol,.conversation-table) { margin-block: .42em; }
+.document-preview__markdown .conversation-markdown > :first-child { margin-block-start: 0; }
+.document-preview__markdown .conversation-markdown li + li { margin-block-start: .23em; }
+.document-preview__markdown .conversation-markdown .contains-task-list { padding-inline-start: 0; }
+.document-preview__markdown .task-list-item { list-style: none; }
+.document-preview__markdown input[type=checkbox] { margin: 0 .5em 0 0; vertical-align: middle; }
+.document-preview__markdown .conversation-table-scroll { border: 1px solid var(--ac-border); border-radius: 8px; }
+.document-preview__markdown .conversation-table :is(th,td) {
+  background: var(--reader-paper, var(--ac-surface)); padding: .45em .8em; font-size: .94em;
+}
+.document-preview__markdown .conversation-table th {
+  background: color-mix(in srgb, var(--ac-foreground) 5%, var(--reader-paper, var(--ac-surface))); font-weight: 550;
+}
 .document-preview__markdown pre { min-width: 0; }
 .document-pdf { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1; }
 .document-pdf__controls { flex: none; }
@@ -264,7 +284,30 @@
 .local-agent__reader .document-preview__toolbar { border-bottom:0; }
 .local-agent__reader .document-preview__toolbar button { border-color:transparent; border-radius:var(--ac-radius-control,8px); background:transparent; }
 .local-agent__reader .document-preview__toolbar button:where(:not(:disabled):hover:not([aria-pressed=true])) { background:var(--ac-surface-hover); }
-.document-preview__file-toolbar { position: sticky; top: 0; z-index: 2; flex: none; min-height: 36px; flex-wrap: nowrap; gap: 6px; padding: 3px 10px 4px; }
+.document-preview__file-toolbar {
+  position: sticky; top: 0; z-index: 2; flex: none; min-height: 38px; gap: 6px; padding: 5px 10px;
+  background: var(--reader-paper, var(--ac-surface)); box-shadow: 0 1px var(--ac-border);
+}
+.document-preview:not([data-format=markdown]) .document-preview__tools { display: contents; }
+.document-preview[data-format=markdown] .document-preview__actions { max-width: 100%; gap: 4px 8px; }
+.document-preview[data-format=markdown] .document-preview__tools {
+  display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; min-width: 0; gap: 2px;
+}
+.document-preview__toolbar .document-preview__tools > a { margin-inline-start: 0; }
+.document-preview .document-preview__mode {
+  flex: none; padding: 2px; gap: 0; border-radius: 8px;
+  background: color-mix(in srgb, var(--ac-foreground) 6%, transparent);
+}
+.document-preview__mode .ac-radio-segment > .ac-radio-segment__label {
+  font-size: var(--ac-font-caption); padding: 4px 10px; min-height: 24px; line-height: 1.3; border-radius: 6px;
+}
+.document-preview__mode .ac-radio-segment > input:checked + .ac-radio-segment__label {
+  background: var(--ac-surface-raised); color: var(--ac-foreground-strong);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--ac-shadow-color) 10%, transparent);
+}
+@container reader-pane (max-width: 300px) {
+  .document-preview__mode .ac-radio-segment > .ac-radio-segment__label { padding-inline: 6px; }
+}
 .document-preview__format { flex: none; font-size: calc(11px * var(--ac-ui-font-scale, 1)); color: var(--ac-muted, var(--text-muted)); }
 .document-preview__actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:3px; min-width:0; margin-left:auto; }
 .reader-html-actions { position:relative; gap:5px; margin-inline:3px; }
