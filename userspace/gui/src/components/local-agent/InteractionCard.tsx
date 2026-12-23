@@ -6,6 +6,7 @@ import { MarkdownContent, MarkdownInline } from './BufferedMarkdown';
 import { Button } from '../../ui-components';
 import { useConversationRowState } from './ConversationVirtualRow';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
+import { InputSend } from './InputSend';
 import { InteractionOptions } from './InteractionOptions';
 import { interactionResponseLabel } from './interactionPresentation';
 import { submitReplyOnEnter } from './replyKeyboard';
@@ -73,10 +74,10 @@ export function InteractionCard({ interaction, language, onRespond, disabled = f
     {pending && !foreground && <>
       <InteractionOptions interactionId={interaction.interactionId} surface="card" options={interaction.options} disabled={sending || disabled} onAnswer={response => { void answer(response); }} />
       {interaction.allowFreeform && <form className="local-agent__question-form" onSubmit={event => { event.preventDefault(); void answer(text); }}>
-        <span className="local-agent__question-input-mark" aria-hidden="true"><AchbitShellIcon name="compose" size={16} /></span>
         <textarea {...identity.action('input', 'type')} ref={textareaRef} aria-label={t(language, 'agent.question.answer')} placeholder={t(language, 'agent.composer.placeholder.interaction')} value={text} disabled={sending || disabled}
           onChange={event => setText(event.target.value)} onKeyDown={submitReplyOnEnter} rows={1} />
-        <Button size="compact" {...identity.action('submit', 'click')} type="submit" disabled={sending || disabled || !text.trim()}>{t(language, 'agent.question.answer')}</Button>
+        <InputSend {...identity.action('submit', 'click')} disabled={sending || disabled || !text.trim()}
+          aria-label={t(language, 'agent.question.answer')} title={t(language, 'agent.composer.sendEnter')} />
       </form>}
     </>}
     {interaction.status === 'answered' && <p className="local-agent__question-answer">{interactionResponseLabel(interaction, interaction.response ?? '')}</p>}

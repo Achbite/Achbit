@@ -573,7 +573,6 @@ export function ConversationComposer({
                 () => setPendingFilesystemPaths(current => current.filter(item => item.path !== ref.path || item.kind !== ref.kind))))}
           </div>
         )}
-        {composer.textDecision && <span className="local-agent__decision-input-mark" aria-hidden="true"><AchbitShellIcon name="compose" size={16} /></span>}
         <textarea
           {...identity.action('input', 'type')}
           id={inputId}
@@ -724,16 +723,16 @@ export function ConversationComposer({
               {(!showStopAction || composer.textDecision) && <button
                 {...identity.action('submit', 'click')}
                 type="button"
-                className={`local-agent__send${composer.textDecision || composer.editingMessage ? ' local-agent__send--decision' : ''}`}
+                className={`local-agent__send${composer.editingMessage ? ' local-agent__send--decision' : ''}`}
                 aria-label={submitting
                     ? t(language, 'agent.composer.sending')
-                    : pendingPlan ? (t(language, 'conversation.conversationComposer.requestChanges'))
+                    : pendingPlan ? t(language, 'conversation.conversationComposer.requestChanges')
                       : t(language, composer.editingMessage ? 'agent.message.regenerate' : 'agent.composer.send')}
                 title={t(language, 'agent.composer.sendEnter')}
                 disabled={!canSend}
                 onClick={event => void submitDraft(event?.nativeEvent)}
               >
-                {composer.editingMessage ? t(language, 'agent.message.regenerate') : composer.textDecision ? t(language, 'agent.composer.send') : <AchbitShellIcon name="arrowUp" />}
+                {composer.editingMessage ? t(language, 'agent.message.regenerate') : <AchbitShellIcon name="arrowUp" />}
               </button>}
             </div>
           </div></UiRegion>

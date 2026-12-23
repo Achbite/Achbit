@@ -1,3 +1,4 @@
+import { InputSend } from './InputSend';
 import { ReaderMessage } from './ReaderMessage';
 import { AgentReaderBody } from './AgentReaderBody';
 import { ReaderProcessRows } from './ConversationProcess';
@@ -286,7 +287,10 @@ export function ChildDecisions({ child, projection, language, only, inComposer =
   child: ReturnType<typeof useAgentChildConversation>; projection: SessionProjection; language: UiLanguage; only?: ChildReviewItem;
   inComposer?: boolean; draft?: string; onDraftChange?(value: string): void; onDefer?(): void;
 }) {
-  const [revisionText, setRevisionText] = useState('');
+  const [localRevision, setLocalRevision] = useState('');
+  // The parent keys its draft by child, run, plan and revision. Deferring only closes this view.
+  const revisionText = draft ?? localRevision;
+  const setRevisionText = onDraftChange ?? setLocalRevision;
   const pendingPlan = only ? (only.kind === 'plan' ? only.plan : null) : projection.pendingPlan;
   const pendingApproval = only ? (only.kind === 'approval' ? selectPendingApproval(projection, only.approval) : null)
     : selectPendingApproval(projection) ?? (isAutomaticApproval(projection.pendingApproval, projection.run) ? projection.pendingApproval : null);
@@ -336,7 +340,7 @@ export function ChildDecisions({ child, projection, language, only, inComposer =
   }
   return <div className="agent-tasks__decisions">
     {pendingPlan && <>
-      <h4><MarkdownInline>{pendingPlan.title}</MarkdownInline></h4>
+      {composer.pendingScopeAddition && <h4><MarkdownInline>{pendingPlan.title}</MarkdownInline></h4>}
       <PlanCardContent plan={pendingPlan} previousPlan={previousPlan} workspaceBindings={projection.workspaceBindings} language={language} />
     </>}
     {panels}
@@ -345,9 +349,11 @@ export function ChildDecisions({ child, projection, language, only, inComposer =
       if (!disabled && revisionText.trim()) void respondPlan({ kind: 'requestRevision', text: revisionText.trim() }).catch(() => {});
     }}>
       <textarea aria-label={t(language, 'agent.team.revise')} placeholder={t(language, 'agent.team.revisePlaceholder')}
-        value={revisionText} onChange={event => setRevisionText(event.target.value)} disabled={disabled} rows={2} />
-      <div><button type="submit" disabled={disabled || !revisionText.trim()}>{t(language, 'agent.team.revise')}</button>
-        <button type="button" disabled={disabled} onClick={() => void respondPlan({ kind: 'cancel' }).catch(() => {})}>{t(language, 'agent.plan.ignoreAndStop')}</button></div>
+        value={revisionText} onChange={event => setRevisionText(event.target.value)} disabled={disabled} rows={1} />
+      <div>
+        <Button size="compact" disabled={disabled} onClick={() => void respondPlan({ kind: 'cancel' }).catch(() => {})}>{t(language, 'agent.plan.ignoreAndStop')}</Button>
+        <InputSend disabled={disabled || !revisionText.trim()} aria-label={t(language, 'agent.team.revise')} />
+      </div>
     </form>}
     {interactions.map(interaction => <InteractionCard
       key={interaction.interactionId} interaction={interaction} language={language} disabled={disabled} onRespond={respondInteraction} />)}
@@ -379,7 +385,6 @@ function ChildQuestionForm({ sessionId, question, language, disabled, draft, onD
   }}>
     {children}
     {question.allowFreeform && <>
-      <span className="local-agent__decision-input-mark" aria-hidden="true"><AchbitShellIcon name="compose" size={16} /></span>
       <textarea {...identity.action('input', 'type')} ref={input} rows={1} value={value} disabled={disabled}
         aria-label={t(language, 'agent.question.answer')} placeholder={t(language, 'agent.composer.placeholder.interaction')}
         onChange={event => (onDraftChange ?? setLocalDraft)(event.target.value)}
@@ -395,8 +400,8 @@ function ChildQuestionForm({ sessionId, question, language, disabled, draft, onD
       <div className="local-agent__composer-footer"><div className="local-agent__composer-actions">
         <Button {...identity.action('skip', 'click')} size="compact" className="local-agent__interaction-secondary" disabled={disabled}
           onClick={() => answer(t(language, 'agent.interaction.skip'))}>{t(language, 'agent.interaction.skip')}</Button>
-        <Button {...identity.action('submit', 'click')} type="submit" variant="primary" size="compact" className="local-agent__send local-agent__send--decision"
-          aria-label={t(language, 'agent.question.answer')} title={t(language, 'agent.composer.sendEnter')} disabled={disabled || !value.trim()}>{t(language, 'agent.composer.send')}</Button>
+        <InputSend {...identity.action('submit', 'click')} disabled={disabled || !value.trim()}
+          aria-label={t(language, 'agent.question.answer')} title={t(language, 'agent.composer.sendEnter')} />
       </div></div>
     </>}
   </form>;

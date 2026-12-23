@@ -2,9 +2,14 @@
 .agent-tasks__error { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ac-foreground); }
 .agent-tasks__conversation > article > header { font-weight: 600; color: var(--ac-muted); }
 .agent-tasks__decisions:empty { display: none; }
-.agent-tasks__revision { display: grid; gap: 8px; margin: 12px 0; }
-.agent-tasks__revision textarea { width: 100%; box-sizing: border-box; resize: vertical; color: inherit; background: transparent; border: 1px solid var(--ac-border); border-radius: 6px; padding: 8px; font: inherit; }
-.agent-tasks__revision > div { display: flex; flex-wrap: wrap; gap: 10px; }
+.agent-tasks__revision { margin: 5px 0 0; }
+.local-agent .agent-tasks__revision > textarea { field-sizing: content; max-height: min(125px, 18dvh); }
+.agent-tasks__revision > div { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.agent-tasks__revision button[type=button] { color: var(--ac-muted); padding-inline: 8px; min-height: 32px; border-radius: 12px; font-size: var(--ac-font-label); }
+.agent-tasks__revision button[type=button]:hover { background: var(--ac-surface-hover); color: var(--ac-foreground); }
+@container revision (max-width: 460px) {
+  .agent-tasks__revision > :is(textarea, div) { grid-column: 1 / -1; }
+}
 .local-agent__tool-group-heading { display:flex; align-items:center; flex-wrap:wrap; gap:4px 12px; }
 .agent-tasks__fold { min-width:0; color:var(--ac-muted); }
 .agent-tasks__fold > summary { width:fit-content; max-width:100%; min-height:var(--ac-control-size-compact, 24px); white-space:nowrap; }
