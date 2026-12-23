@@ -28,6 +28,17 @@
 .annotation-list > li { padding: 7px 7px 10px; }
 .annotation-list > li + li { border-top: 1px solid var(--ac-border); }
 .annotation-list__heading { display: flex; align-items: center; gap: 5px; color: var(--ac-muted); font-size: var(--ac-font-caption); }
-.annotation-list__heading img { width: 30px; height: 21px; object-fit: contain; border: 1px solid var(--ac-border); border-radius: 5px; }
+.annotation-stack { display: inline-flex; align-items: center; }
+.annotation-stack img + img { margin-inline-start: -10px; }
+.annotation-thumbnail {
+  display: block; box-sizing: border-box; width: 36px; height: 22px; object-fit: contain;
+  border: 1px solid var(--ac-border); border-radius: 5px; background: var(--ac-surface-raised);
+}
+.annotation-list__capture { margin-block: 4px; }
+.annotation-list__capture summary { display: block; list-style: none; width: fit-content; cursor: zoom-in; border-radius: 7px; }
+.annotation-list__capture summary::-webkit-details-marker { display: none; }
+.annotation-list__capture img { width: auto; height: auto; max-width: min(180px, 100%); max-height: 62px; }
+.annotation-list__capture[open] summary { cursor: zoom-out; width: 100%; }
+.annotation-list__capture[open] img { max-width: 100%; max-height: 240px; }
 .annotation-list__kind { margin-right: auto; background: var(--ac-surface-subtle); padding: 1px 6px; border-radius: 5px; overflow: hidden; text-overflow: ellipsis; }
 .annotation-list > li > p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }

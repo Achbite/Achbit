@@ -10,7 +10,7 @@ function harness(t, { inModal = false, crypto = { randomUUID: () => 'annotation:
   let now = 0, timerId = 0, host, root;
   const timers = new Map();
   class Node {
-    constructor() { this.style = {}; this.hidden = false; this.value = ''; this.listeners = new Map(); this.captured = new Set(); this.children = []; this.offsetWidth = 300; this.offsetHeight = 190; }
+    constructor() { this.style = { setProperty(key, value) { this[key] = value; } }; this.hidden = false; this.value = ''; this.listeners = new Map(); this.captured = new Set(); this.children = []; this.offsetWidth = 300; this.offsetHeight = 190; }
     addEventListener(type, callback, options) {
       const listeners = this.listeners.get(type) ?? new Set(); listeners.add(callback); this.listeners.set(type, listeners);
       options?.signal?.addEventListener('abort', () => listeners.delete(callback), { once: true });
@@ -351,4 +351,40 @@ test('an exit failure can be retried but a changed owner cannot resume the final
   assert.equal(await read({exit:true}), undefined);
   await read.stop();
   assert.equal(attempts, 2);
+});
+
+
+test('a browser review clears hover on leave and keeps editor and confirmed markers until acknowledgement', t => {
+  const h = harness(t);
+  h.shield.emit('pointermove');
+  assert.equal(h.box.hidden, false);
+  h.shield.emit('pointerleave');
+  assert.equal(h.box.hidden, true);
+  h.shield.emit('pointerdown');
+  h.shield.emit('pointerleave');
+  assert.equal(h.box.hidden, false);
+  h.shield.emit('pointerup');
+  h.shield.emit('pointerleave');
+  assert.equal(h.box.hidden, false);
+  const note = h.save();
+  h.shield.emit('pointerleave');
+  assert.equal(h.box.hidden, false);
+  h.window.__achbitReview.acknowledge(note.id);
+  assert.equal(h.box.hidden, true);
+});
+
+test('a palette refresh belongs to the active review and keeps the current comment', async t => {
+  const h = harness(t);
+  const source = await readFile(new URL('../../../shells/shared/native_browser/review_command.js', import.meta.url), 'utf8');
+  const command = vm.runInNewContext(source, {window: h.window});
+  h.shield.emit('pointerdown'); h.shield.emit('pointerup');
+  h.input.value = 'leave my draft intact';
+  const refresh = (reviewId, accent) => command({ action: 'reviewRead', reviewId, palette: { accent } });
+  refresh('review:one', '#5555aa');
+  assert.equal(h.host.style['--review-accent'], '#5555aa');
+  refresh('old', '#ababab');
+  refresh('review:one', 'invalid');
+  assert.equal(h.host.style['--review-accent'], '#5555aa');
+  assert.equal(h.input.value, 'leave my draft intact');
+  assert.equal(h.editor.hidden, false);
 });

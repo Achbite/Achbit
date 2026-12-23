@@ -3,7 +3,7 @@ import { ComposerPet } from '../../ui-plugins/composer-pet/ComposerPet';
 import { baselineForRun } from '../../ui-plugins/composer-pet/motion';
 import { Button, DisclosureSummary, IconButton } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
-import { AnnotationList } from './AnnotationList';
+import { AnnotationIcon, AnnotationList } from './AnnotationList';
 import type { BrowserAnnotationDraft } from './browserReview';
 import React, { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import { localizedError, t, type UiLanguage } from '../../i18n';
@@ -498,7 +498,9 @@ export function ConversationComposer({
           aria-controls={onlyAnnotations ? annotationId : attachmentListId}
           aria-label={t(language, 'conversation.conversationComposer.viewAttachments', { visibleAttachmentCount })}
           onClick={() => onlyAnnotations ? showAnnotations(value => !value) : setReaderAttachmentsOpen(value => !value)}>
-          <AchbitShellIcon name={annotations.length === visibleAttachmentCount ? 'compose' : 'paperclip'} size={14} />
+          {onlyAnnotations
+            ? <AnnotationIcon notes={annotations}><AchbitShellIcon name="compose" size={14} /></AnnotationIcon>
+            : <AchbitShellIcon name="paperclip" size={14} />}
           {t(language, annotations.length === visibleAttachmentCount ? 'conversation.attachments.annotations' : 'conversation.attachments.files')} {visibleAttachmentCount}
         </Button>}
         {annotationsOpen && annotations.length > 0 && <AnnotationList id={annotationId}
@@ -518,7 +520,7 @@ export function ConversationComposer({
             {annotations.length > 0 && <div className="annotation-count" data-attachment-id={annotations.at(-1)!.inputId}>
               <Button ref={annotationButton} size="compact" aria-expanded={annotationsOpen} aria-controls={annotationId}
                 onClick={() => showAnnotations(value => !value)}>
-                <AchbitShellIcon name="message" size={14} />
+                <AnnotationIcon notes={annotations}><AchbitShellIcon name="message" size={14} /></AnnotationIcon>
                 {t(language, annotations.length === 1 ? 'conversation.attachments.single' : 'conversation.attachments.multiple', { count: annotations.length })}
               </Button>
               {annotations.length === 1 && <IconButton size="compact" icon="close"
