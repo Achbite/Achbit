@@ -7,7 +7,7 @@ use achbit_kernel_abi::{
     KERNEL_DAEMON_SERVICE,
 };
 use std::sync::OnceLock;
-use tokio::sync::watch;
+use tokio::sync::{watch, OwnedRwLockWriteGuard};
 
 static HOST_SHUTDOWN_REQUESTED: OnceLock<watch::Sender<bool>> = OnceLock::new();
 static HOST_PROCESS_IDENTITY: OnceLock<HostProcessIdentity> = OnceLock::new();
@@ -71,34 +71,52 @@ pub(crate) async fn host_shutdown(
         )
             .into_response();
     }
-    let cleanup_complete =
-        shutdown_owned_host_resources_with_cancellation(&state, options.cancel_active_runs).await;
-    request_host_shutdown();
-    let receipt = HostShutdownReceipt {
+    match commit_host_shutdown(state, options.cancel_active_runs, None).await {
+        Ok(receipt) => ApiResponse::ok(receipt).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ApiResponse::error("host_shutdown_failed", error),
+        )
+            .into_response(),
+    }
+}
+
+/// Once verified, quit must outlive the requesting socket. Keep the update
+/// barrier through cleanup even if the desktop times out waiting for its receipt.
+pub(crate) async fn commit_host_shutdown(
+    host: HostState,
+    cancel_active_runs: bool,
+    update_guard: Option<OwnedRwLockWriteGuard<()>>,
+) -> Result<Value, String> {
+    stop_admission(&host);
+    let cleanup_complete = tokio::spawn(async move {
+        let complete = cleanup_owned_resources(&host, cancel_active_runs).await;
+        request_host_shutdown();
+        drop(update_guard);
+        complete
+    })
+    .await
+    .map_err(|error| format!("Host shutdown task failed: {error}"))?;
+    serde_json::to_value(HostShutdownReceipt {
         accepted: true,
         owner: HOST_SHUTDOWN_OWNER.to_string(),
-        identity: identity.clone(),
+        identity: host_process_identity().clone(),
         cleanup_complete,
-    };
-    (
-        StatusCode::OK,
-        ApiResponse::ok(
-            serde_json::to_value(receipt).expect("Host shutdown receipt must serialize"),
-        ),
-    )
-        .into_response()
+    })
+    .map_err(|error| error.to_string())
+}
+
+fn stop_admission(host: &HostState) {
+    host.execution.stop_admission();
+    crate::host_lifecycle::begin_host_shutdown();
 }
 
 pub(crate) async fn shutdown_owned_host_resources(host: &HostState) -> bool {
-    shutdown_owned_host_resources_with_cancellation(host, false).await
+    stop_admission(host);
+    cleanup_owned_resources(host, false).await
 }
 
-pub(crate) async fn shutdown_owned_host_resources_with_cancellation(
-    host: &HostState,
-    cancel_active_runs: bool,
-) -> bool {
-    host.execution.stop_admission();
-    crate::host_lifecycle::begin_host_shutdown();
+async fn cleanup_owned_resources(host: &HostState, cancel_active_runs: bool) -> bool {
     let gui = host.gui.clone();
     let service_cleanup_ok = match tokio::task::spawn_blocking(move || {
         gui.lock()

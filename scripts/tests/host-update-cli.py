@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verified Host shutdown: active work, unknown activity and failed execution initialization."""
 from contextlib import closing
+import http.client
 import http.server
 import importlib.util
 import json
@@ -9,6 +10,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
+import time
 import urllib.request
 from unittest.mock import patch
 
@@ -180,8 +182,74 @@ export async function createSessionService(input) {{
             daemon.close()
 
 
+def disconnected_quit(via_update):
+    # Desktop quit has a shorter deadline than Session shutdown. Close the HTTP
+    # client after Session receives shutdown, before it can acknowledge cleanup.
+    with tempfile.TemporaryDirectory(prefix='achbit-host-disconnect-') as directory:
+        root = Path(directory)
+        started, finish = root / 'started', root / 'finish'
+        module = root / 'service.mjs'
+        module.write_text(f"""import {{ existsSync, writeFileSync }} from 'node:fs';
+import {{ setTimeout as delay }} from 'node:timers/promises';
+import {{ createSessionService as real }} from {json.dumps((fixture.SESSION_BRIDGE.parent / 'local-agent/service.js').as_uri())};
+export async function createSessionService(input) {{
+  const service = await real(input);
+  const dispose = service.dispose.bind(service);
+  service.dispose = async cancel => {{
+    writeFileSync({json.dumps(str(started))}, String(cancel));
+    while (!existsSync({json.dumps(str(finish))})) await delay(10);
+    await dispose(cancel);
+  }};
+  return service;
+}}
+""")
+        daemon = fixture.OwnedDaemon(root / 'state')
+        try:
+            with patch.dict(os.environ, {'ACHBIT_SESSION_SERVICE_MODULE': str(module)}):
+                daemon.start()
+            path = '/api/host/shutdown'
+            body = {'expectedIdentity': daemon.identity}
+            if via_update:
+                path = '/api/host/update'
+                prepared = fixture.api_json(daemon.base_url, path, token=daemon.token, method='POST',
+                                            body=dict(body, action='prepare', manual=True))
+                require(prepared['prepared'], 'Idle Host refused manual preparation')
+                body.update(action='commit', token=prepared['token'])
+            with closing(http.client.HTTPConnection('127.0.0.1', daemon.port, timeout=5)) as client:
+                client.request('POST', path, json.dumps(body), headers={
+                    fixture.HOST_TOKEN_HEADER: daemon.token, 'Content-Type': 'application/json', 'Connection': 'close',
+                })
+                fixture.wait_until(started.exists, 8, 'Session did not receive shutdown')
+            # Give the HTTP server a turn to observe EOF while disposal is still blocked.
+            time.sleep(0.25)
+            if via_update:
+                blocked = fixture.api_envelope(daemon.base_url, '/api/host/readiness', token=daemon.token)
+                require(blocked.get('error') == 'host_updating', 'Disconnect released update admission during cleanup')
+            finish.touch()
+            require(started.read_text() == ('true' if via_update else 'false'), 'Shutdown changed cancellation mode')
+            require(daemon.process.wait(timeout=10) == 0, 'Disconnected quit did not exit cleanly')
+            require(not (daemon.config_root / 'data/agent-runtime/host-connection.json').exists(),
+                    'Disconnected quit retained the Host publication')
+        finally:
+            finish.touch(exist_ok=True)
+            daemon.close()
+
+        replacement = fixture.OwnedDaemon(daemon.config_root)
+        try:
+            replacement.start()
+            request = urllib.request.Request(f'{replacement.base_url}/api/host/client?mode=client&desktop=true',
+                                             headers={fixture.HOST_TOKEN_HEADER: replacement.token})
+            with fixture.URL_OPENER.open(request, timeout=3) as stream:
+                require(stream.readline().strip() == b'attached', 'Replacement Host rejected desktop registration')
+            print(f'[host-quit] PASS: {path} completed after client disconnect and desktop reattached')
+        finally:
+            replacement.close()
+
+
 if __name__ == '__main__':
     run()
     for cli_stop in [False, True]:
         failed_start_quit(cli_stop)
     unknown_quit_activity()
+    for via_update in [False, True]:
+        disconnected_quit(via_update)
