@@ -364,15 +364,51 @@
   overflow-wrap: anywhere;
 }
 
-.local-agent__terminal-error {
+/* A run ends in a single inline note. Pending input still owns its recovery actions. */
+.local-agent__run-note,
+.local-agent .local-agent__unapplied-inputs {
+  min-width: 0;
   margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--ac-border);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--ac-surface-subtle) 46%, var(--ac-surface));
+  color: var(--ac-foreground);
+  font: 400 var(--ac-font-body)/1.55 var(--ac-font-ui);
+  text-align: start;
+}
+.local-agent__continuity-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 9px; min-width: 0; }
+.local-agent__continuity-line > svg { flex: none; }
+.local-agent__continuity-line > span { min-width: 0; overflow-wrap: anywhere; flex: 1 1 11em; }
+.local-agent__continuity-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-inline-start: auto; max-width: 100%; }
+.local-agent__run-note .local-agent__continuity-line > svg { color: var(--ac-danger); }
+.local-agent__run-note:is([data-outcome="cancelled"], [data-outcome="releasing"], [data-outcome="running"]) .local-agent__continuity-line > svg,
+.local-agent__stopped-status > svg,
+.local-agent__unapplied-label > svg { color: var(--ac-muted); }
+.local-agent__run-note .local-agent__continuity-actions button[aria-expanded=true] > svg { transform: rotate(180deg); }
+.local-agent__run-note .local-agent__continuity-actions button[aria-expanded] { color: var(--ac-muted); }
+.local-agent__run-note .ac-button.local-agent__recovery {
+  --ac-focus-offset: 2px;
+  min-height: 28px;
+  font-weight: var(--ac-weight-medium);
+  font-size: var(--ac-font-label);
+}
+[data-theme="dark"] .local-agent__run-note .local-agent__recovery:not(:hover, :active) { background: var(--ac-surface-subtle); }
+.local-agent__run-note:has(+ .local-agent__unapplied-inputs) {
+  margin-block-end: 0;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+  border-block-end: 0;
+}
+.local-agent .local-agent__run-note + .local-agent__unapplied-inputs {
+  margin-block-start: 0;
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+  padding-block: 7px;
   color: var(--ac-muted);
   font-size: var(--ac-font-caption);
 }
-.local-agent__continuity-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
-.local-agent__continuity-line > svg { flex: none; }
-.local-agent__continuity-line > span { min-width: 0; overflow-wrap: anywhere; }
-.local-agent__continuity-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.local-agent__unapplied-inputs .local-agent__unapplied-input { margin-block: 3px; }
 /* A short failed turn ends beside its controls. Longer transcripts keep their normal block flow. */
 .local-agent__body[data-following-tail]:has(> .local-agent__transcript > .local-agent__terminal-error) {
   -webkit-mask-image: none;
@@ -384,8 +420,20 @@
   align-content: safe end;
   padding-bottom: calc(16px + var(--reading-clearance, 0px));
 }
-.local-agent__failure-reason { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.local-agent__failure-reason { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .local-agent__failure-reason:not([data-expanded]) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.local-agent__continuity-details { margin-top: 8px; max-width: 100%; overflow-wrap: anywhere; }
+.local-agent__failure-reason > span + span::before { content: ' · '; color: var(--ac-muted); }
+.local-agent__continuity-details {
+  min-width: 0;
+  max-width: 100%;
+  margin-block-start: 9px;
+  padding: 7px 0 0 24px;
+  border-block-start: 1px solid var(--ac-border);
+  font: 400 var(--ac-font-caption)/1.6 var(--ac-font-ui);
+  color: var(--ac-muted);
+  overflow-wrap: anywhere;
+}
+.local-agent__continuity-details code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.local-agent__continuity-details :is(p, ol, dl) { margin-block: 4px; }
 .local-agent__continuity-details > p { margin: 4px 0; white-space: pre-wrap; }
-.local-agent__continuity-details summary { cursor: pointer; }
+.local-agent__continuity-details summary { display: flex; align-items: center; min-height: 27px; cursor: pointer; }

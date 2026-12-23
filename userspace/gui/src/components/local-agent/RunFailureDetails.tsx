@@ -94,9 +94,9 @@ export function StoppedRunStatus({ projection, language, onError }: {
   const busy = useLocalAgentStore(state => state.submitting);
   const run = projection.run;
   if (run?.status !== 'cancelled' || projection.terminalError || projection.failureSnapshot?.error) return null;
-  return <aside className="local-agent__continuity-line local-agent__stopped-status" role="status">
+  return <aside className="local-agent__continuity-line local-agent__stopped-status local-agent__run-note" role="status">
     <UiIcon name="stop" size={15} /><span>{t(language, 'conversation.runFailureDetails.stopped')}</span>
-    <Button size="compact" disabled={busy} onClick={() => {
+    <Button size="compact" variant="outline" className="local-agent__recovery" disabled={busy} onClick={() => {
       const store = useLocalAgentStore.getState();
       if (store.sessionId !== projection.sessionId) return;
       void store.continueRun(projection.sessionId, run.runId, t(language, 'agent.continue.input'))
@@ -126,8 +126,8 @@ export function RunFailureDetails({ projection, language, onError }: {
   const switching = reading && run?.status === 'running';
   const finishing = run?.status === 'releasing' || run?.status === 'releaseFailed';
   // A completed handoff is published as a transient notice; it is not a state this panel keeps.
-  if (!run || (!error && !switching && !finishing && !['cancelled', 'indeterminate'].includes(run.status))) return null;
-  const canContinue = !busy && ['failed', 'cancelled'].includes(run.status);
+  if (!run || (!error && !switching && !finishing && !['failed', 'indeterminate'].includes(run.status))) return null;
+  const canContinue = Boolean(error) && ['failed', 'cancelled'].includes(run.status);
   const label = switching ? (t(language, 'conversation.runFailureDetails.readingPreviousWork'))
     : run.status === 'releasing' ? (t(language, 'conversation.runFailureDetails.finishingTheRun'))
     : run.status === 'releaseFailed' ? (t(language, 'conversation.runFailureDetails.resourceReleaseFailed'))
@@ -162,26 +162,35 @@ export function RunFailureDetails({ projection, language, onError }: {
     } catch (cause) { onError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   };
-  return <article className="local-agent__terminal-error">
-    <div className="local-agent__continuity-line" role="status">
-      <UiIcon name={switching ? 'network' : run.status === 'cancelled' ? 'stop' : error ? 'warning' : 'check'} size={15} />
-      <span>{label}</span>
-      {canContinue && <Button size="compact" disabled={busy} onClick={() => void continueTask(false)}>{scheduledLabel || (reading ? (t(language, 'conversation.runFailureDetails.retryHandoff')) : (t(language, 'conversation.runFailureDetails.continue')))}</Button>}
-      {(switching || finishing) && <Button size="compact" disabled={busy} onClick={async () => {
-        setBusy(true);
-        try {
-          await useLocalAgentStore.getState().cancelRun(projection.sessionId, run.runId);
-          onError(null);
-        } catch (cause) { onError(cause instanceof Error ? cause.message : String(cause)); }
-        finally { setBusy(false); }
-      }}>{finishing ? (t(language, 'conversation.runFailureDetails.retryCleanup')) : (t(language, 'conversation.runFailureDetails.stop'))}</Button>}
-      {(error || snapshot) && <Button size="compact" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{t(language, 'conversation.runFailureDetails.details')}</Button>}
+  const actionLabel = scheduledLabel || (providerContinuation ? t(language, 'achbitGui.statusAction.retry')
+    : t(language, reading ? 'conversation.runFailureDetails.retryHandoff' : 'conversation.runFailureDetails.continue'));
+  return <article className="local-agent__terminal-error local-agent__run-note" data-outcome={run.status}>
+    <div className="local-agent__continuity-line">
+      <UiIcon name={switching || run.status === 'releasing' ? 'network' : run.status === 'cancelled' ? 'stop' : 'warning'} size={15} />
+      <span className="local-agent__failure-reason" role="status" data-expanded={expanded || undefined}
+        title={error?.message}>
+        <span>{label}</span>
+        {summary && summary !== label && <span>{summary}</span>}
+      </span>
+      <div className="local-agent__continuity-actions">
+        {(error || snapshot) && <Button size="compact" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+          {t(language, 'conversation.runFailureDetails.details')}<UiIcon name="chevronDown" size={12} />
+        </Button>}
+        {canContinue && <Button size="compact" variant="outline" className="local-agent__recovery" disabled={busy}
+          onClick={() => void continueTask(false)}>{actionLabel}</Button>}
+        {(switching || finishing) && <Button size="compact" variant="outline" className="local-agent__recovery" disabled={busy} onClick={async () => {
+          setBusy(true);
+          try {
+            await useLocalAgentStore.getState().cancelRun(projection.sessionId, run.runId);
+            onError(null);
+          } catch (cause) { onError(cause instanceof Error ? cause.message : String(cause)); }
+          finally { setBusy(false); }
+        }}>{t(language, finishing ? 'conversation.runFailureDetails.retryCleanup' : 'conversation.runFailureDetails.stop')}</Button>}
+      </div>
     </div>
-    {error && <p className="local-agent__failure-reason" data-expanded={expanded || undefined}
-      title={summary !== error.message ? error.message : undefined}>{summary}</p>}
     {expanded && <div className="local-agent__continuity-details">
       <RunFailureDiagnostics projection={projection} language={language} />
-    {canContinue && <Button size="compact" disabled={busy} onClick={() => void continueTask(true)}>{t(language, 'conversation.runFailureDetails.continueInANewSession')}</Button>}
+      {canContinue && <Button size="compact" disabled={busy} onClick={() => void continueTask(true)}>{t(language, 'conversation.runFailureDetails.continueInANewSession')}</Button>}
     </div>}
   </article>;
 }

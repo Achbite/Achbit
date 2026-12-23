@@ -4,6 +4,8 @@
   "status": "active",
   "notes": "Achbit UI localization pack. Translators can add messages/settings entries without changing frontend code.",
   "messages": {
+    "conversation.notices.collapse": "收起",
+    "conversation.notices.showMore": "另有 {count} 条提示，展开全部",
     "shell.labelValue": "{0}：{1}",
     "shell.pluginProblem": "{0}：{1} ({2})",
     "tui.turnNavigationHint": "↑↓ 选择 · Enter 跳转 · Esc 关闭",
@@ -819,7 +821,7 @@
     "conversation.runFailureDetails.readingPreviousWork": "正在读取此前工作",
     "conversation.runFailureDetails.reconnectingAttempt": "正在重新连接 · 第 {attempt} 次尝试",
     "conversation.runFailureDetails.resourceReleaseFailed": "资源释放失败",
-    "conversation.runFailureDetails.retryCleanup": "重试结束运行",
+    "conversation.runFailureDetails.retryCleanup": "重试释放",
     "conversation.runFailureDetails.retryHandoff": "重试接手",
     "conversation.runFailureDetails.resumeAfter": "已安排，{time} 后继续",
     "conversation.runFailureDetails.send": "第 {attempt} 次发送",

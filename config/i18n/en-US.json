@@ -4,6 +4,8 @@
   "status": "active",
   "notes": "Achbit UI localization pack. Translators can add messages/settings entries without changing frontend code.",
   "messages": {
+    "conversation.notices.collapse": "Show less",
+    "conversation.notices.showMore": "Show {count} more",
     "shell.labelValue": "{0}: {1}",
     "shell.pluginProblem": "{0}: {1} ({2})",
     "tui.turnNavigationHint": "↑↓ Select · Enter jump · Esc close",
