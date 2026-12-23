@@ -53,16 +53,16 @@ button, select, summary, [role='button'] {
 }
 
 ::selection {
-  background: color-mix(in srgb, var(--ac-accent) 22%, transparent);
-  color: inherit;
+  background: var(--ac-text-selection);
+  color: var(--ac-foreground-strong);
 }
 
 /* Native selection still owns copy and keyboard navigation; reading highlights
    paint text fragments without WebKit's block-wide selection bands. */
 html[data-reading-selection] ::selection { background: transparent; }
 ::highlight(achbit-reading-selection) {
-  background: color-mix(in srgb, var(--ac-accent) 22%, transparent);
-  color: inherit;
+  background: var(--ac-text-selection);
+  color: var(--ac-foreground-strong);
 }
 
 button,
@@ -80,6 +80,10 @@ textarea {
 [data-ui-icon] {
   flex-shrink: 0;
   vertical-align: -.125em;
+}
+
+@media (forced-colors: active) {
+  ::selection, ::highlight(achbit-reading-selection) { background: Highlight; color: HighlightText; }
 }
 
 /* Move the glyph only: labels, hit targets and neighboring controls stay still. */

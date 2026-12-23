@@ -28,10 +28,15 @@
   --ac-accent-soft: color-mix(in srgb, var(--ac-accent) 12%, transparent);
   --ac-accent-border: color-mix(in srgb, var(--ac-accent) 30%, transparent);
   --ac-accent-contrast: var(--ac-custom-light-accent-contrast, var(--ac-accent-blue-light-contrast));
-  /* Used by the active code-search match, not by control focus chrome. */
-  --ac-focus-ring: color-mix(in srgb, var(--ac-foreground) 45%, transparent);
+  --ac-focus-ring: var(--ac-accent);
+  --ac-selection: var(--ac-surface-active);
+  --ac-action-strong: var(--ac-foreground-strong);
+  --ac-action-on-strong: var(--ac-surface);
+  --ac-action-strong-hover: color-mix(in srgb, var(--ac-action-strong) 89%, var(--ac-surface));
+  --ac-action-strong-active: color-mix(in srgb, var(--ac-action-strong) 95%, var(--ac-shadow-color));
+  --ac-text-selection: color-mix(in srgb, var(--ac-accent) 22%, var(--ac-surface));
 
-  --ac-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+  --ac-font-ui: -apple-system, BlinkMacSystemFont, system-ui, "PingFang SC", "Segoe UI", "Noto Sans CJK SC", sans-serif;
   --ac-font-reading: var(--ac-font-ui);
   --ac-font-code: var(--ac-font-mono);
   --ac-font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
@@ -96,6 +101,9 @@
 :root[data-product='achbit-gui'][data-theme='dark'],
 :root[data-product='achbit-gui'][data-theme='achbit-gui-dark'] {
   color-scheme: dark;
+  --ac-text-selection: color-mix(in srgb, var(--ac-accent) 29%, var(--ac-surface));
+  --ac-action-strong-hover: var(--ac-fixed-white);
+  --ac-action-strong-active: color-mix(in srgb, var(--ac-foreground-strong) 90%, var(--ac-surface));
   --ac-background: var(--ac-theme-dark-background);
   --ac-sidebar: var(--ac-theme-dark-sidebar);
   --ac-surface: var(--ac-theme-dark-surface);

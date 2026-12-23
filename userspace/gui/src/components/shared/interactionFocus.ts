@@ -75,8 +75,22 @@ export function installInteractionFocus(owner: Document, interaction: ReturnType
     if (frame !== null) owner.defaultView?.cancelAnimationFrame(frame);
     frame = null;
   };
+  // Mouse movement can retire keyboard hints after Escape without blurring
+  // the real focus target or changing how an open layer will restore it.
+  let readingPointer = false;
+  const mouseInput = (event: PointerEvent) => {
+    if (readingPointer || event.pointerType !== 'mouse') return;
+    readingPointer = true;
+    owner.body.setAttribute('data-reading-pointer', '');
+  };
+  const clearReadingPointer = () => {
+    if (!readingPointer) return;
+    readingPointer = false;
+    owner.body.removeAttribute('data-reading-pointer');
+  };
   const pointerDown = (event: PointerEvent) => {
     cancelPointerCleanup();
+    mouseInput(event);
     interaction.pointerDown(event.target);
     const active = owner.activeElement;
     if (!(active instanceof HTMLElement) || !active.matches(actions)
@@ -91,6 +105,7 @@ export function installInteractionFocus(owner: Document, interaction: ReturnType
   const keyDown = (event: KeyboardEvent) => {
     cancelPointerCleanup();
     interaction.keyDown(event.key);
+    if (interaction.keyboard) clearReadingPointer();
     const active = owner.activeElement;
     if (event.key !== 'Escape' || interaction.keyboard || !(active instanceof HTMLElement)
       || !active.matches(actions)) return;
@@ -101,9 +116,12 @@ export function installInteractionFocus(owner: Document, interaction: ReturnType
       if (!interaction.keyboard) finishPointerFocus(active, true);
     }) ?? null;
   };
+  owner.addEventListener('pointermove', mouseInput, true);
   owner.addEventListener('pointerdown', pointerDown, true);
   owner.addEventListener('keydown', keyDown, true);
   return () => {
+    owner.removeEventListener('pointermove', mouseInput, true);
+    clearReadingPointer();
     owner.removeEventListener('pointerdown', pointerDown, true);
     owner.removeEventListener('keydown', keyDown, true);
     cancelPointerCleanup();
@@ -121,6 +139,9 @@ export function returnFocusTo(target: HTMLElement | null | undefined, interactio
 /** Pointer-opened panels own neutral focus; only keyboard intent selects a control. */
 export function focusOpenedPanel(panel: HTMLElement, preferred: HTMLElement | null, interaction: ReturnType<typeof createInteractionFocus> | null) {
   const target = interaction?.keyboard && preferred && !preferred.matches(':disabled') ? preferred : panel;
+  // WebKit can draw a native ring on the whole programmatically focused panel.
+  if (interaction?.keyboard) panel.removeAttribute('data-neutral-focus');
+  else panel.setAttribute('data-neutral-focus', '');
   target.focus({ preventScroll: true });
 }
 
@@ -131,5 +152,7 @@ export const useInteractionFocus = () => useContext(InteractionFocusContext);
 /** A content viewer starts at its scrollable content, not an unrelated toolbar action. */
 export function showContentDialog(dialog: HTMLDialogElement, content: HTMLElement | null) {
   dialog.showModal();
+  // Scrollable viewers remain in the tab order after their initial focus.
+  content?.setAttribute('data-viewer-focus', '');
   content?.focus({ preventScroll: true });
 }
