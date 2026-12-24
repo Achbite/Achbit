@@ -472,7 +472,7 @@ Provider wire policy is resolved from the captured protocol/provider/model, neve
 
 A coding Agent response truncated with identifiable tool calls records a failed attempt and failed turn with rejected raw inputs; none execute. Their error results feed a fresh request. Text-only truncation and other failures retain ordinary termination. This is a new logical request, not a transport retry or a claim that the truncated response completed.
 
-For focused configuration debugging, `context-management.test.mjs` exercises bare read → result → answer, then adds controls and summaries through the same registry. `provider-stages.test.mjs` checks narrowed tool stages; `subagent-configuration.test.mjs` checks recipe propagation. Inspect `context.composed`, `provider.attempt`, tool results and `run.finishing`/`run.settled` in that order. A live managed process continues to belong to its owner; an assistant answer does not transfer process ownership or prove that the run has finished.
+For focused configuration debugging, `context-management.test.mjs` exercises bare read → result → answer, then adds controls and summaries through the same registry. `provider-stages.test.mjs` checks narrowed tool stages; `subagent-configuration.test.mjs` checks recipe propagation. Inspect `context.composed`, `provider.attempt.updated`, tool results and `run.finishing`/`run.settled` in that order. A live managed process continues to belong to its owner; an assistant answer does not transfer process ownership or prove that the run has finished.
 
 ### Shared UI components and regions
 
