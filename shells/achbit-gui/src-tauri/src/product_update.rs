@@ -53,6 +53,7 @@ pub struct Preparation {
 }
 type Reply = Option<Preparation>;
 pub struct ProductUpdates {
+    local_restart: Option<PathBuf>,
     status: Mutex<Status>,
     preparation: Mutex<Option<(u64, oneshot::Sender<Reply>)>>,
     sequence: AtomicU64,
@@ -89,8 +90,14 @@ impl ProductUpdates {
 
 pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let installation = Installation::current()?;
+    // Only the local window owns the restart draft, including when updates are disabled.
+    let local_restart = app
+        .state::<super::LaunchTarget>()
+        .ssh
+        .is_none()
+        .then(restart_path);
     let enabled = installation.root().is_some()
-        && app.state::<super::LaunchTarget>().ssh.is_none()
+        && local_restart.is_some()
         && !super::env_truthy("ACHBIT_SHELL_CONNECT_ONLY")
         && (!cfg!(target_os = "linux") || std::env::var_os("APPIMAGE").is_some());
     #[cfg(feature = "debug-control")]
@@ -105,8 +112,7 @@ pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         reason: None,
         error: None,
     };
-    if restart_path().is_file() {
-        let restart: Restart = serde_json::from_slice(&std::fs::read(restart_path())?)?;
+    if let Some(restart) = read_restart(local_restart.as_deref())? {
         status.version = Some(restart.version.clone());
         status.error = restart.error.or_else(|| {
             (restart.version != current_version).then(|| {
@@ -125,6 +131,7 @@ pub fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     }
     let failed_restart = status.error.is_some();
     app.manage(ProductUpdates {
+        local_restart,
         status: Mutex::new(status),
         installation,
         preparation: Mutex::new(None),
@@ -248,19 +255,34 @@ fn resolve_preparation(
         .send(storage)
         .map_err(|_| "Update preparation is no longer waiting".into())
 }
-#[tauri::command]
-pub fn achbit_update_restore() -> Result<Option<BTreeMap<String, String>>, String> {
-    match std::fs::read(restart_path()) {
-        Ok(bytes) => serde_json::from_slice::<Restart>(&bytes)
-            .map(|restart| Some(restart.storage))
+
+fn read_restart(path: Option<&Path>) -> Result<Option<Restart>, String> {
+    let Some(path) = path else { return Ok(None) };
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
             .map_err(|error| error.to_string()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.to_string()),
     }
 }
+
 #[tauri::command]
-pub fn achbit_update_restored(app: AppHandle) -> Result<Option<String>, String> {
-    consume_restart(&restart_path(), &app.package_info().version.to_string())
+pub fn achbit_update_restore(
+    updates: State<'_, ProductUpdates>,
+) -> Result<Option<BTreeMap<String, String>>, String> {
+    Ok(read_restart(updates.local_restart.as_deref())?.map(|restart| restart.storage))
+}
+
+#[tauri::command]
+pub fn achbit_update_restored(
+    app: AppHandle,
+    updates: State<'_, ProductUpdates>,
+) -> Result<Option<String>, String> {
+    let Some(path) = updates.local_restart.as_deref() else {
+        return Ok(None);
+    };
+    consume_restart(path, &app.package_info().version.to_string())
 }
 
 fn consume_restart(path: &Path, current: &str) -> Result<Option<String>, String> {
@@ -274,10 +296,8 @@ fn consume_restart(path: &Path, current: &str) -> Result<Option<String>, String>
         .open(path.with_extension("lock"))
         .map_err(|error| error.to_string())?;
     fs2::FileExt::lock_exclusive(&lock).map_err(|error| error.to_string())?;
-    let restart: Restart = match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string())?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
+    let Some(restart) = read_restart(Some(path))? else {
+        return Ok(None);
     };
     match std::fs::remove_file(path) {
         Ok(()) => Ok((restart.error.is_none()

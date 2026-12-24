@@ -1,3 +1,4 @@
+import { isRemoteHost } from './hostTarget';
 import { interfaceReloadGuards, saveInterfaceViews, restoreInterfaceViews } from './interfaceReload';
 import { useLocalAgentStore } from '../state/localAgentStore';
 import { useSettingsStore } from '../state/settingsStore';
@@ -54,7 +55,7 @@ export function requestProductUpdate() {
 export type ClaimRestoredUpdate = () => Promise<string | null>;
 
 export async function restoreAfterProductUpdate(): Promise<ClaimRestoredUpdate | null> {
-  if (!window.__TAURI__?.core?.invoke) return null;
+  if (isRemoteHost() || !window.__TAURI__?.core?.invoke) return null;
   const storage = await invoke<Record<string, string> | null>('achbit_update_restore');
   if (!storage) return null;
   restoredLaunch = {};

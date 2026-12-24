@@ -234,6 +234,21 @@ test('a registration failure releases partial native and input listeners and kee
   assert.equal(b.calls.some(call => call.command === 'achbit_update_configure'), false);
 });
 
+test('an SSH window never fetches or acknowledges a local update draft', async t => {
+  const b = browser(t);
+  b.window.location.protocol = 'achbit-gui:';
+  b.window.__ACHBIT_HOST_BOOT__ = { schemaVersion: 'achbit.host-ui-bootstrap', host: '127.0.0.1', port: '32123',
+    uiToken: 'acui_' + 'a'.repeat(64), windowChrome: 'custom', remote: true, remoteLabel: 'example.test:22' };
+  b.window.__TAURI__.core.invoke = async command => {
+    b.calls.push({ command });
+    return { 'achbit:composer:session:one': 'local draft' };
+  };
+  const [updates] = await loadGuiModules(t, ['/src/services/productUpdates.ts']);
+  assert.equal(await updates.restoreAfterProductUpdate(), null);
+  assert.deepEqual(b.calls, []);
+  assert.equal(b.saved.size, 0);
+});
+
 test('a real restart snapshot restores the draft and selected conversation before mounting', async t => {
   const b = browser(t);
   const [updates, views] = await loadGuiModules(t, ['/src/services/productUpdates.ts', '/src/services/interfaceReload.ts']);
