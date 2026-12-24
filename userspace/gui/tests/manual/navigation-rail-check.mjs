@@ -142,8 +142,57 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await until('!'+q(directory)+`.hasAttribute('data-fade-end')`); await evaluate(q(directory)+'.scrollTop=0'); await frame();
   const footerLine=await evaluate(`getComputedStyle(${q('.achbit-gui-sidebar-footer__row')}).borderTopWidth`);
   await record('navigation-expanded',{points,expandedPill,footerLine,decorations:await evaluate(`document.querySelectorAll(${JSON.stringify(decorations)}).length`),sameNode:true},footerLine==='0px'&&await hit(toggle)&&await hit(gear));
-  await at(points[0]);
-  await until(q('.achbit-gui-navigation-body') + '.clientWidth === 46');
+  // Keep settings reachable while the copy result is visible, including during a rail fold.
+  const menu = '[data-ui-action="navigation.sidebar.session-menu"][data-ui-target*="session:echo"]';
+  const notice = '.achbit-gui-workbench > .local-agent__ui-events .local-agent__ui-event';
+  const update = '.achbit-gui-sidebar-footer .product-update-notice button';
+  const checkCopyNotice = async (mode, target=gear) => {
+    const gap = await evaluate(`${q(target)}.getBoundingClientRect().top - ${q(notice)}.getBoundingClientRect().bottom`);
+    await record('navigation-copy-' + mode, {gap}, gap > 0 && await hit(target) && await hit(gear + ' svg') && await hit(notice + ' button'));
+  };
+  // Deliver native update events to the real footer. Scope both stubs to this interaction.
+  await evaluate(`(() => {
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard'), tauri = window.__TAURI__;
+    window.__TAURI__ = {
+      core: {invoke:async () => ({phase:'idle'})},
+      event: {listen:async (name,fn) => {
+        if (name==='achbit:product-update') window.setPhase = phase => fn({payload:{phase}});
+        return () => {};
+      }}
+    };
+    const stop = window.echoFixture.installProductUpdateMonitor();
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+      async writeText(id) { window.copiedSession = id; throw Error('denied'); }
+    }});
+    window.restoreCopyTest = () => {
+      window.setPhase('idle'); stop(); window.__TAURI__ = tauri;
+      if (clipboard) Object.defineProperty(navigator,'clipboard',clipboard); else delete navigator.clipboard;
+      delete window.copiedSession; delete window.setPhase; delete window.restoreCopyTest;
+    };
+  })()`);
+  try {
+    await click(menu);
+    await until(q('#achbit-session-menu'));
+    const copy = await evaluate(`(() => {
+      const el=[...document.querySelectorAll('#achbit-session-menu [role="menuitem"]')].find(item => item.textContent.includes('复制对话 ID'));
+      const r=el.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2};
+    })()`);
+    await at(copy);
+    await until(q(notice)+`?.textContent.includes('复制失败')`);
+    assert.equal(await evaluate('window.copiedSession'), 'session:echo');
+    await checkCopyNotice('expanded');
+    await evaluate("window.setPhase('waiting')"); await until(q(update));
+    await checkCopyNotice('waiting',update);
+    await at(points[0]);
+    await until(q('.achbit-gui-navigation-body') + '.clientWidth === 46');
+    await evaluate("window.setPhase('error');window.echoFixture.navigationDensity('compact')");
+    await until(q(update)+'.offsetHeight === 26');
+    await checkCopyNotice('retry-compact',update);
+  } finally {
+    await evaluate("window.restoreCopyTest();window.echoFixture.navigationDensity('comfortable')");
+    await frame();
+  }
+  await checkCopyNotice('collapsed');
   const foldedPill=await pill();
   assert.deepEqual([foldedPill.x,foldedPill.y,foldedPill.width,foldedPill.height],[expandedPill.x,expandedPill.y,expandedPill.height,expandedPill.height]);
   assert.ok(!foldedPill.labelInButton && foldedPill.edgeHit);

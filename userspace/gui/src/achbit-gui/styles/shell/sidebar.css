@@ -40,7 +40,7 @@
 }
 
 .achbit-gui-sidebar-footer { display: flex; flex-direction: column; gap: 4px; margin-top: auto; flex: none; }
-.achbit-gui-sidebar-footer__row { display: flex; align-items: center; height: 45px; padding-block-start: 1px; }
+.achbit-gui-sidebar-footer__row { display: flex; align-items: center; height: var(--ac-sidebar-footer-row-height); padding-block-start: 1px; }
 /* One hit target for the gear and label. Opening settings leaves this surface; it is never a selected tab. */
 .achbit-gui-sidebar-footer .achbit-gui-sidebar-settings {
   display: inline-grid;

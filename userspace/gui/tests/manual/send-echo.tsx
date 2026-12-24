@@ -7,6 +7,7 @@ import AchbitWorkbenchLayout from '../../src/achbit-gui/layout/AchbitWorkbenchLa
 import { ConversationDisplayProvider } from '../../src/components/local-agent/ConversationDisplayProvider';
 import { UiPluginsProvider } from '../../src/ui-plugins/UiPlugins';
 import { useLocalAgentStore as store } from '../../src/state/localAgentStore';
+import { installProductUpdateMonitor } from '../../src/services/productUpdates';
 import { useSettingsStore } from '../../src/state/settingsStore';
 import { installPaletteDefaults } from '../../src/theme/palette';
 import { InteractionPreview } from './InteractionPreview';
@@ -302,6 +303,10 @@ window.fetch = async (input, init) => {
   throw Error('unexpected fixture route: ' + path);
 };
 Object.assign(window, { echoFixture: {
+  installProductUpdateMonitor,
+  navigationDensity(density: 'compact' | 'comfortable') {
+    useSettingsStore.setState(({effectiveSettings}) => ({effectiveSettings: {...effectiveSettings, 'gui.navigationDensity':density}}));
+  },
   settingsReady() { useSettingsStore.setState({ storePath: '/fixture/settings.json' }); },
   disabledPlugins: () => useSettingsStore.getState().userSettings['plugins.disabled'],
   create: createGate.release,

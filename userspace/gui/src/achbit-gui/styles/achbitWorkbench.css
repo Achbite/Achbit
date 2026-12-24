@@ -32,8 +32,11 @@
 .achbit-gui-workbench > .local-agent__ui-events {
   position: absolute;
   z-index: var(--ac-workbench-layer-feedback);
-  inset: auto auto 8px 12px;
+  inset: auto auto calc(var(--ac-sidebar-footer-row-height) + 8px) 12px;
   max-width: calc(100% - 24px);
+}
+.achbit-gui-workbench:has(.achbit-gui-sidebar-footer > .product-update-notice) > .local-agent__ui-events {
+  bottom: calc(var(--ac-sidebar-footer-row-height) + var(--ac-navigation-row) + 12px);
 }
 .achbit-gui-notification-error {
   position: absolute;
