@@ -16,6 +16,8 @@ export ACHBIT_USER_ROOT=/absolute/debug-state
 
 On Windows, use `.\achbit-debug.cmd` and set `$env:ACHBIT_USER_ROOT = 'E:\debug-state'` in PowerShell. Each connection command requires an explicit state directory. Do not reuse standard application data or copy its credentials by default.
 
+On macOS, a GUI launched by `achbit-debug launch` uses the selected state root for its WebKit storage. Reuse the same root to check a restart. Previously shared WebKit data stays in place and is not imported. The Host keeps its normal shell environment.
+
 ## Isolated macOS preview checks
 
 For a local CLI preview trial, stage a signed Debug app and fresh state together in a private directory under `/private/tmp`. The test helper `scripts/tests/macos_preview_sandbox.py` returns a command prefix from `preview_sandbox(app, state)`. Apply it to **both** the staged kernel and the CLI. It checks an allowed command and a denied executable before starting the trial. The kernel's managed Shell inherits the restriction. Keep the working directory, HOME, and temporary files in the trial directory.
