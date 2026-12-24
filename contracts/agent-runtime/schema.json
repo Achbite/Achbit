@@ -837,6 +837,23 @@
       "type": "object", "additionalProperties": false, "required": ["enabled", "thresholdTokens"],
       "properties": {"enabled": {"type": "boolean"}, "thresholdTokens": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}}
     },
+    "SkillReferences": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["uri", "displayName", "shortDescription"],
+        "dependentRequired": {"path": ["workspaceId"], "workspaceId": ["path"]},
+        "properties": {
+          "uri": {"type": "string", "pattern": "^plugin://[\\w.-]+@[\\w.-]+$"},
+          "displayName": {"type": "string", "pattern": "\\S"},
+          "shortDescription": {"type": "string", "pattern": "\\S"},
+          "workspaceId": {"type": "string", "pattern": "\\S"},
+          "path": {"type": "string", "pattern": "\\S", "maxLength": 4096}
+        }
+      }
+    },
     "RunRuntimeSnapshot": {
       "type": "object",
       "not": {
@@ -908,6 +925,7 @@
           }
         },
         "selectedPlugins": {"$ref": "#/$defs/SelectedPluginSnapshot"},
+        "skillReferences": {"$ref": "#/$defs/SkillReferences"},
         "permissions": {"$ref": "#/$defs/PermissionSettings"},
         "environment": {"$ref": "#/$defs/JsonObject"},
         "webSearch": {"$ref": "#/$defs/WebSearchBinding"}
@@ -4431,7 +4449,8 @@
             }
           }
         },
-        "selectedPlugins": {"$ref": "#/$defs/SelectedPluginSnapshot"}
+        "selectedPlugins": {"$ref": "#/$defs/SelectedPluginSnapshot"},
+        "skillReferences": {"$ref": "#/$defs/SkillReferences"}
       }
     },
     "ProviderTokenUsage": {
@@ -4939,6 +4958,8 @@
     "SandboxDiagnostic": {
       "type": "object", "additionalProperties": false,
       "required": ["v", "selectedBackend", "phase", "operation", "commandStarted", "networkGranted"],
+      "if": {"required": ["mxcProbe"]},
+      "then": {"properties": {"selectedBackend": {"const": "windows-mxc"}, "actualBackend": {"const": "windows-mxc"}}},
       "properties": {
         "v": {"const": 1},
         "selectedBackend": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,96}$"},
@@ -4947,6 +4968,17 @@
         "operation": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,96}$"},
         "commandStarted": {"enum": ["yes", "no", "unknown"]},
         "networkGranted": {"type": "boolean"},
+        "mxcProbe": {
+          "type": "object", "additionalProperties": false,
+          "required": ["tier", "denyPaths", "enumeratePaths", "hostLoopbackIngress", "nativeCapture"],
+          "properties": {
+            "tier": {"type": ["string", "null"], "pattern": "^[a-zA-Z0-9_-]{1,96}$"},
+            "denyPaths": {"type": "boolean"},
+            "enumeratePaths": {"type": "boolean"},
+            "hostLoopbackIngress": {"type": "boolean"},
+            "nativeCapture": {"type": "boolean"}
+          }
+        },
         "reasonCode": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,96}$"},
         "nativeError": {"type": "object", "additionalProperties": false, "required": ["domain", "code"], "properties": {
           "domain": {"enum": ["errno", "win32", "hresult"]}, "code": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647}

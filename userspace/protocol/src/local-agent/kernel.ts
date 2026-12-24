@@ -151,7 +151,7 @@ export interface ToolInputIssue {
 }
 
 /** Kernel input rejection before effect preparation or execution; journaled by Session. */
-export interface ToolInputRejection extends Omit<ToolExecutionRecordBase, 'recordId' | 'preparedEffect' | 'authority' | 'startedAt' | 'completedAt'> {
+export interface ToolInputRejection extends Omit<ToolExecutionRecordBase, 'recordId' | 'preparedEffect' | 'authority' | 'startedAt' | 'completedAt' | 'timing'> {
   rejectedAt: string;
   error: LocalAgentError & { issues: ToolInputIssue[] };
 }
