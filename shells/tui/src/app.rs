@@ -5,6 +5,7 @@ mod input;
 mod models;
 mod resources;
 mod sessions;
+use crate::conversation_input::new_id;
 use crate::i18n::Language;
 use crate::renderer::Renderer;
 use crate::terminal_approval::ApprovalMenu;
@@ -24,8 +25,6 @@ use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn agent_status_key(status: achbit_kernel_client::AgentTaskStatus) -> &'static str {
     use achbit_kernel_client::AgentTaskStatus::*;
@@ -37,8 +36,6 @@ fn agent_status_key(status: achbit_kernel_client::AgentTaskStatus) -> &'static s
         Indeterminate => "agent.team.status.indeterminate",
     }
 }
-
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 // Presentation metadata for the existing submit_line commands. Completion never executes them.
 const COMMANDS: &[(&str, &str, bool)] = &[
@@ -924,15 +921,6 @@ impl TuiApp {
             self.status = self.host.language.text("tui.contextClosed").to_string();
         }
     }
-}
-
-fn new_id(kind: &str) -> String {
-    let clock = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let sequence = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    format!("{kind}:{}:{clock:x}:{sequence:x}", std::process::id())
 }
 
 #[cfg(test)]

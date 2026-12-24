@@ -7,6 +7,18 @@ use achbit_kernel_client::{
     PluginSelectionInput, SessionProjection,
 };
 use serde_json::json;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub(crate) fn new_id(kind: &str) -> String {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    let clock = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let sequence = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    format!("{kind}:{}:{clock:x}:{sequence:x}", std::process::id())
+}
 
 /// Apply the user's explicit shortcut through Session, before admitting the first message.
 /// This is a mode switch, not the Host's permission-bearing minimal creation preset.
