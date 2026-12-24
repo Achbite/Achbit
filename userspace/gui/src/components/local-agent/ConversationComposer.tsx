@@ -629,7 +629,7 @@ export function ConversationComposer({
                 <AchbitShellIcon name="plus" />
               </button>
               {attachmentMenuOpen && (
-                <div className="local-agent__attachment-menu" role="menu" tabIndex={-1} onKeyDown={event => {
+                <div className="local-agent__attachment-menu" role="menu" aria-label={t(language, 'agent.attachment.menu')} tabIndex={-1} onKeyDown={event => {
                   if (event.nativeEvent.isComposing || event.defaultPrevented || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
                   const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')];
                   if (!items.length) return;

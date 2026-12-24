@@ -1,5 +1,5 @@
 .achbit-gui-left-rail {
-  --sidebar-ink: color-mix(in srgb, var(--ac-foreground) 87%, var(--ac-sidebar));
+  --sidebar-ink: color-mix(in srgb, var(--ac-foreground) 83%, var(--ac-sidebar));
   --sidebar-secondary: var(--ac-muted);
   --sidebar-inset: 9px;
   --sidebar-indent: 24px;
@@ -11,6 +11,11 @@
   overflow: hidden;
   box-sizing: border-box;
   padding: 5px 6px 4px 8px;
+}
+
+:root[data-product='achbit-gui']:not([data-theme$='dark']) .achbit-gui-left-rail {
+  --ac-surface-hover: color-mix(in srgb, var(--ac-foreground) 4.5%, var(--ac-surface));
+  --ac-selection: color-mix(in srgb, var(--ac-foreground) 7.5%, var(--ac-surface));
 }
 
 .achbit-gui-sidebar-action,
@@ -121,13 +126,6 @@
 }
 @media (forced-colors: active) {
   .achbit-gui-sidebar-section[data-fade-end] { -webkit-mask-image: none; mask-image: none; }
-}
-
-.achbit-gui-sidebar-section__label {
-  padding: 0 10px 5px;
-  color: var(--ac-faint);
-  font-size: var(--ac-font-caption);
-  font-weight: var(--ac-weight-medium);
 }
 
 .achbit-gui-session-entry--active,

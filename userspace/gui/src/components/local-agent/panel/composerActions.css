@@ -180,8 +180,22 @@ label.local-agent__permission-row:is(:hover, :focus-within) { background: var(--
   margin-inline: auto;
 }
 
-/* Lift only the ordinary conversation input, not either Reader layout. */
-.local-agent--workbench:not(.local-agent--reading) .local-agent__composer-shell { padding-bottom: 12px; }
+/* Textarea and decision cards have a 15px inset and a 1px border. Share
+   their text edge with the transcript, or their outer edge in narrow panes. */
+.local-agent--workbench:not(.local-agent--reading) {
+  --reading-column: min(748px, 100% - 64px);
+  --composer-outset: 16px;
+  @container reader-row (max-width: 672px) {
+    --reading-column: calc(100% - 28px);
+    --composer-outset: 0px;
+  }
+  & .local-agent__transcript { width: var(--reading-column); }
+  & .local-agent__composer-shell {
+    width: calc(var(--reading-column) + 2 * var(--composer-outset));
+    padding-inline: 0;
+    padding-bottom: 12px;
+  }
+}
 .local-agent--workbench.local-agent--empty:not(.local-agent--reading) .local-agent__composer-shell { top: calc(50% - 12px); }
 
 .local-agent--workbench .local-agent__composer {

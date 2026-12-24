@@ -154,10 +154,9 @@
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: none;
+  scrollbar-width: thin;
   padding-right: 3px;
 }
-.local-agent__interaction-document-scroll::-webkit-scrollbar { display: none; }
 
 .local-agent__message--answer .local-agent__message-content {
   width: min(620px, 88%);

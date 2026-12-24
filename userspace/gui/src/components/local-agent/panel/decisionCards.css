@@ -27,7 +27,7 @@
 
 .local-agent__decision-card { display: block; }
 .local-agent__interaction-panel.local-agent__interaction-panel--plan {
-  margin-bottom: 6px; min-height: 0; padding: 9px 14px 11px;
+  margin-bottom: 6px; min-height: 0; padding: 9px 15px 11px;
   border-color: var(--decision-edge); border-radius: 13px;
 }
 .local-agent__interaction-panel--plan .local-agent__interaction-panel-heading { padding: 0 0 3px; }

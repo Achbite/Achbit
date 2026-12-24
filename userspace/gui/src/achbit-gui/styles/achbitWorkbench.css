@@ -60,7 +60,8 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: transparent;
+  --navigation-surface: light-dark(color-mix(in srgb, var(--ac-sidebar) 62%, var(--ac-surface)), var(--ac-sidebar));
+  background: var(--navigation-surface);
 }
 
 /* Reserve the separator's lane. A native scrollbar must receive the original press,
@@ -201,7 +202,7 @@
 .achbit-gui-workbench .achbit-gui-titlebar .local-agent__header-conversation,
 .achbit-gui-workbench .local-agent__header--expanded .local-agent__header-preview,
 .achbit-gui-workbench .achbit-gui-settings-header { padding-inline-start: var(--ac-title-inset); }
-.achbit-gui-workbench--drawer .achbit-gui-navigation-body { position: relative; z-index: var(--ac-workbench-layer-navigation); width: var(--ac-drawer-width); background: var(--ac-sidebar); border-radius: var(--ac-radius-inner) var(--ac-radius-inner) 0 0; box-shadow: var(--ac-shadow-panel); }
+.achbit-gui-workbench--drawer .achbit-gui-navigation-body { position: relative; z-index: var(--ac-workbench-layer-navigation); width: var(--ac-drawer-width); background: var(--navigation-surface); border-radius: var(--ac-radius-inner) var(--ac-radius-inner) 0 0; box-shadow: var(--ac-shadow-panel); }
 .achbit-gui-navigation-backdrop { position: absolute; inset: var(--ac-titlebar-height) 0 0 var(--ac-drawer-width); z-index: var(--ac-workbench-layer-titlebar); border: 0; padding: 0; background: color-mix(in srgb, var(--ac-foreground) 7%, transparent); }
 @media (prefers-reduced-motion: no-preference) {
   /* Reader changes the main area. Only toggling the session directory changes this track. */
@@ -357,7 +358,10 @@
 }
 
 :root[data-product='achbit-gui'] .local-agent__empty--welcome strong{font-size:clamp(21px,2.1vw,28px);font-weight:450;letter-spacing:-.025em}
-:root[data-product='achbit-gui'] .local-agent--workbench .local-agent__composer{border-radius:20px}
+:root[data-product='achbit-gui'] .local-agent--workbench .local-agent__composer {
+  border-radius: 20px;
+  --ac-pane-line: light-dark(color-mix(in srgb, var(--ac-border) 64%, var(--ac-surface)), var(--ac-border));
+}
 :root[data-product='achbit-gui'] .local-agent__composer-footer{padding:5px 10px 9px 13px}
 :root[data-product='achbit-gui'] .local-agent__composer-tools{gap:4px}
 :root[data-product='achbit-gui'] .local-agent__composer .local-agent__permission-summary{width:30px;min-height:30px}

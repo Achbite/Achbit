@@ -268,7 +268,7 @@ textarea {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: var(--ac-foreground-strong);
+  color: var(--sidebar-ink);
   font: 590 calc(19px * var(--ac-ui-font-scale, 1))/1.35 var(--ac-font-ui);
   letter-spacing: -.52px;
 }
@@ -287,6 +287,7 @@ textarea {
 .achbit-gui-sidebar-brand .ac-segmented-control {
   --ac-surface-hover: transparent;
   background: transparent;
+  font-size: var(--ac-font-label);
   --ac-control-padding: 8px;
   --ac-control-size-compact: 26px;
   gap: 1px;
@@ -308,9 +309,13 @@ textarea {
   grid-column: 1 / -1;
   overflow-wrap: anywhere;
 }
-@container sidebar-brand (max-width: 205px) {
+@container sidebar-brand (max-width: max(205px, 13em)) {
   .achbit-gui-brand { font-size: var(--ac-font-title); }
   .achbit-gui-sidebar-brand .ac-segmented-control { --ac-control-padding: 5px; }
+}
+@container sidebar-brand (max-width: 10.5em) {
+  .achbit-gui-brand { font-size: var(--ac-font-label); }
+  .achbit-gui-sidebar-brand .ac-segmented-control { --ac-control-padding: 3px; }
 }
 @container sidebar-brand (max-width: 162px) {
   .achbit-gui-sidebar-brand .ac-segmented-control { grid-column: 1 / -1; justify-self: start; }

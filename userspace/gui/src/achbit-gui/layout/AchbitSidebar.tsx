@@ -42,6 +42,8 @@ interface AchbitSidebarProps {
   reorderError: string | null;
   onReorder: (source: SidebarDragItem, target: SidebarDragItem, edge: SidebarDropEdge) => void;
   projectCreateMenuOpen: boolean;
+  projectMenuId?: string;
+  sessionMenuId?: string;
   onCreatePrimarySession: () => void;
   onOpenProjectCreateMenu: (event: React.MouseEvent<HTMLElement>) => void;
   onToggleProject: (projectId: string) => void;
@@ -118,6 +120,8 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
   reorderError,
   onReorder,
   projectCreateMenuOpen,
+  projectMenuId,
+  sessionMenuId,
   onCreatePrimarySession,
   onOpenProjectCreateMenu,
   onToggleProject,
@@ -281,6 +285,8 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
         <IconButton size="compact" icon="more"
           {...identity.action('session-menu', 'click', { sessionId: session.id })}
           className="achbit-gui-session-row__menu"
+          aria-haspopup="menu" aria-expanded={sessionMenuId === session.id}
+          aria-controls={sessionMenuId === session.id ? 'achbit-session-menu' : undefined}
           onClick={(event) => onOpenSessionContextMenu(event, session)}
           aria-label={t(language, 'achbitGui.session.actions')}
         />
@@ -411,6 +417,8 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
                       <IconButton size="compact" icon="more"
                         {...identity.action('project-menu', 'click', { projectId: project.id })}
                         className="achbit-gui-project-archive-group__menu"
+                        aria-haspopup="menu" aria-expanded={projectMenuId === project.id}
+                        aria-controls={projectMenuId === project.id ? 'achbit-project-menu' : undefined}
                         onClick={(event) => onOpenProjectContextMenu(event, project)}
                         aria-label={t(language, 'achbitGui.project.actions')}
                       />

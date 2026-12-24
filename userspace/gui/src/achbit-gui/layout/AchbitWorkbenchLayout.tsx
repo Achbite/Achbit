@@ -484,6 +484,8 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
           busy={busy}
           activationBusy={selectionBusy}
           projectCreateMenuOpen={Boolean(projectCreateMenu)}
+          projectMenuId={projectMenu?.value.id}
+          sessionMenuId={sessionMenu?.value.id}
           onCreatePrimarySession={createPrimarySession}
           onOpenProjectCreateMenu={openProjectCreateMenu}
           onToggleProject={(projectId) => setCollapsedProjectIds((current) => (
@@ -532,6 +534,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
       {projectCreateMenu && (
         <SidebarMenu
           id="achbit-project-create-menu"
+          label={t(language, 'achbitGui.project.new')}
           className="achbit-gui-project-create-menu"
           x={projectCreateMenu.x} y={projectCreateMenu.y} onClose={() => setProjectCreateMenu(null)}
         >
@@ -566,6 +569,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
 
       {sessionMenu && (
         <SidebarMenu
+          id="achbit-session-menu" label={t(language, 'achbitGui.session.actions')}
           className="achbit-gui-session-context-menu"
           x={sessionMenu.x} y={sessionMenu.y} onClose={() => setSessionMenu(null)}
         >
@@ -597,12 +601,13 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
           </button>
           <div role="separator" className="achbit-menu-rule"/>
           <button type="button" role="menuitem" className="achbit-gui-session-context-menu__danger"
-            onClick={() => requestDeleteSession(sessionMenu.value)}><AchbitShellIcon name="minus" size={15}/>{t(language,'agent.session.delete')}</button>
+            onClick={() => requestDeleteSession(sessionMenu.value)}><AchbitShellIcon name="trash" size={15}/>{t(language,'agent.session.delete')}</button>
         </SidebarMenu>
       )}
 
       {projectMenu && (
         <SidebarMenu
+          id="achbit-project-menu" label={t(language, 'achbitGui.project.actions')}
           className="achbit-gui-session-context-menu"
           x={projectMenu.x} y={projectMenu.y} onClose={() => setProjectMenu(null)}
         >
@@ -620,7 +625,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
               });
             }}
           >
-            {t(language, 'achbitGui.project.rename')}
+            <AchbitShellIcon name="compose" size={15}/>{t(language, 'achbitGui.project.rename')}
           </button>
           <button
             type="button"
@@ -630,7 +635,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
               void openWorkspaceManager(project);
             }}
           >
-            {t(language, 'achbitGui.project.manageWorkspaces')}
+            <AchbitShellIcon name="folder" size={15}/>{t(language, 'achbitGui.project.manageWorkspaces')}
           </button>
           <button
             type="button"
@@ -638,7 +643,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
             className="achbit-gui-session-context-menu__danger"
             onClick={() => void confirmDeleteProject(projectMenu.value)}
           >
-            {t(language, 'achbitGui.project.delete')}
+            <AchbitShellIcon name="trash" size={15}/>{t(language, 'achbitGui.project.delete')}
           </button>
         </SidebarMenu>
       )}
