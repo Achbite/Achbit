@@ -438,6 +438,9 @@ export function ResourcePreview({
     visible: !!tab.showSource, toggle: () => preview.toggleSource(tab.id),
   });
   const showTree = preview.visible && preview.treeVisible;
+  // Restored panes must be readable even if WebKit pauses transitions before the first interaction.
+  const paneMotion = globalThis.document?.visibilityState === 'visible' && globalThis.navigator?.userActivation?.hasBeenActive
+    ? 'interactive' : '';
   const treePane = usePanePresence<HTMLDivElement>(showTree ? 'tree' : null, activeSessionId);
   const openFileTarget = (sessionId: string | null, target: ReaderTarget) => preview.openTarget(
     sessionId && sessionId !== preview.sessionId && target.kind !== 'browser' ? { ...target, sourceSessionId: sessionId } : target,
@@ -532,7 +535,7 @@ export function ResourcePreview({
       <aside
         className="local-agent__reader"
         ref={preview.pane.ref} hidden={!preview.visible} inert={!preview.visible} aria-hidden={!preview.visible || undefined}
-        data-pane-motion="" data-pane-leaving={preview.pane.leaving || undefined}
+        data-pane-motion={paneMotion} data-pane-leaving={preview.pane.leaving || undefined}
         aria-label={t(language, 'agent.resource.preview')}
       >
         {tabsTarget ? createPortal(tabs, tabsTarget) : tabs}
@@ -600,7 +603,7 @@ export function ResourcePreview({
           )}
         </div>
         {ready && activeSessionId && activeTarget?.kind !== 'agent' && <div className="reader-tree-panel" ref={treePane.ref} hidden={!showTree} inert={!showTree} aria-hidden={!showTree || undefined}
-          data-pane-motion="" data-pane-leaving={treePane.leaving && preview.visible || undefined} style={{ width: treeWidth.width }}>
+          data-pane-motion={paneMotion} data-pane-leaving={treePane.leaving && preview.visible || undefined} style={{ width: treeWidth.width }}>
           {preview.visible && preview.treeVisible && <ResizeHandle className="reader-tree-resize" label={t(language, 'preview.resizeTree')}
             value={treeWidth.width} min={treeWidth.min} max={treeWidth.max} step={PANE_GEOMETRY.fileTree.step}
             direction={-1} onResize={treeWidth.setWidth} />}

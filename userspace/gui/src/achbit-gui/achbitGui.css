@@ -125,12 +125,14 @@ textarea {
     pointer-events: none;
   }
   @starting-style {
-    [data-pane-motion]:not([hidden]) { opacity: .3; }
+    [data-pane-motion='interactive']:not([hidden]) { opacity: .3; }
   }
 }
 /* Menus and dialogs give focus back immediately. Animate only their arrival. */
 @media (prefers-reduced-motion: no-preference) {
-  :where([data-ui-component='ContextMenu'], .app-modal[open] > :first-child) {
+  :where([data-ui-component='ContextMenu'], .app-modal[open] > :first-child,
+    .local-agent__question-card > :is(.local-agent__interaction-document-scroll, .local-agent__question-options),
+    .local-agent__approval-page:not([hidden]), .conversation-table-dialog[open] .conversation-table-dialog-header) {
     animation: ac-panel-appear var(--ac-motion-feedback) var(--ac-ease-out);
   }
 }
