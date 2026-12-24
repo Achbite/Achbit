@@ -63,6 +63,19 @@ impl KernelBootstrapOptions {
         self
     }
 
+    // The environment can opt out, but cannot turn an attach-only request into a launch.
+    fn auto_start_allowed(&self, setting: Option<&str>) -> bool {
+        self.auto_start
+            && self.host_data_dir.is_none()
+            && !self.for_shutdown
+            && setting.is_none_or(|value| {
+                !matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "no" | "off"
+                )
+            })
+    }
+
     /// Explicit stop only targets an already selected local Host; no environment setting
     /// can turn this into a startup or turn failed execution into a healthy client session.
     pub fn for_shutdown(mut self, for_shutdown: bool) -> Self {
@@ -145,8 +158,9 @@ impl KernelBootstrap {
             options.api = Some(connection.identity.address.clone());
             options.host_shell_token = Some(HostShellToken::new(connection.shell_token()));
             selected_identity = Some(connection.identity);
-            options.auto_start = false;
         }
+        let auto_start =
+            options.auto_start_allowed(std::env::var("ACHBIT_KERNEL_AUTO_START").ok().as_deref());
         let deadline = Instant::now() + startup::STARTUP_BUDGET;
         let implicit_endpoint = options.api.is_none()
             && std::env::var_os("ACHBIT_API_URL").is_none()
@@ -180,7 +194,7 @@ impl KernelBootstrap {
             return Err(KernelClientError::Bootstrap(
                 "No running Host in the selected data directory".into(),
             ));
-        } else if implicit_endpoint && kernel_auto_start_enabled(options.auto_start) {
+        } else if implicit_endpoint && auto_start {
             // A different config root may already use the conventional port.
             // New shared Hosts receive a private port; other shells discover it.
             let host = std::env::var("ACHBIT_HOST").unwrap_or_else(|_| "127.0.0.1".into());
@@ -248,7 +262,7 @@ impl KernelBootstrap {
             );
         }
 
-        if !kernel_auto_start_enabled(options.auto_start) {
+        if !auto_start {
             if !config.has_host_shell_token() {
                 return Err(KernelClientError::HostConnectionTokenMissing);
             }
@@ -467,16 +481,6 @@ fn probe_kernel_tcp(base_url: &str, deadline: Instant) -> KernelClientResult<boo
     }
 }
 
-fn kernel_auto_start_enabled(default_enabled: bool) -> bool {
-    match std::env::var("ACHBIT_KERNEL_AUTO_START") {
-        Ok(value) => {
-            let normalized = value.trim().to_ascii_lowercase();
-            !matches!(normalized.as_str(), "0" | "false" | "no" | "off")
-        }
-        Err(_) => default_enabled,
-    }
-}
-
 fn parse_kernel_host_port(base_url: &str) -> Option<(String, String)> {
     let trimmed = base_url.trim().trim_end_matches('/');
     let (scheme, rest) = trimmed.split_once("://")?;
@@ -661,6 +665,25 @@ fn open_log_in_dir(log_dir: &Path) -> std::io::Result<(File, PathBuf)> {
     let path = log_dir.join("achbit-kernel.log");
     let file = OpenOptions::new().create(true).append(true).open(&path)?;
     Ok((file, path))
+}
+
+#[test]
+fn environment_cannot_enable_launch_for_attach_only_clients() {
+    let options = KernelBootstrapOptions::new(None);
+    let attach_only = [
+        options.clone().auto_start(false),
+        options.clone().host_data_dir(Some(PathBuf::from("data"))),
+        options.clone().for_shutdown(true),
+    ];
+    for setting in [None, Some("1"), Some("true"), Some(""), Some("other")] {
+        assert!(options.auto_start_allowed(setting));
+        for client in &attach_only {
+            assert!(!client.auto_start_allowed(setting));
+        }
+    }
+    for setting in ["0", " False ", "NO", "off"] {
+        assert!(!options.auto_start_allowed(Some(setting)));
+    }
 }
 
 #[cfg(all(test, unix))]
