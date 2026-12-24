@@ -538,9 +538,10 @@ class AppImageRuntimeTests(unittest.TestCase):
                 self.assertTrue(run.call_args.kwargs['check'])
 
     def test_host_signer_honors_configured_container_mount(self):
-        with tempfile.TemporaryDirectory(prefix='achbit-sign-') as directory:
-            root = Path(directory)
+        with tempfile.TemporaryDirectory(prefix='achbit sign ') as directory:
+            root = Path(directory).resolve()
             artifact = write(root, 'out/program.AppImage', 'artifact')
+            container_id = 'a' * 64
             actual_is_file = Path.is_file
             actual_exists = Path.exists
             def exists(path):
@@ -548,15 +549,32 @@ class AppImageRuntimeTests(unittest.TestCase):
             def is_file(path):
                 return True if str(path).endswith('.sig') else actual_is_file(path)
             with patch.object(updates, 'ROOT', root), patch.object(Path, 'exists', exists), \
-                    patch.object(Path, 'is_file', is_file), patch.object(updates.subprocess, 'check_output', return_value=str(root)), \
+                    patch.object(Path, 'is_file', is_file), patch.object(updates.subprocess, 'check_output') as inspect, \
                     patch.object(updates.subprocess, 'run') as run, patch.dict(os.environ, {
-                        'TAURI_SIGNING_PRIVATE_KEY': 'fixture-key', 'WORKDIR_IN_CTNR': '/source', 'CONTAINER_NAME': 'fixture-dev'}):
+                        'TAURI_SIGNING_PRIVATE_KEY': 'fixture-key', 'WORKDIR_IN_CTNR': '/source', 'CONTAINER_NAME': 'fixture-dev'}, clear=True):
+                inspect.return_value = f'{container_id} {root}\n'
                 run.return_value.returncode = 0
                 updates.sign(artifact)
                 args = run.call_args.args[0]
+                self.assertEqual(inspect.call_args.args[0][-1], 'fixture-dev')
+                self.assertIn('.Destination "/source"', inspect.call_args.args[0][-2])
                 self.assertEqual(args[args.index('-w') + 1], '/source')
+                self.assertEqual(args[args.index('-w') + 2], container_id)
                 self.assertEqual(args[-1], '/source/out/program.AppImage')
                 self.assertNotIn('fixture-key', args)
+
+    def test_host_signer_rejects_missing_or_wrong_mount_from_checkout_root(self):
+        root = Path.cwd()
+        container_id = 'a' * 64
+        with patch.object(updates, 'ROOT', root), patch.object(Path, 'exists', return_value=False), \
+                patch.object(updates.subprocess, 'check_output') as inspect, patch.dict(os.environ, {}, clear=True), \
+                patch.object(Path, 'read_text', side_effect=AssertionError('Signing key read before mount check')):
+            for evidence in ('', f'{container_id} \n', f'{container_id} .\n', f'{container_id} /another-checkout\n', f' {root}\n'):
+                with self.subTest(evidence=evidence), patch.object(updates.subprocess, 'run') as run:
+                    inspect.return_value = evidence
+                    with self.assertRaisesRegex(ValueError, 'worktree'):
+                        updates.sign(root / 'fixture.AppImage')
+                    run.assert_not_called()
 
     def test_explicit_runtime_then_arch_cache_then_existing_download_behavior(self):
         with tempfile.TemporaryDirectory(prefix='achbit-runtime-') as directory:
