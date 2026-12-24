@@ -110,7 +110,7 @@ The quoting above fits PowerShell/POSIX shells. Profiles use `remoteShell: posix
 
 ## Bindings and update timing
 
-The source folders in **Manage project workspace** define what “this project” means. The first configured folder is the default working directory (`primary`) for relative file paths and shell commands. A new conversation without source folders starts in its session directory. A file or directory attached to a message supplements the conversation; it does not switch the default. To use an attachment, pass its listed handle and path on that call. The next call without a handle uses `primary` again.
+Choose **Manage workspaces** in the project menu to set the project's source folders. The first configured folder is the default working directory (`primary`) for relative file paths and shell commands. A new conversation without source folders starts in its session directory. A file or directory attached to a message supplements the conversation without changing the default. To use an attachment, pass its listed handle and path on that call. The next call without a handle uses `primary` again.
 
 A consumed directory attachment or explicit directory addition becomes addressable; attaching a file does not bind its parent. Neither action grants write permission. Only configured source folders and their ancestors supply automatic project instructions (`AGENTS.md` or `Agents.md`), not the contents of attachments. Editing the project’s source folders changes the project bindings for subsequent requests; already-issued calls keep their captured addresses, and project instructions are read again at the next run.
 

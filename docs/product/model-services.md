@@ -26,20 +26,22 @@ In the TUI, `/model` or `/connection` opens the terminal picker; `/model PROFILE
 
 ## Configure through the CLI
 
-The configuration CLI uses Host execution under the current permission policy. The `achbit.product-operations` component supplies its executable and `hostDataDirectory` with the successful built-in file read of operations.md from the installed Product guides directory. These resources remain in the sent conversation history without changing the Shell tool declaration. Both paths follow Host permissions. If the session disables Host execution, this CLI is unavailable in that session. `--host-data-dir` attaches to that existing Host and never starts another instance. It overrides inherited ACHBIT_API_URL/ACHBIT_PORT and selects the actual Host data directory even when Shell HOME is task-local. `ACHBIT_USER_ROOT` remains the way to start/select an independent instance outside a task.
+The configuration CLI requires a native session with a Shell tool and Host execution enabled under the current permission policy. Read the installed [operations guide](operations.md) with the built-in file reader to obtain `achbitCli` and `hostDataDirectory` in **Achbit product resources**. These resources remain in the sent conversation history without changing the Shell tool declaration. `--host-data-dir` attaches to that existing Host and never starts another instance. It overrides inherited ACHBIT_API_URL/ACHBIT_PORT and selects the actual Host data directory even when Shell HOME is task-local. `ACHBIT_USER_ROOT` remains the way to start/select an independent instance outside a task.
 
-```sh
-"/absolute/path/achbit-cli" --host-data-dir "/actual/instance/data" instance
-achbit-cli services
-achbit-cli connections list
-achbit-cli models list
-achbit-cli connections set --input connection.json --api-key-file /absolute/path/api-key
-achbit-cli models set --input profile.json
-achbit-cli models default PROFILE_ID
-achbit-cli models probe PROFILE_ID
+In Bash, set `cli` and `dataDir` to the returned `achbitCli` and `hostDataDirectory` paths. Check `instance` first and run only the commands you need on that Host.
+
+```bash
+"$cli" --host-data-dir "$dataDir" instance
+"$cli" --host-data-dir "$dataDir" services
+"$cli" --host-data-dir "$dataDir" connections list
+"$cli" --host-data-dir "$dataDir" models list
+"$cli" --host-data-dir "$dataDir" connections set --input connection.json --api-key-file /absolute/path/api-key
+"$cli" --host-data-dir "$dataDir" models set --input profile.json
+"$cli" --host-data-dir "$dataDir" models default PROFILE_ID
+"$cli" --host-data-dir "$dataDir" models probe PROFILE_ID
 ```
 
-`achbit-cli --help` and `achbit-cli models --help` show commands and input shapes without connecting to a Host. The packaged CLI still acquires its installation lease at startup. Submit task Shell calls with `requestHostPermission` and a specific reason, including read-only management queries. Apply the same `--host-data-dir` to subsequent commands. `instance` reports the connected process, API address and actual config/data/profile/secret paths without secret contents. `services` lists installed service plugins and their current status, endpoint and state directory; `plugin.search` searches callable tools and is not this service inventory.
+`achbit-cli --help` and `achbit-cli models --help` show commands and input shapes without connecting to a Host. The packaged CLI still acquires its installation lease at startup. Submit task Shell calls with `requestHostPermission` and a specific reason, including read-only management queries. `instance` reports the connected process, API address and actual config/data/profile/secret paths without secret contents. `services` lists installed service plugins and their current status, endpoint and state directory. Use `plugin.search` to search callable tools.
 
 `connection.json` is `{ "connection": { "id": "local-web", "name": "Local Web", "adapterId": "custom", "billingMode": "metered", "baseUrl": "http://127.0.0.1:17632/v1", "credentialKind": "apiKey" } }`. Use the actual endpoint returned by `services`. Optional `profile` in the same file creates the first profile atomically with a new connection. Updating an existing connection preserves its credential unless `--api-key-file` is supplied; adapter and authentication kind follow the Host's existing edit rules.
 

@@ -6,11 +6,13 @@ The six most recently visited Sessions retain their desktop reading views in mem
 
 While preparing a cold conversation, the desktop shows loading until it has the selected projection and model information. Image attachments already occupy their ordered slots. Visible thumbnails and file details load separately. Child outputs with information still outstanding show a loading status in the output panel. Actual read failures retain their source error.
 
+A green dot beside a chat means its latest run finished successfully and this desktop has no matching read marker. Open the chat in a visible window to clear the dot. Local and SSH connections keep separate markers. The dot can reappear if local storage is unavailable, cleared or overwritten by another window.
+
 ## Search, branch and annotate
 
 Use the magnifying glass next to **New chat** to find your own earlier requests. Select a result to open the source. The desktop search is a user action. The model sees a narrower scope described in [Session query](session-query.md). Review the history button beside an answer to inspect sources the Agent actually opened.
 
-Use **Branch to new chat** beside a completed answer to keep the visible conversation through that reply. Later turns, running jobs, prior compaction summaries and permission decisions stay with the source. The new chat has its own work directory. Project files still refer to the same project. Retained input copies and published files are independent of deleting the parent. The branch cannot automatically discover later answers through its ancestors or sibling branches. In CLI and TUI, use `/branch` after the last completed reply or supply the message ID.
+Use **Branch into a new chat** beside a completed answer to keep the visible conversation through that reply. Later turns, running jobs, prior compaction summaries and permission decisions stay with the source. The new chat has its own work directory. Project files still refer to the same project. Retained input copies and published files are independent of deleting the parent. The branch cannot automatically discover later answers through its ancestors or sibling branches. In CLI and TUI, use `/branch` after the last completed reply or supply the message ID.
 
 Select text within one message or a file preview, right-click, then choose **Annotate selection**. The passage stays highlighted while the menu and comment bubble are open. Type a comment and use the arrow or **Cmd+Enter** (macOS) or **Ctrl+Enter** (Windows and Linux) to add it to your draft. **Cancel** or **Esc** clears the temporary highlight and discards that unsaved comment. For a browser annotation, the bubble appears beside the selected element or region. Open the annotation count in the composer to edit or remove individual comments in the order you added them. Sending attaches the passage, source identifier and comment as a read-only input for the Agent. A preview annotation does not edit the file.
 
@@ -24,7 +26,7 @@ Choose **Settings → Files & preview → Open files with** to open supported fi
 
 Clicking a recognized archive, installer or unsupported binary takes you to its original location. Achbit does not run or unpack the file. For an unfamiliar file type, a local desktop click can check up to the first 8 KiB under the original file permission. The sample can miss a binary signature farther into a file. Use **Show in folder** if the file cannot be previewed. A remote session cannot reveal a remote path on your computer. A saved copy without an available original stays in the archive viewer.
 
-Hover over a table or focus it with the keyboard to copy its cells, save a picture or open a larger view. A wide table scrolls horizontally within the message.
+Hover over a table or focus it with the keyboard to copy its cells, save a picture or open a larger view. Wide tables scroll within the message. In the larger view, press `+` or `-` to zoom and `0` to reset. Saving an image uses the whole table, including columns outside the visible area. Very large tables scale down to fit the image limits.
 
 ## Reviewing file changes
 
@@ -45,6 +47,8 @@ Opening **Settings → Data & storage** starts a scan of chats, workspaces and c
 **Summarized tasks** shows the newest 100 summaries first. A plus sign means more are available. Choose **Load earlier** to append another page or **Refresh** to return to the latest page. Opening a source takes you to the original message. Removing a summary keeps its source chat and prevents automatic regeneration of that summary. Changing lookup permissions resets the list on the next request. Ordinary chat, compaction within an active conversation and on-demand retrieval are separate.
 
 ## Markdown text, footnotes and images
+
+In the built-in Markdown reader, switch between **Preview** and **Source**. When the preview has headings, open **Document outline** to jump to a section.
 
 Conversation messages and Markdown files use the same emphasis rules: for example, `**标签：**正文` emphasizes the label and colon, not the following text. Each rendered document owns its footnotes, including links back to repeated citations. A question option keeps its paragraphs and image descriptions readable as text; selecting it still submits the option ID.
 

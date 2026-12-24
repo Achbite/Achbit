@@ -18,7 +18,7 @@ For the portable archive, use `./Achbit-CLI.command path install --shell zsh` fr
 
 For the portable archive, open `Achbit.app`, `Achbit-CLI.command`, or `Achbit-TUI.command`. Keep their relative locations when moving the package. User files are stored separately, as listed below.
 
-The macOS TUI uses the effective GUI selection under **Appearance → Font details → Terminal and code**. Double-clicking `Achbit-TUI.command` reuses an open Terminal window. Its dedicated tab closes after the shell exits successfully. When the `.command` launcher is run from an existing terminal, it restores that tab's original font and title on exit. The installed `achbit-tui` command opens a dedicated window and closes it on normal exit. Windows containing other tabs or processes are retained. Failed launches and nonzero exits leave the diagnostic window open. Other terminal windows and their defaults are unchanged.
+The macOS TUI uses the effective GUI selection under **Appearance → Advanced font settings → Terminal and code**. Double-clicking `Achbit-TUI.command` reuses an open Terminal window. Its dedicated tab closes after the shell exits successfully. When the `.command` launcher is run from an existing terminal, it restores that tab's original font and title on exit. The installed `achbit-tui` command opens a dedicated window and closes it on normal exit. Windows containing other tabs or processes are retained. Failed launches and nonzero exits leave the diagnostic window open. Other terminal windows and their defaults are unchanged.
 
 Use `/font` to inspect the four bundled fonts and the system default, `/font compact` to change the current window, or `/font follow` to reload the GUI selection. Bundled terminal fonts preserve one cell for Latin characters and two for CJK characters. Custom terminal fonts must be monospaced. First launch may request permission to control Terminal; denial is reported. Launch diagnostics distinguish font preparation, window creation, font application, and the first TUI frame. `achbit-tui --in-place`, pipes, help, and `--smoke` use the current terminal without opening another window. See [Reading and appearance](product/operations.md#reading-and-appearance).
 
@@ -79,7 +79,7 @@ Once the commands are available, try `achbit --minimal -C .` (chat), `achbit-tui
 | Temporary files | `Achbit` under the system user temporary directory | `%TEMP%\Achbit` | `Achbit` under the system temporary directory |
 | Logs | `~/Library/Logs/Achbit` | `%LOCALAPPDATA%\Achbit\Logs` | `${XDG_STATE_HOME:-~/.local/state}/Achbit/log` |
 
-Within the configuration directory, `user/local/settings` stores settings and model profiles; `user/local/secrets` stores local credentials. The persistent data directory's `agent-runtime` contains conversation databases, attachments, tool records, and session work directories. Referenced previews, screenshots, and generated files remain with the session and are not disposable cache. On macOS and Windows, Chrome file tools use the session's private work directory as their root and process working directory. Relative screenshot paths resolve there. Project and attachment directories are not automatically added as roots; the upstream system temporary directory remains available.
+Within the configuration directory, `user/local/settings` stores settings and model profiles. `user/local/secrets` holds the model credential index. On macOS, restoring the encrypted credentials also requires the matching key from the data directory. Windows and Linux use system credential stores. See [model credentials](product/model-services.md#external-cli-accounts). The persistent data directory's `agent-runtime` contains conversation databases, attachments, tool records, and session work directories. Referenced previews, screenshots, and generated files remain with the session and are not disposable cache. On macOS and Windows, Chrome file tools use the session's private work directory as their root and process working directory. Relative screenshot paths resolve there. Project and attachment directories are not automatically added as roots. The upstream system temporary directory remains available.
 
 Cache contains regenerable content. macOS WebKit website storage uses the system Library location. Each shell call has its own temporary directory, removed when the call and its children finish. Save files needed later to the session work directory or an authorized project directory. GUI startup diagnostics are under `host-startup` in the log directory; a CLI-started background service writes `achbit-kernel.log`.
 
@@ -131,7 +131,7 @@ Apple Silicon 用户可以打开 `Achbit-<version>-macos-arm64.pkg`，为当前�
 
 使用便携包时，解压后打开 `Achbit.app`、`Achbit-CLI.command` 或 `Achbit-TUI.command`。需要注册命令时，在解压目录运行 `./Achbit-CLI.command path install --shell zsh`，然后保留该目录。移动整包时保持启动器与应用的相对位置。用户文件单独保存。查询或移除命令见[注册终端命令](#注册终端命令)。
 
-macOS 的 TUI 跟随 GUI **外观 → 字体详情 → 终端与代码** 的有效选择。双击 `Achbit-TUI.command` 会复用已打开的 Terminal 窗口，Shell 正常退出后关闭专用标签页。从现有终端运行该启动器，退出时会恢复原标签页的字体和标题。安装后的 `achbit-tui` 会打开专用窗口，正常退出时关闭。带有其他标签页或进程的窗口会保留。启动失败或退出码非零时会保留诊断窗口。其他终端的字体和默认设置不受影响。
+macOS 的 TUI 跟随 GUI **外观 → 高级字体设置 → 终端与代码** 的有效选择。双击 `Achbit-TUI.command` 会复用已打开的 Terminal 窗口，Shell 正常退出后关闭专用标签页。从现有终端运行该启动器，退出时会恢复原标签页的字体和标题。安装后的 `achbit-tui` 会打开专用窗口，正常退出时关闭。带有其他标签页或进程的窗口会保留。启动失败或退出码非零时会保留诊断窗口。其他终端的字体和默认设置不受影响。
 
 用 `/font` 查看四款随包字体和系统默认字体，`/font compact` 调整当前窗口，`/font follow` 重新应用 GUI 的选择。随包字体为拉丁字符保留一格，为中日韩字符保留两格。自定义字体须为等宽字体。首次启动可能请求控制 Terminal 的权限，拒绝后会显示相应错误。启动诊断分别记录字体准备、窗口创建、应用字体和 TUI 首帧。`achbit-tui --in-place`、管道输入、帮助和 `--smoke` 都在当前终端运行。详见[阅读与外观（英文）](product/operations.md#reading-and-appearance)。
 
@@ -192,7 +192,7 @@ Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体�
 | 临时文件 | 系统用户临时目录下的 `Achbit` | `%TEMP%\Achbit` | 系统临时目录下的 `Achbit` |
 | 日志 | `~/Library/Logs/Achbit` | `%LOCALAPPDATA%\Achbit\Logs` | `${XDG_STATE_HOME:-~/.local/state}/Achbit/log` |
 
-配置目录中的 `user/local/settings` 保存设置和模型配置，`user/local/secrets` 保存本地凭据。持久数据目录中的 `agent-runtime` 保存会话数据库、附件、工具记录和会话工作目录。被引用的预览、截屏和生成文件随会话保留，清理缓存时应保留它们。在 macOS 和 Windows 上，Chrome 文件工具以会话的私有工作目录作为根目录和进程工作目录，相对截屏路径也从该处解析。项目和附件目录不会自动加入根目录，上游系统临时目录仍可用。
+配置目录中的 `user/local/settings` 保存设置和模型配置，`user/local/secrets` 保存模型凭据索引。macOS 恢复加密凭据还需要数据目录中配套的密钥。Windows 和 Linux 使用系统凭据存储。详见[模型凭据说明（英文）](product/model-services.md#external-cli-accounts)。持久数据目录中的 `agent-runtime` 保存会话数据库、附件、工具记录和会话工作目录。被引用的预览、截屏和生成文件随会话保留，清理缓存时应保留它们。在 macOS 和 Windows 上，Chrome 文件工具以会话的私有工作目录作为根目录和进程工作目录，相对截屏路径也从该处解析。项目和附件目录不会自动加入根目录，上游系统临时目录仍可用。
 
 缓存存放可以重新生成的内容。macOS WebKit 的网站存储使用系统 Library 目录。每次 Shell 调用有单独的临时目录，调用及其子进程结束后会移除。需要保留的文件请保存到会话工作目录或已授权的项目目录。GUI 启动诊断保存在日志目录的 `host-startup` 子目录。由 CLI 启动的后台服务写入 `achbit-kernel.log`。
 
