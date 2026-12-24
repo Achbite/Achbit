@@ -190,10 +190,17 @@
   max-width: min(1220px, var(--dlg-w));
   padding: 0;
 }
-:root[data-product='achbit-gui'] .conversation-table-dialog-header > div {
+:root[data-product='achbit-gui'] .conversation-table-title {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 0 10px;
+}
+@media (max-width: 620px) {
+  :root[data-product='achbit-gui'] dialog[open] > .conversation-table-dialog-header {
+    gap: 4px;
+    padding: 8px 10px;
+  }
 }
 :root[data-product='achbit-gui'] .conversation-table-dialog-body {
   padding: 4px var(--dlg-pad) 18px;

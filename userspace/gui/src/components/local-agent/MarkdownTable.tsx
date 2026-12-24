@@ -1,15 +1,15 @@
-import { IconButton } from '../../ui-components';
+import { Button, IconButton } from '../../ui-components';
 import { useConversationHost } from './ConversationHost';
 import { showContentDialog } from '../shared/interactionFocus';
 import { ContentImageSave } from './ContentImageSave';
-import { elementImage } from './contentImage';
-import React, { memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { tableImage } from './tableImage';
+import React, { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { t, normalizeUiLanguage } from '../../i18n';
 import { useSettingsStore } from '../../state/settingsStore';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { RichContentScope } from './RichContentIdentity';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
-import { bindViewerZoom, captureZoomAnchor, restoreZoomAnchor } from './viewerZoom';
+import { bindViewerZoom, captureZoomAnchor, restoreZoomAnchor, type ZoomPoint } from './viewerZoom';
 import './viewerDialog.css';
 
 type ContentElement = React.ReactElement<{ children?: React.ReactNode; 'data-column'?: string }>;
@@ -62,7 +62,6 @@ export const MarkdownTable = memo(function MarkdownTable({ children }: { childre
   const [zoom, setZoom] = useState(1);
   const [expanded, setExpanded] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
-  const [scrolled, setScrolled] = useState(false);
   const table = useMemo(() => {
     const sections = React.Children.toArray(children).filter(isElement);
     const rows = sections.flatMap((section) => React.Children.toArray(section.props.children).filter(isElement));
@@ -89,9 +88,14 @@ export const MarkdownTable = memo(function MarkdownTable({ children }: { childre
     const element = viewport.current!;
     const tableNode = element.querySelector('table')!;
     const first = tableNode.rows[0]?.cells[0];
+    const updateEdges = () => {
+      element.toggleAttribute('data-scrolled', element.scrollLeft > 1);
+      element.toggleAttribute('data-more-columns', element.scrollWidth - element.clientWidth - element.scrollLeft > 1);
+    };
     const measure = () => {
       const width = element.clientWidth;
       setOverflowing(element.scrollWidth > width + 1);
+      updateEdges();
       // A pinned label must leave room to read and hit the other columns, including in a split pane.
       element.toggleAttribute('data-leading-crowds', !!first && first.offsetWidth > width / 2);
     };
@@ -104,29 +108,36 @@ export const MarkdownTable = memo(function MarkdownTable({ children }: { childre
       for (const entry of entries) entry.target.toggleAttribute('data-pin-leading', entry.isIntersecting);
     }, { root: element.closest('.local-agent__resource-body, .local-agent__body'), rootMargin: '100% 0px' });
     for (const row of tableNode.rows) leading.observe(row);
+    element.addEventListener('scroll', updateEdges);
     measure();
-    return () => { observer.disconnect(); leading.disconnect(); };
+    return () => { observer.disconnect(); leading.disconnect(); element.removeEventListener('scroll', updateEdges); };
   }, [table]);
+  const changeZoom = useCallback((factor: number | 'reset', origin?: ZoomPoint) => {
+    const body = dialogBody.current;
+    if (!body) return;
+    const rect = body.getBoundingClientRect();
+    const point = origin ?? { x: rect.left + body.clientWidth / 2, y: rect.top + body.clientHeight / 2 };
+    const cell = document.elementFromPoint(point.x, point.y)?.closest('th, td');
+    const content = cell && body.contains(cell) ? cell : body.querySelector('table')!;
+    zoomAnchor.current = { element: content, point: captureZoomAnchor(body, content, point) };
+    setZoom(previous => factor === 'reset' ? 1 : Math.min(4, Math.max(.5, previous * factor)));
+  }, []);
   useEffect(() => {
     const element = dialog.current!;
     if (expanded && !element.open) showContentDialog(element, dialogBody.current);
     else if (!expanded && element.open) element.close();
     const body = dialogBody.current;
     if (!expanded || !body) return;
-    return bindViewerZoom(body, 'modified', (factor, origin) => {
-      const cell = document.elementFromPoint(origin.x, origin.y)?.closest('th, td');
-      const content = cell && body.contains(cell) ? cell : body.querySelector('table')!;
-      zoomAnchor.current = { element: content, point: captureZoomAnchor(body, content, origin) };
-      setZoom(previous => Math.min(4, Math.max(.5, previous * factor)));
-    });
-  }, [expanded]);
+    return bindViewerZoom(body, 'modified', changeZoom);
+  }, [expanded, changeZoom]);
   useLayoutEffect(() => {
     const captured = zoomAnchor.current;
     if (captured && dialogBody.current) restoreZoomAnchor(dialogBody.current, captured.element, captured.point);
     zoomAnchor.current = null;
   }, [zoom]);
 
-  return <div className="conversation-table" data-wide={table.columns >= 4}>
+  const exportTable = () => tableImage(viewport.current?.querySelector('table') ?? null);
+  return <div className="conversation-table">
     <div className="conversation-table-toolbar">
       <span className="conversation-table-hint" style={{ visibility: overflowing ? 'visible' : 'hidden' }} aria-hidden={!overflowing}>
         {t(language, 'conversation.markdownTable.scrollHorizontally')}
@@ -136,29 +147,43 @@ export const MarkdownTable = memo(function MarkdownTable({ children }: { childre
         <IconButton icon={copyState === 'copied' ? 'check' : 'copy'} size="compact" onClick={() => void copyTable()}
           aria-label={copyState === 'copied' ? (t(language, 'conversation.markdownTable.copied')) : (t(language, 'conversation.markdownTable.copyTable'))} />
         <ContentImageSave {...(target ? identity.action('save', 'click') : {})}
-          createImage={() => elementImage(viewport.current?.querySelector('table') ?? null, 'table')} />
+          createImage={exportTable} />
         <button {...(target ? identity.action('expand', 'click') : {})} type="button" aria-expanded={expanded} aria-haspopup="dialog" className="conversation-table-expand"
           title={t(language, 'conversation.markdownTable.expandTable')} aria-label={t(language, 'conversation.markdownTable.expandTable')} onClick={() => setExpanded(true)}>
           <AchbitShellIcon name="expand" />
         </button>
       </div>
     </div>
-    <div className="conversation-table-scroll" ref={viewport} tabIndex={0} role="region"
-      aria-label={t(language, 'conversation.markdownTable.scrollableTable')} data-scrolled={scrolled}
-      onScroll={(event) => setScrolled(event.currentTarget.scrollLeft > 1)}>
+    <div className="conversation-table-scroll" ref={viewport} tabIndex={overflowing ? 0 : undefined} role="region"
+      aria-label={t(language, overflowing ? 'conversation.markdownTable.scrollableTable' : 'conversation.markdownTable.table')}>
       <table>{table.content}</table>
     </div>
     <dialog {...(target ? identity.part('dialog') : {})} ref={dialog} className="conversation-viewer-dialog conversation-table-dialog" aria-labelledby={titleId}
       onCancel={event => event.stopPropagation()}
-      onKeyDown={event => event.stopPropagation()}
+      onKeyDown={event => {
+        event.stopPropagation();
+        if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+        if (event.key === '+' || event.key === '=') changeZoom(1.25);
+        else if (event.key === '-') changeZoom(.8);
+        else if (event.key === '0') changeZoom('reset');
+        else return;
+        event.preventDefault();
+      }}
       onClose={() => { setExpanded(false); setZoom(1); zoomAnchor.current = null; }} onClick={(event) => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
       {expanded && <>
         <header className="conversation-table-dialog-header">
-          <div><strong id={titleId}>{t(language, 'conversation.markdownTable.table')}</strong><small>{t(language, 'conversation.markdownTable.rowsColumns', { rows: table.rows, columns: table.columns })}</small></div>
+          <div className="conversation-table-title"><strong id={titleId}>{t(language, 'conversation.markdownTable.table')}</strong><small>{t(language, 'conversation.markdownTable.rowsColumns', { rows: table.rows, columns: table.columns })}</small></div>
+          <div className="conversation-table-zoom" role="group" aria-label={t(language, 'conversation.markdownTable.zoom')}>
+            <IconButton icon="minus" size="compact" aria-label={t(language, 'conversation.markdownTable.zoomOut')}
+              disabled={zoom <= .5} onClick={() => changeZoom(.8)} />
+            <Button size="compact" className="conversation-table-zoom-reset" title={t(language, 'conversation.markdownTable.resetZoom')}
+              aria-label={Math.round(zoom * 100) + '% · ' + t(language, 'conversation.markdownTable.resetZoom')}
+              onClick={() => changeZoom('reset')}>{Math.round(zoom * 100)}%</Button>
+            <IconButton icon="plus" size="compact" aria-label={t(language, 'conversation.markdownTable.zoomIn')}
+              disabled={zoom >= 4} onClick={() => changeZoom(1.25)} />
+          </div>
           <ContentImageSave {...(target ? identity.action('save-expanded', 'click') : {})}
-            createImage={() => elementImage(viewport.current?.querySelector('table') ?? null, 'table')} />
-          {zoom !== 1 && <button type="button" className="conversation-table-zoom-reset" title={t(language, 'conversation.markdownTable.resetZoom')}
-            onClick={() => { zoomAnchor.current = null; setZoom(1); }}>{Math.round(zoom * 100)}%</button>}
+            createImage={exportTable} />
           <button {...(target ? identity.action('close', 'click') : {})} type="button" className="conversation-table-close" aria-label={t(language, 'conversation.markdownTable.closeTable')} onClick={() => dialog.current?.close()}><AchbitShellIcon name="close" /></button>
         </header>
         <div ref={dialogBody} className="conversation-table-dialog-body" tabIndex={0}><table style={{ zoom }}>{table.content}</table></div>

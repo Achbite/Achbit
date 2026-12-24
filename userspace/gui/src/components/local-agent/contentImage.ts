@@ -2,7 +2,7 @@ import type { toSvg as domToSvg } from 'html-to-image';
 
 export interface ContentImage { blob: Blob; filename: string }
 interface SnapshotContent {
-  exclude: string;
+  exclude?: string;
   populate(svg: Document): void;
 }
 
@@ -23,20 +23,24 @@ export async function readContentImage(source: string, title: string, signal?: A
 }
 
 /** Also serialized into the preview frame; keep dependencies explicit. */
-export async function rasterizeSvg(svg: string, width: number, height: number, background: string): Promise<Blob> {
+export async function rasterizeSvg(svg: string, width: number, height: number, background: string, scale = 2): Promise<Blob> {
   if (!(width > 0 && height > 0)) throw new Error('The rendered image has no dimensions.');
   const image = new Image();
   image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   await image.decode();
   const canvas = document.createElement('canvas');
-  canvas.width = Math.ceil(width * 2); canvas.height = Math.ceil(height * 2);
+  canvas.width = Math.ceil(width * scale); canvas.height = Math.ceil(height * scale);
   const context = canvas.getContext('2d');
   if (!context) throw new Error('The image canvas is unavailable.');
   context.fillStyle = background;
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
-  return new Promise((resolve, reject) => canvas.toBlob(blob => blob?.size ? resolve(blob)
-    : reject(new Error('The image could not be encoded at this size.')), 'image/png'));
+  try {
+    return await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob?.size ? resolve(blob)
+      : reject(new Error('The image could not be encoded at this size.')), 'image/png'));
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
 }
 
 /** Render a complete block without changing its live scroll, zoom or interaction state.
@@ -59,7 +63,7 @@ export async function renderElementPng(node: HTMLElement, toSvg: typeof domToSvg
     style: { width: width + 'px', height: height + 'px', maxWidth: 'none', maxHeight: 'none',
       margin: '0', overflow: 'visible', transform: 'none', zoom: '1' },
     filter: element => !element.matches?.('[data-image-export-exclude], script')
-      && !(content && element.matches?.(content.exclude)),
+      && !(content?.exclude && element.matches?.(content.exclude)),
     // The library otherwise replaces failed resources with empty image data.
     get imagePlaceholder(): string {
       resourceError = new Error('An image or font could not be loaded for export.');

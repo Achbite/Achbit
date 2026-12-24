@@ -143,15 +143,12 @@
 .conversation-code pre { margin: 0; padding: 8px 16px 16px; overflow: auto; white-space: pre; font: var(--ac-font-code-size, 12px)/var(--ac-line-code, 1.6) var(--ac-font-code); }
 .conversation-code pre code { padding: 0; background: transparent; font-size: inherit; }
 .conversation-table { min-width: 0; max-width: 100%; }
-/* Wide content may use the spare space; short code keeps the reading column width. */
+/* Let the table's intrinsic minimum borrow space only when it needs it.
+   The scroll region owns any overflow beyond the available conversation pane. */
 @container conversation (min-width: 828px) {
-  .local-agent__message--assistant .conversation-markdown > .conversation-table[data-wide='true'] {
-    width: min(1080px, calc(100cqi - 48px));
-    max-width: none;
-    margin-inline: calc((100% - min(1080px, calc(100cqi - 48px))) / 2);
-  }
-  .local-agent__message--assistant .conversation-markdown > .conversation-code {
+  .local-agent__message--assistant .conversation-markdown > :is(.conversation-table, .conversation-code) {
     width: max-content;
+    &.conversation-table { width: min-content; }
     min-width: 100%;
     max-width: min(1080px, calc(100cqi - 48px));
     position: relative;
@@ -214,7 +211,7 @@
   width: 100%; margin: 0; border-collapse: separate; border-spacing: 0; font: inherit;
   font-variant-numeric: tabular-nums; line-height: 1.55; overflow-wrap: normal; word-break: normal;
 }
-.conversation-table[data-wide='true'] table { min-width: 860px; }
+.conversation-table-scroll [data-column='compact'] { min-width: 5em; }
 .conversation-table :is(th, td) {
   min-width: 7.5em; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--ac-foreground) 9%, transparent);
   padding: .78em 12px; text-align: left; vertical-align: top; background: var(--ac-surface);
@@ -222,8 +219,8 @@
 .conversation-table :is(th, td):first-child { padding-inline-start: 0; }
 .conversation-table :is(th, td):last-child { padding-inline-end: 0; }
 .conversation-table th {
-  padding-block: .42em; border-bottom-color: color-mix(in srgb, var(--ac-foreground) 15%, transparent);
-  color: var(--ac-foreground); font-weight: 600;
+  padding-block: .42em;
+  font-weight: inherit;
 }
 /* Opaque cells also cover scrolled text under the pinned first column. */
 .local-agent__transcript .conversation-table :is(th, td) {
@@ -231,23 +228,37 @@
   color: inherit;
   border-bottom-color: color-mix(in srgb, currentColor 5%, transparent);
 }
-.local-agent__transcript .conversation-table th { border-bottom-color: color-mix(in srgb, currentColor 12%, transparent); }
 .conversation-table [data-column='label'] { min-width: 12em; }
 .conversation-table [data-column='prose'] { min-width: 19em; }
 .conversation-table-scroll tr[data-pin-leading] > :is(th, td):first-child { position: sticky; left: 0; z-index: 1; }
-.conversation-table-scroll[data-scrolled='true'] tr[data-pin-leading] > :is(th, td):first-child { box-shadow: 5px 0 7px -6px color-mix(in srgb, var(--ac-shadow-color) 26.67%, transparent); }
+.conversation-table-scroll[data-scrolled] tr[data-pin-leading] > :is(th, td):first-child { box-shadow: 5px 0 7px -6px color-mix(in srgb, var(--ac-shadow-color) 26.67%, transparent); }
+.conversation-table-scroll:focus-visible, .agent-tasks__child-body:focus-visible {
+  outline: 2px solid var(--ac-focus-ring);
+  outline-offset: -2px;
+}
+/* Fade only the edge with hidden cells. A pinned first cell already casts its own shadow. */
+@media (forced-colors: none) {
+  .conversation-table-scroll[data-more-columns] { --table-end: #0004; }
+  .conversation-table-scroll[data-scrolled][data-leading-crowds] { --table-start: #0004; }
+  @media (max-width: 620px) {
+    .conversation-table-scroll[data-scrolled] { --table-start: #0004; }
+  }
+  .conversation-table-scroll:is([data-scrolled], [data-more-columns]) {
+    mask-image: linear-gradient(to right, var(--table-start, black), black 14px, black calc(100% - 14px), var(--table-end, black));
+  }
+}
 .conversation-table-scroll[data-leading-crowds] tr[data-pin-leading] > :is(th, td):first-child { position: static; box-shadow: none; }
 .conversation-markdown .conversation-table :is(th, td) code { overflow-wrap: normal; word-break: normal; }
 .conversation-table :is(th, td) p { margin: 0; }
 .conversation-table tbody tr:last-child td { border-bottom: 0; }
 .conversation-table-dialog { font: calc(14px * var(--ac-ui-font-scale, 1))/1.65 var(--ac-font-ui); }
 .conversation-table-dialog-header { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--ac-border); flex: none; }
-.conversation-table-dialog-header > div { flex: 1; min-width: 0; }
+.conversation-table-title { flex: 1; min-width: 0; }
+.conversation-table-zoom { display: flex; align-items: center; }
 .conversation-table-dialog-header strong { display: block; font-size: calc(14px * var(--ac-ui-font-scale, 1)); font-weight: 500; }
 .conversation-table-dialog-header small { display: block; color: var(--ac-muted); font-size: calc(11px * var(--ac-ui-font-scale, 1)); }
 .conversation-table .conversation-table-close { box-sizing: border-box; display: grid; place-items: center; width: 30px; height: 30px; padding: 6px; border: 0; border-radius: 6px; color: var(--ac-muted); background: transparent; cursor: pointer; }
-.conversation-table .conversation-table-zoom-reset { min-height: 30px; padding: 3px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--ac-muted); font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; }
-.conversation-table .conversation-table-zoom-reset:hover { background: var(--ac-surface-hover); color: var(--ac-foreground); }
+.conversation-table-zoom-reset { width: 7ch; font-variant-numeric: tabular-nums; }
 .conversation-table-dialog-body { min-height: 0; padding: 18px; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; }
 .conversation-table-dialog th { position: sticky; top: -18px; z-index: 1; }
 @media (max-width: 620px) {

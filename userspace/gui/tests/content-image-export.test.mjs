@@ -51,6 +51,18 @@ test('DOM export captures full content dimensions and normalizes sticky copies w
     () => assert.fail('failed resource must not be encoded')), /could not be loaded/);
 });
 
+test('table PNG keeps ordinary tables at 2x and fits wide or tall tables without changing aspect', async t => {
+  const { tableImageScale } = await loadGuiModule(t, '/src/components/local-agent/tableImage.ts');
+  assert.equal(tableImageScale(11833, 718), 2);
+  for (const [width, height] of [[39933, 67], [718, 39933], [15000, 8000]]) {
+    const scale = tableImageScale(width, height);
+    const w = Math.ceil(width * scale), h = Math.ceil(height * scale);
+    assert.ok(w > 0 && h > 0 && Math.max(w, h) < 32768);
+    assert.ok(w * h <= 48_000_000 + w + h);
+    assert.ok(Math.max(w, h) >= 32760 || w * h >= 48_000_000);
+  }
+});
+
 function previewWindow(t) {
   const previous = globalThis.window;
   const events = new Map(), requests = [];

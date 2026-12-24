@@ -1,4 +1,12 @@
 .content-image-action { display: inline-flex; align-items: center; position: relative; }
+.content-image-action > .content-image-error {
+  box-sizing: border-box;
+  max-width: min(320px, calc(100vw - 144px), calc(100cqi - 64px));
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .content-image-action [data-ui-icon='spinner'] { animation: local-agent-run-spinner .85s linear infinite; }
+}
 .content-image-error { position: absolute; z-index: 4; top: 100%; right: 0; width: max-content; max-width: 320px; padding: 8px 10px; white-space: normal; color: var(--ac-danger); background: var(--ac-surface); border: 1px solid var(--ac-border); border-radius: 6px; font: var(--ac-font-caption)/1.5 var(--ac-font-ui); }
 .conversation-code header > .content-image-action { margin-left: auto; }
 .conversation-code header > .content-image-action + .conversation-copy-button { margin-left: 0; }
