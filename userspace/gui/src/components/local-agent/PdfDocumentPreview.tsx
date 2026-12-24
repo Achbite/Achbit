@@ -4,6 +4,7 @@ import { EventBus, PDFLinkService, PDFViewer } from 'pdfjs-dist/legacy/web/pdf_v
 import { openPdfBytes } from './pdfDocument';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import { t, type UiLanguage } from '../../i18n';
+import { IconButton, NativeSelect } from '../../ui-components';
 import { readViewState, saveViewState } from './readerState';
 import { bindViewerZoom } from './viewerZoom';
 
@@ -137,18 +138,31 @@ export default function PdfDocumentPreview({ blob, language, readingKey }: { blo
     else setPageDraft(String(page));
   };
   return <div className="document-pdf">
-    <div className="document-preview__toolbar document-pdf__controls" aria-label={t(language, 'preview.pdf.controls')}>
-      <button type="button" disabled={!count || page <= 1} onClick={() => { if (viewer.current) viewer.current.currentPageNumber = page - 1; }}>{t(language, 'preview.pdf.previous')}</button>
-      <label>{t(language, 'preview.pdf.page')} <input type="number" min={1} max={count || 1} value={pageDraft} disabled={!count}
-        onChange={(event) => setPageDraft(event.target.value)} onBlur={commitPage} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); commitPage(); } if (event.key === 'Escape') setPageDraft(String(page)); }} /></label>
-      <span>/ {count || '—'}</span>
-      <button type="button" disabled={!count || page >= count} onClick={() => { if (viewer.current) viewer.current.currentPageNumber = page + 1; }}>{t(language, 'preview.pdf.next')}</button>
-      <label>{t(language, 'preview.pdf.zoom')} <select value={scale} disabled={!count} onChange={(event) => changeScale.current?.(event.target.value)}>
-        <option value="page-width">{t(language, 'preview.pdf.fitWidth')}</option>
-        <option value="page-fit">{t(language, 'preview.pdf.fitPage')}</option>
-        {fixedScales.map((value) => <option key={value} value={value}>{Math.round(Number(value) * 100)}%</option>)}
-        {!['page-width', 'page-fit', ...fixedScales].includes(scale) && <option value={scale}>{Math.round(Number(scale) * 100)}%</option>}
-      </select></label>
+    <div className="document-preview__toolbar document-pdf__controls" role="group" aria-label={t(language, 'preview.pdf.controls')}>
+      <div className="document-pdf__navigation">
+        <IconButton icon="chevronLeft" aria-label={t(language, 'preview.pdf.previous')} disabled={!count || page <= 1}
+          onClick={() => { if (viewer.current) viewer.current.currentPageNumber = page - 1; }} />
+        <label>
+          <span>{t(language, 'preview.pdf.page')}</span>
+          <input type="number" aria-label={t(language, 'preview.pdf.page')} min={1} max={count || 1} value={pageDraft} disabled={!count}
+            onChange={(event) => setPageDraft(event.target.value)} onBlur={commitPage} onKeyDown={(event) => {
+              if (event.key === 'Enter') { event.preventDefault(); commitPage(); }
+              if (event.key === 'Escape') setPageDraft(String(page));
+            }} />
+        </label>
+        <span>/ {count || '—'}</span>
+        <IconButton icon="chevronRight" aria-label={t(language, 'preview.pdf.next')} disabled={!count || page >= count}
+          onClick={() => { if (viewer.current) viewer.current.currentPageNumber = page + 1; }} />
+      </div>
+      <label>
+        <span>{t(language, 'preview.pdf.zoom')}</span>
+        <NativeSelect aria-label={t(language, 'preview.pdf.zoom')} value={scale} disabled={!count} onChange={(event) => changeScale.current?.(event.target.value)}>
+          <option value="page-width">{t(language, 'preview.pdf.fitWidth')}</option>
+          <option value="page-fit">{t(language, 'preview.pdf.fitPage')}</option>
+          {fixedScales.map((value) => <option key={value} value={value}>{Math.round(Number(value) * 100)}%</option>)}
+          {!['page-width', 'page-fit', ...fixedScales].includes(scale) && <option value={scale}>{Math.round(Number(scale) * 100)}%</option>}
+        </NativeSelect>
+      </label>
       {!count && !error && <span role="status">{t(language, 'preview.reading')}</span>}
     </div>
     {error && <p role="alert" className="local-agent__resource-error">{error}</p>}

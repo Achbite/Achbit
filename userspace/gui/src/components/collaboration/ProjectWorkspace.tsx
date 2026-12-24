@@ -328,7 +328,7 @@ function ProjectWorkOverview({ project, parentSessionId, language, active, onClo
           aria-keyshortcuts="Escape" title={tr('backChat') + ' (Esc)'} className="project-return-arrow" icon="arrowUp" />}
         <div><h2 ref={head} tabIndex={-1}>{tr('project')}</h2><small>{projectName}</small></div>
         <TeamSettingsButton language={language} projectId={projectId} sessionId={parentSessionId} />
-        {snapshot && <Button size="compact" variant="primary" disabled={!dispatchTargets(snapshot,parentSessionId).length}
+        {snapshot && <Button size="compact" variant="ghost" disabled={!dispatchTargets(snapshot,parentSessionId).length}
           data-project-dispatch onClick={()=>setEditor({kind:'dispatch'})}><UiIcon name="plus" size={13}/>{tr('dispatch')}</Button>}
 
       </PanelHeader>

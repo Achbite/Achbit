@@ -80,16 +80,37 @@ test('reasoning style persists via canonical settings, preserves the model and r
 
 test('slider uses supplied discrete capabilities, previews without saving and commits on release', async t => {
   const [{ default: Slider }] = await loadGuiModules(t, ['/src/components/local-agent/ReasoningEffortSlider.tsx']);
-  const writes = [], efforts = ['low', 'high', 'max'];
-  const props = { efforts, value: 'high', disabled: false, language: 'en-US', onSelect: async effort => { writes.push(effort); } };
+  const writes = [], previews = [], efforts = ['low', 'high', 'max'];
+  const props = { efforts, value: 'high', preview: null, disabled: false, language: 'en-US',
+    onPreview: effort => previews.push(effort), onSelect: async effort => { writes.push(effort); } };
   const { tree, html } = capture(Slider, props);
   const range = findReactElement(tree, node => node.type === 'input');
   assert.equal(range.props.max, 2); assert.equal(range.props.value, 1);
   assert.equal(range.props['aria-valuetext'], 'High');
   range.props.onChange({ currentTarget: { valueAsNumber: 2 } });
+  assert.deepEqual(previews, ['max'], 'the menu needs the actual supported effort before release');
+  const dragging = capture(Slider, { ...props, preview: previews.at(-1), subagentsEnabled: true });
+  assert.match(dragging.html, /aria-valuetext="Max"/);
+  assert.doesNotMatch(dragging.html, /data-energized/, 'the boost still requires a confirmed maximum');
   assert.deepEqual(writes, []);
   range.props.onPointerUp({ button: 0, currentTarget: { valueAsNumber: 2 } });
   await flush(); assert.deepEqual(writes, ['max']);
+  assert.equal(previews.at(-1), null);
+  for (const cancel of [() => range.props.onPointerCancel(), () => range.props.onBlur(), () => range.props.onKeyDown({ key: 'Escape' })]) {
+    range.props.onPointerDown({ button: 0 });
+    range.props.onChange({ currentTarget: { valueAsNumber: 0 } });
+    assert.equal(previews.at(-1), 'low');
+    cancel();
+    assert.equal(previews.at(-1), null);
+    range.props.onFocus?.();
+    range.props.onKeyUp({ key: 'ArrowDown', currentTarget: { valueAsNumber: 1 } });
+    assert.deepEqual(writes, ['max'], 'focus alone cannot resume a cancelled adjustment');
+    range.props.onChange({ currentTarget: { valueAsNumber: 2 } });
+    assert.equal(previews.at(-1), null, 'late input from a cancelled drag must not restore a draft');
+    range.props.onPointerUp({ button: 0, currentTarget: { valueAsNumber: 0 } });
+    await flush();
+    assert.deepEqual(writes, ['max']);
+  }
   assert.match(html, /type="range"/);
   const unset = capture(Slider, { ...props, value: null });
   assert.match(unset.html, /data-unset="true"/);
@@ -99,6 +120,14 @@ test('slider uses supplied discrete capabilities, previews without saving and co
   const locked = findReactElement(disabled.tree, node => node.type === 'input');
   locked.props.onKeyUp({ key: 'End', currentTarget: { valueAsNumber: 2 } });
   await flush(); assert.equal(writes.length, 1);
+  for (const [key, valueAsNumber] of [['PageDown', 0], ['PageUp', 1]]) {
+    range.props.onKeyDown({ key });
+    range.props.onChange({ currentTarget: { valueAsNumber } });
+    assert.equal(previews.at(-1), efforts[valueAsNumber]);
+    range.props.onKeyUp({ key, currentTarget: { valueAsNumber } });
+    await flush();
+  }
+  assert.deepEqual(writes, ['max', 'low', 'high']);
 });
 
 test('slider effect requires enabled subagents and the actual highest confirmed capability', async t => {
@@ -107,6 +136,11 @@ test('slider effect requires enabled subagents and the actual highest confirmed 
   const props = { efforts: ['low', 'high', 'max'], value: 'max', disabled: false, language: 'en-US',
     subagentsEnabled: true, onSelect: async value => { writes.push(value); } };
   assert.match(capture(Slider, props).html, /data-energized="true"/);
+  for (const subagentsEnabled of [false, true]) {
+    assert.match(capture(Slider, { ...props, subagentsEnabled }).html, /achbit-reasoning-slider__idle/,
+      'the same stars must survive the speed transition at maximum effort');
+  }
+  assert.doesNotMatch(capture(Slider, { ...props, value: 'high' }).html, /achbit-reasoning-slider__idle/);
   assert.doesNotMatch(capture(Slider, { ...props, subagentsEnabled: false }).html, /data-energized/);
   assert.doesNotMatch(capture(Slider, { ...props, value: 'high' }).html, /data-energized/);
   assert.doesNotMatch(capture(Slider, { ...props, value: null }).html, /data-energized/);

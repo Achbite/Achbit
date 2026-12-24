@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { CollaborationRegistration, RegistrationReference, RegistrationRemovalReceipt } from '@achbit/protocol';
 import type { UiLanguage } from '../../i18n';
 import { collaboration, readProjectAttempt } from '../../services/collaboration';
-import { Button, ContextMenu, DisclosureSummary, IconButton, ModalDialog } from '../../ui-components';
+import { Button, CloseButton, ContextMenu, DisclosureSummary, IconButton, ModalDialog } from '../../ui-components';
 import { projectText } from './projectView';
 import { MemberHistoryPage } from './MemberHistoryPage';
 import { AttemptActivityPages } from './AttemptActivity';
@@ -26,7 +26,7 @@ export function RemovalReference({ item, language, onOpenTemplate }: {
     {item.kind === 'member' && item.projectId && item.sessionId && item.id && <>
       <Button size="compact" variant="secondary" onClick={() => setReading(true)}>{tr('memberHistory.title')}</Button>
       {reading && <ModalDialog className="achbit-gui-text-dialog-backdrop" aria-label={tr('memberHistory.title')} onClose={() => setReading(false)}>
-        <div className="registration-removal-reader"><MemberHistoryPage language={language} active projectId={item.projectId}
+        <div className="registration-removal-reader"><MemberHistoryPage language={language} inDialog active projectId={item.projectId}
           scopeSessionId={item.sessionId} memberId={item.id} back={() => setReading(false)} /></div>
       </ModalDialog>}
     </>}
@@ -52,7 +52,7 @@ function RemovalAttempt({ language, projectId, taskId, attemptId, close }: {
   }, [projectId, taskId, attemptId]);
   return <ModalDialog className="achbit-gui-text-dialog-backdrop" aria-label={tr('removal.openAttempt')} onClose={close}>
     <section className="achbit-gui-text-dialog registration-removal-attempt">
-      <header><h2>{data ? presentAssignment(data.task,language).heading : tr('removal.openAttempt')}</h2><Button onClick={close}>{tr('close')}</Button></header>
+      <header><h2>{data ? presentAssignment(data.task,language).heading : tr('removal.openAttempt')}</h2><CloseButton onClick={close} aria-label={tr('close')}/></header>
       {error ? <CollaborationErrorNotice language={language} error={error}/> : data ? <><p>{tr(data.attempt.status)}</p>
         <AttemptActivityPages target={{projectId, taskId, attemptId}} latest={data} status={data.attempt.status} language={language} active deliveryItemId={data.attempt.deliveryItemId} />
         {data.attempt.result && (data.attempt.status==='failed' ? <CollaborationErrorNotice language={language} error={data.attempt.result} summary={failureSummary(data.attempt.result,language)}/> : <p>{data.attempt.result}</p>)}</> : <p role="status">{tr('loading')}</p>}

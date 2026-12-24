@@ -19,23 +19,23 @@
 
 .local-agent__decision-mark {
   display: grid;
-  width: 20px;
-  height: 20px;
-  flex: 0 0 20px;
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
   place-items: center;
   color: var(--ac-muted);
 }
 
 .local-agent__decision-mark svg {
-  width: 19px;
-  height: 19px;
+  width: 17px;
+  height: 17px;
 }
 
 .local-agent__decision-title {
   min-width: 0;
   color: var(--ac-foreground-strong);
-  font-size: var(--ac-font-title);
-  font-weight: var(--ac-weight-medium);
+  font-size: var(--ac-font-body);
+  font-weight: 550;
   line-height: var(--ac-line-body);
 }
 
@@ -148,16 +148,15 @@
 .local-agent__interaction-prompt .conversation-markdown > :first-child { margin-top: 0; }
 .local-agent__interaction-prompt .conversation-markdown > :last-child { margin-bottom: 0; }
 .local-agent__composer--plan .local-agent__composer-actions,
-.local-agent__composer--interaction .local-agent__composer-actions { width: 100%; justify-content: flex-end; }
+.local-agent__composer--interaction .local-agent__composer-actions { width: 100%; justify-content: flex-end; gap: 5px; }
 
 .local-agent__interaction-document-scroll {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: none;
+  scrollbar-width: thin;
   padding-right: 3px;
 }
-.local-agent__interaction-document-scroll::-webkit-scrollbar { display: none; }
 
 .local-agent__message--answer .local-agent__message-content {
   width: min(620px, 88%);
@@ -208,14 +207,14 @@
   grid-column: 1 / -1;
   max-height: min(190px, 24dvh);
   overflow-y: auto;
-  scrollbar-gutter: stable;
+  scrollbar-gutter: auto;
   display: grid;
   min-height: 0;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
-  gap: 5px;
+  gap: 2px;
   margin: 0;
-  padding: 0 0 11px;
+  padding: 0;
   list-style: none;
 }
 
@@ -227,77 +226,23 @@
   min-width: 0;
 }
 
-.local-agent .local-agent__interaction-options > li > button {
-  position: relative;
-  display: grid;
-  width: 100%;
-  min-height: 44px;
-  grid-template-columns: 32px minmax(0, 1fr);
-  align-items: center;
-  gap: 10px;
-  padding: 5px 7px 5px 0;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  text-align: left;
-  transition: background-color 120ms ease, border-color 120ms ease;
-}
-
-.local-agent .local-agent__interaction-options > li > button:hover:not(:disabled) {
-  background: var(--ac-surface-hover);
-}
-
-.local-agent__interaction-option-marker {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  place-items: center;
-  border: 1px solid var(--ac-border);
-  border-radius: 50%;
-  background: var(--ac-surface-subtle);
-  color: var(--ac-muted);
-  font-size: var(--ac-font-body);
-  font-variant-numeric: tabular-nums;
-}
-
 .local-agent__interaction-option-copy {
   display: grid;
   min-width: 0;
-  gap: 0;
-}
-
-.local-agent__interaction-option-copy b {
-  color: var(--ac-foreground-strong);
-  font-size: var(--ac-font-body-large);
-  font-weight: var(--ac-weight-regular);
-  line-height: var(--ac-line-body);
   overflow-wrap: anywhere;
-}
-
-:root[data-product='achbit-gui'] .local-agent
-  :is(.local-agent__plan-card, .local-agent__interaction-panel, .local-agent__decision)
-  :is(button, summary, textarea):focus-visible {
-  outline: none;
-}
-
-:root[data-product='achbit-gui'] .local-agent
-  :is(.local-agent__plan-card, .local-agent__interaction-panel, .local-agent__decision)
-  :is(button, summary):focus-visible {
-  background: var(--ac-surface-hover);
-  box-shadow: none;
 }
 
 .local-agent .local-agent__interaction-secondary {
   display: inline-flex;
-  min-height: 34px;
+  min-height: 32px;
   align-items: center;
   gap: 7px;
-  padding: 6px 10px;
+  padding: 4px 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 12px;
   background: transparent;
   color: var(--ac-muted);
-  font-size: var(--ac-font-caption);
+  font-size: var(--ac-font-label);
   white-space: nowrap;
 }
 
@@ -306,33 +251,13 @@
   color: var(--ac-foreground);
 }
 
-.local-agent__decision-actions {
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.local-agent__decision-controls { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; }
 .local-agent__decision-scope { align-self: flex-start; max-width: 100%; }
-.local-agent__decision-actions { width: 100%; flex-wrap: wrap; }
-.local-agent__decision-session { margin-inline-end: auto; }
-.local-agent .local-agent__decision-actions :is(.local-agent__decision-session, .local-agent__decision-allow) {
-  min-width: 110px; justify-content: center;
-}
 
 .local-agent__message-edit-notice { display: flex; align-items: flex-start; gap: 12px; padding: 8px 4px 14px; }
 .local-agent__message-edit-notice > div { flex: 1; min-width: 0; }
 .local-agent__message-edit-notice strong { display: block; font-weight: var(--ac-weight-medium); }
 .local-agent__message-edit-notice p { margin: 4px 0 0; color: var(--ac-muted); font-size: var(--ac-font-caption); }
 .local-agent__message-edit-references { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 4px 8px; color: var(--ac-muted); font-size: var(--ac-font-caption); }
-.local-agent .local-agent__decision-actions button { display: inline-flex; align-items: center; gap: 8px; min-height: 34px; padding: 5px 11px; border-radius: 999px; font: inherit; font-size: var(--ac-font-body); }
-.local-agent__decision-actions kbd { padding: 0 5px; border-radius: 5px; background: color-mix(in srgb, currentColor 9%, transparent); font: inherit; font-size: var(--ac-font-caption); line-height: 20px; }
-.local-agent .local-agent__decision-actions .local-agent__decision-allow { background: var(--ac-foreground-strong); border-color: var(--ac-foreground-strong); color: var(--ac-surface); }
-:root[data-product='achbit-gui'] .local-agent .local-agent__decision-actions .local-agent__decision-allow:focus-visible {
-  background: var(--ac-foreground-strong);
-  color: var(--ac-surface);
-  box-shadow: none;
-}
-
 /* Component surfaces must win even when this fallback loads in a later lazy chunk. */
 :where(.local-agent) button {
   min-height: 30px;

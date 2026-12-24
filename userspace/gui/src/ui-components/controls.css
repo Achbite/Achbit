@@ -30,7 +30,7 @@
   outline: none;
 }
 .ac-search-field > input::placeholder { color: var(--ac-muted); }
-.ac-search-field:focus-within { outline: 1px solid var(--ac-muted); outline-offset: -1px; }
+.ac-search-field:focus-within { outline: 2px solid var(--ac-focus-ring); outline-offset: -2px; }
 @media (forced-colors: active) {
   .ac-search-field:focus-within { outline: 2px solid Highlight; }
 }
@@ -60,22 +60,50 @@
 }
 .ac-button[data-size='large'] { --ac-button-height: var(--ac-control-size-large, 36px); }
 .ac-button[data-variant='secondary'] { background: var(--ac-surface-subtle); }
-.ac-button[data-variant='primary'] { background: var(--ac-accent); color: var(--ac-accent-contrast); }
-.ac-button[data-variant='danger'] { color: var(--ac-danger); background: var(--ac-danger-soft); }
-.ac-button:is(:hover, :focus-visible):not(:disabled) { background: var(--ac-surface-hover); color: var(--ac-foreground); }
-.ac-button:active:not(:disabled) { background: var(--ac-surface-active); }
-.ac-button[data-variant='primary']:is(:hover, :focus-visible):not(:disabled) {
-  background: color-mix(in srgb, var(--ac-accent) 88%, var(--ac-foreground));
-  color: var(--ac-accent-contrast);
+/* Keep the form readable. Only committing an input gets the strong send surface. */
+.ac-button[data-variant='primary'] {
+  --ac-focus-offset: 2px;
+  background: var(--ac-action-fill, color-mix(in srgb, var(--ac-surface) 92%, var(--ac-foreground-strong)));
+  color: var(--ac-action-ink, var(--ac-foreground-strong));
+  font-weight: var(--ac-weight-medium);
 }
-.ac-button[data-variant='danger']:is(:hover, :focus-visible):not(:disabled) {
+.ac-button[data-variant='primary']:disabled {
+  opacity: 1;
+  color: var(--ac-muted);
+  background: var(--ac-surface-subtle);
+}
+:is(.selection-review-editor, .project-editor-panel:valid:has(textarea[data-editor-focus][required]) .project-editor-footer) {
+  --ac-action-fill: var(--ac-action-strong);
+  --ac-action-ink: var(--ac-action-on-strong);
+  --ac-action-over: var(--ac-action-strong-hover);
+  --ac-action-down: var(--ac-action-strong-active);
+}
+.ac-button[data-variant='outline'] {
+  background: var(--ac-surface);
+  border: 1px solid var(--ac-border);
+  color: var(--ac-foreground-strong);
+}
+.ac-button[data-variant='outline'][data-size='compact'] {
+  min-height: max(var(--ac-button-height), 27px);
+}
+.ac-button[data-variant='danger-ghost'] { color: var(--ac-danger); }
+.ac-button[data-variant='danger'] { color: var(--ac-danger); background: var(--ac-danger-soft); }
+.ac-button:hover:not(:disabled) { background: var(--ac-surface-hover); color: var(--ac-foreground); }
+.ac-button:active:not(:disabled) { background: var(--ac-surface-active); }
+.ac-button[data-variant='primary']:hover:not(:disabled) {
+  background: var(--ac-action-over, color-mix(in srgb, var(--ac-surface) 87%, var(--ac-foreground-strong)));
+  color: var(--ac-action-ink, var(--ac-foreground-strong));
+}
+.ac-button[data-variant='danger-ghost']:hover:not(:disabled),
+.ac-button[data-variant='danger']:hover:not(:disabled) {
   background: color-mix(in srgb, var(--ac-danger) 18%, transparent);
   color: var(--ac-danger);
 }
 .ac-button[data-variant='primary']:active:not(:disabled) {
-  background: color-mix(in srgb, var(--ac-accent) 76%, var(--ac-foreground));
-  color: var(--ac-accent-contrast);
+  background: var(--ac-action-down, color-mix(in srgb, var(--ac-surface) 82%, var(--ac-foreground-strong)));
+  color: var(--ac-action-ink, var(--ac-foreground-strong));
 }
+.ac-button[data-variant='danger-ghost']:active:not(:disabled),
 .ac-button[data-variant='danger']:active:not(:disabled) {
   background: color-mix(in srgb, var(--ac-danger) 28%, transparent);
   color: var(--ac-danger);
@@ -120,7 +148,7 @@
   line-height: var(--ac-line-tight, 1.35);
 }
 .ac-radio-segment > input:where(:hover:not(:disabled)) + span { background: var(--ac-surface-hover); }
-.ac-radio-segment > input:focus-visible + span { outline: 2px solid currentColor; outline-offset: -2px; }
+.ac-radio-segment > input:focus-visible + span { outline: 2px solid var(--ac-focus-ring); outline-offset: -2px; }
 .ac-radio-segment > input:disabled { cursor: default; }
 .ac-radio-segment > input:disabled + span { opacity: .45; }
 /* Selection persists under the pointer. Use the same flat surface for switches of view and list choices. */
@@ -129,7 +157,7 @@
   background: var(--ac-selection);
   color: var(--ac-foreground-strong);
 }
-.ac-button:focus-visible:not(:disabled) { text-decoration: underline; text-underline-offset: .2em; }
+.ac-button:focus-visible:not(:disabled) { outline: 2px solid var(--ac-focus-ring); outline-offset: var(--ac-focus-offset, -2px); }
 .ac-icon-button:focus-visible:not(:disabled) > svg { stroke-width: 2.5; }
 @media (forced-colors: active) {
   .ac-button[data-variant='ghost']:is([aria-pressed='true'], [aria-selected='true'], [aria-checked='true']),

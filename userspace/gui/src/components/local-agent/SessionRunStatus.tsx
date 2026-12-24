@@ -29,8 +29,8 @@ export function SessionRunStatus({ run, language, id, emptyLabel, compact = fals
       {spinning ? (
         <AchbitShellIcon name="spinner" className="local-agent__run-status-spinner" />
       ) : (
-        <AchbitShellIcon className="local-agent__run-status-icon" name={status === 'completed' ? 'check'
-          : status === 'waiting' ? 'pause'
+        <AchbitShellIcon className="local-agent__run-status-icon" name={status === 'completed' ? (compact ? 'dot' : 'check')
+          : status === 'waiting' ? (compact ? 'question' : 'pause')
             : status === 'failed' || status === 'releaseFailed' || status === 'indeterminate' ? 'warning'
               : status === 'cancelled' ? 'stop' : 'dot'} />
       )}

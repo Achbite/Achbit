@@ -7,6 +7,7 @@ import { MermaidContent } from './MermaidContent';
 import { MarkdownTable } from './MarkdownTable';
 import { formatDecisionProse, cachedMarkdown, completeMarkdown, StreamingMarkdownParser, type MarkdownBlock } from './streamingMarkdown';
 import { StreamingTextBuffer } from './streamingText';
+import { inlineAlternative, useReaderBlocks } from './markdownReader';
 import { scopeFootnotes } from './markdownFootnotes';
 import { parseMarkdownDocument, prioritizeMarkdown } from './markdownParseQueue';
 import type { Element, ElementContent, Root, RootContent } from 'hast';
@@ -32,7 +33,7 @@ function useFootnoteScope(text: string) {
   return text.includes('[^') ? `achbit-md-${id}-` : undefined;
 }
 
-const MarkdownBlockScope = createContext<{ key: string; start: number | undefined; streaming: boolean; copyPending: boolean } | null>(null);
+const MarkdownBlockScope = createContext<{ key: string; start: number | undefined; streaming: boolean; copyPending: boolean; previewPending?: boolean } | null>(null);
 
 /** Nested tables/fences share a parsed block, but have distinct source positions within it. */
 function MarkdownNodeScope({ node, children }: { node?: Element; children: React.ReactNode }) {
@@ -52,7 +53,7 @@ const COMPONENTS = {
     const language = /language-([^\s]+)/.exec(child.props.className ?? '')?.[1] ?? '';
     const code = String(child.props.children ?? '');
     return <MarkdownNodeScope node={node}>{language === 'achbit-preview'
-      ? <InlineInteractivePreview source={code} pending={streaming} />
+      ? <InlineInteractivePreview source={code} pending={streaming || !!block?.previewPending} />
       : language === 'mermaid' && !streaming
         ? <MermaidContent source={code} /> : <CodeContent code={code} language={language} streaming={streaming} copyPending={block?.copyPending} />}</MarkdownNodeScope>;
   },
@@ -64,6 +65,11 @@ const COMPONENTS = {
   },
   span: function MarkdownSpan({ node, children, ...attributes }: React.ComponentPropsWithoutRef<'span'> & { node?: Element }) {
     if (attributes.className === 'conversation-math__pending') return <MarkdownStatus math />;
+    if (attributes.className === 'reader-callout-title') {
+      const kind = node?.properties.dataCalloutTitle;
+      const icon = kind === 'NOTE' ? 'info' : kind === 'TIP' ? 'appearance' : 'warning';
+      return <strong className="reader-callout-title"><UiIcon name={icon} size={16} />{children}</strong>;
+    }
     const span = <span {...attributes}>{children}</span>;
     return attributes.className?.split(' ').includes('katex-display')
       ? <MarkdownNodeScope node={node}><MathContent>{span}</MathContent></MarkdownNodeScope> : span;
@@ -140,11 +146,23 @@ function StreamingParagraph({ children, node: _node, ...attributes }: React.Comp
 }
 const STREAMING_COMPONENTS = { ...COMPONENTS, p: StreamingParagraph };
 
+// Cached documents can be reopened or shown twice. Reuse each immutable block's
+// path layout, but assign footnote IDs and action owners separately on each mount.
+const readingTrees = new WeakMap<Root, Root>();
+function readingTree(tree: Root, scope?: string) {
+  let reading = readingTrees.get(tree);
+  if (!reading) {
+    reading = readableResourceLinks(tree);
+    readingTrees.set(tree, reading);
+  }
+  return scopeFootnotes(reading, scope);
+}
+
 const RenderedBlock = memo(function RenderedBlock({ block, provisional }: { block: MarkdownBlock; provisional: boolean }) {
   const scope = useContext(FootnoteScope);
-  const tree = useMemo(() => readableResourceLinks(scopeFootnotes(block.tree, scope)), [block.tree, scope]);
+  const tree = useMemo(() => readingTree(block.tree, scope), [block.tree, scope]);
   return <MarkdownBlockScope.Provider value={{ key: block.key, start: block.tree.children[0]?.position?.start.offset,
-    streaming: block.streaming, copyPending: provisional && block.streaming }}>
+    streaming: block.streaming, copyPending: provisional && block.streaming, previewPending: block.previewPending }}>
     {toJsxRuntime(tree, { Fragment, jsx, jsxs, components: block.streaming ? STREAMING_COMPONENTS : COMPONENTS, passNode: true })}
   </MarkdownBlockScope.Provider>;
 });
@@ -173,9 +191,10 @@ function firstPage(text: string): string {
 function DocumentMarkdownBlocks({ text, decisionProse, blocks }: { text: string; decisionProse: boolean; blocks?: MarkdownBlock[] }) {
   const first = useMemo(() => blocks ? '' : firstPage(text), [blocks, text]);
   const visible = useMemo(() => blocks ?? new StreamingMarkdownParser().update(decisionProse ? formatDecisionProse(first) : first, true), [blocks, first, decisionProse]);
+  const readerBlocks = useReaderBlocks(visible, text);
   // Keep completed prefix blocks mounted so an action started during parsing can finish.
   return <FileLinkIcons.Provider value={null}>
-    <MarkdownBlocks blocks={visible} provisional={!blocks} />
+    <MarkdownBlocks blocks={readerBlocks} provisional={!blocks} />
     {!blocks && <pre className="conversation-markdown__pending-source">{text.slice(first.length)}</pre>}
   </FileLinkIcons.Provider>;
 }
@@ -280,7 +299,7 @@ export const ReadingMarkdown = memo(function ReadingMarkdown({ text }: { text: s
   return <div className="conversation-markdown">{blocks.map(block =>
     <MarkdownBlockScope.Provider key={block.key} value={{key:block.key,start:block.tree.children[0]?.position?.start.offset,
       streaming:false,copyPending:false}}>
-      {toJsxRuntime(open ? readableResourceLinks(scopeFootnotes(block.tree, scope)) : scopeFootnotes(block.tree, scope), { Fragment, jsx, jsxs, passNode:true, components: {
+      {toJsxRuntime(open ? readingTree(block.tree, scope) : scopeFootnotes(block.tree, scope), { Fragment, jsx, jsxs, passNode:true, components: {
         ...READER_COMPONENTS, a: open ? ScopedMarkdownLink : ({ children }) => <span>{children}</span>,
       } })}
     </MarkdownBlockScope.Provider>)}</div>;
@@ -293,8 +312,8 @@ export const MarkdownInline = memo(function MarkdownInline({ children }: { child
     const inline = (node: RootContent): ElementContent[] => {
       if (node.type === 'text') return [node];
       if (node.type !== 'element') return [];
-      if (node.data?.formulaSource !== undefined) return [{ type: 'text', value: node.data.formulaSource }];
-      if (node.tagName === 'img') return [{ type: 'text', value: String(node.properties.alt ?? '') }];
+      const alternative = inlineAlternative(node);
+      if (alternative !== undefined) return [{ type: 'text', value: alternative }];
       const descendants = node.children.flatMap(inline);
       return ['strong', 'em', 'del', 'code', 'br'].includes(node.tagName)
         ? [{ ...node, children: descendants }] : descendants;

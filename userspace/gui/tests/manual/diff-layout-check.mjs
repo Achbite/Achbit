@@ -99,21 +99,26 @@ export async function checkChangeReview({ navigate, cmd, evaluate, until, click,
   const review = `document.querySelector('${card} .conversation-review-changes')`;
   const background = `getComputedStyle(${review}).backgroundColor`;
   const headerBackground = `getComputedStyle(document.querySelector('${card} .conversation-changes-header')).backgroundColor`;
-  const clear = `${background}==='rgba(0, 0, 0, 0)'`;
+  const transparent = 'rgba(0, 0, 0, 0)';
   const copyButton = `[...document.querySelectorAll('.local-agent__message-actions .conversation-copy-button')].at(-1)`;
   const hover = async (selector, label, reference) => {
     const target = selector ? `document.querySelector('${card} ${selector}')` : copyButton;
+    const isReview = selector === '.conversation-review-changes';
+    const isHeading = selector === '.conversation-changes-heading';
+    const rest = await evaluate(`getComputedStyle(${target}).backgroundColor`);
     const point = await evaluate(`(() => {const r=${target}.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
     await cmd('Input.dispatchMouseEvent', { type:'mouseMoved', ...point });
     await until(`${target}.matches(':hover') && !${target}.getAnimations().length`);
     const color = await evaluate(`getComputedStyle(${target}).backgroundColor`);
     const header = await evaluate(headerBackground);
-    const inHeader = selector === '.conversation-changes-heading' || selector === '.conversation-review-changes';
-    await record('change-hover-'+label, { color, header }, color!=='rgba(0, 0, 0, 0)' && (!reference || color===reference)
-      && header === (inHeader ? color : 'rgba(0, 0, 0, 0)'));
+    // The heading paints the header. The raised review button owns its own hover and focus feedback.
+    const active = isHeading ? header : color;
+    await record('change-hover-'+label, { rest, color, header }, active !== transparent
+      && (isHeading ? color : header) === transparent
+      && (isReview ? rest !== transparent && color !== rest : rest === transparent && (!reference || active === reference)));
     await cmd('Input.dispatchMouseEvent', { type:'mouseMoved', x:1, y:1 });
-    await until(`getComputedStyle(${target}).backgroundColor==='rgba(0, 0, 0, 0)'`);
-    return color;
+    await until(`getComputedStyle(${target}).backgroundColor===${JSON.stringify(rest)} && ${headerBackground}==='${transparent}'`);
+    return active;
   };
   async function checkChangeTab(width, mixed, language, diffLabel) {
     const scenario = width + '-' + language;
@@ -133,10 +138,10 @@ export async function checkChangeReview({ navigate, cmd, evaluate, until, click,
     })()`);
     const start=await stats();
     await record('change-card-'+scenario,start,start.unframed && start.review && start.colors && start.overflow===0 && start.shown===3 && start.labels>0
-      && start.reviewBackground==='rgba(0, 0, 0, 0)');
+      && start.reviewBackground!==transparent);
     if (!mixed) {
       const reference = await hover(null, 'toolbar-'+language);
-      await hover('.conversation-review-changes', 'review-'+language, reference);
+      await hover('.conversation-review-changes', 'review-'+language);
       await hover('.conversation-changes-heading', 'heading-'+language, reference);
       await hover('.conversation-change-file', 'file-'+language, reference);
       await hover('.conversation-change-more', 'more-'+language, reference);
@@ -167,14 +172,15 @@ export async function checkChangeReview({ navigate, cmd, evaluate, until, click,
   await navigate('reader-workbench', { language:'en-US', changeOverlay:'wide', settledChanges:1 });
   await until(review);
   await evaluate(`document.documentElement.dataset.theme='dark'; ${review}.scrollIntoView({block:'center'})`);
-  const darkReference = await hover(null, 'toolbar-dark');
-  await hover('.conversation-review-changes', 'dark', darkReference);
-  await record('change-rest-dark',await evaluate(background),await evaluate(clear));
+  await hover(null, 'toolbar-dark');
+  const darkReference = await hover('.conversation-review-changes', 'dark');
+  const rest = await evaluate(background);
+  await record('change-rest-dark',rest,rest !== transparent && rest !== darkReference);
   await evaluate(`document.querySelector('${card} .conversation-changes-heading').focus()`);
   await key('Tab');
-  await until(`${review}.matches(':focus-visible') && !(${clear}) && !${review}.getAnimations().length`);
+  await until(`${review}.matches(':focus-visible') && !${review}.getAnimations().length`);
   const focused = await evaluate(background);
   const focusedHeader = await evaluate(headerBackground);
-  await record('change-focus-dark', { focused, header: focusedHeader }, focused === darkReference && focusedHeader === focused
+  await record('change-focus-dark', { focused, header: focusedHeader }, focused === darkReference && focusedHeader === transparent
     && await evaluate(`document.activeElement===${review}`));
 }

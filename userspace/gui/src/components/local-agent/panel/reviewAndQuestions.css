@@ -75,18 +75,19 @@
 .local-agent .local-agent__question-skip { min-height: 24px; padding: 2px 6px; border: 0; border-radius: var(--ac-radius-control); background: transparent; color: var(--ac-muted); font: inherit; cursor: pointer; }
 .local-agent .local-agent__question-skip:hover:not(:disabled) { background: var(--ac-surface-hover); color: var(--ac-foreground); }
 .local-agent .local-agent__question-skip:active:not(:disabled) { background: var(--ac-surface-active); }
-.local-agent__question-options { display: grid; gap: 2px; margin-inline: -10px; }
-.local-agent .local-agent__question-choice {
+/* Choices in a regular message, in the composer, and in a forwarded request. */
+.local-agent__question-options { grid-column: 1 / -1; display: grid; gap: 2px; }
+.local-agent :is(.local-agent__question-options > .local-agent__question-choice, .local-agent__interaction-options > li > button) {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr);
-  align-items: start;
-  column-gap: 10px;
+  grid-template-columns: 26px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 9px;
   width: 100%;
   min-width: 0;
-  min-height: 44px;
-  padding: 6px 10px;
+  min-height: 32px;
+  padding: 3px 8px 3px 3px;
   border: 0;
-  border-radius: var(--ac-radius-control);
+  border-radius: 14px;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -95,46 +96,47 @@
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.local-agent__question-choice strong { font-weight: var(--ac-weight-medium); }
-.local-agent__question-option-marker { display: grid; width: 24px; height: 24px; place-items: center; color: var(--ac-muted); font-size: var(--ac-font-label); font-variant-numeric: tabular-nums; }
+.local-agent :is(.local-agent__question-option-copy strong, .local-agent__interaction-option-copy b) {
+  font: 450 var(--ac-font-body)/1.45 var(--ac-font-ui); color: var(--ac-foreground-strong);
+}
+.local-agent__question-option-marker, .local-agent__interaction-option-marker {
+  display: grid; box-sizing: border-box; width: 26px; height: 26px; align-self: start; place-items: center;
+  border: 1px solid var(--decision-edge); border-radius: 50%;
+  background: color-mix(in srgb, var(--ac-foreground) 2%, var(--ac-surface-raised));
+  color: var(--ac-muted); font: 450 var(--ac-font-label)/1 var(--ac-font-ui); font-variant-numeric: tabular-nums;
+}
 .local-agent__question-option-copy { display: grid; min-width: 0; gap: 2px; }
 .local-agent__question-description { color: var(--ac-muted); font-size: var(--ac-font-caption); line-height: var(--ac-line-compact); }
-.local-agent .local-agent__question-choice:hover:not(:disabled) { background: var(--ac-surface-hover); }
-.local-agent .local-agent__question-choice:active:not(:disabled) { background: var(--ac-surface-active); }
-.local-agent__question-form { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: end; column-gap: 10px; min-width: 0; }
-.local-agent__question-input-mark { display: grid; width: 24px; height: 34px; place-items: center; color: var(--ac-faint); }
-.local-agent__question-form textarea {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  min-height: 34px;
-  max-height: 100px;
-  resize: none;
-  padding: 5px 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
+.local-agent :is(.local-agent__question-options, .local-agent__interaction-options) button:enabled:is(:hover, :focus-visible) {
+  background: var(--ac-surface-hover); outline: none; box-shadow: none;
+}
+.local-agent :is(.local-agent__question-options, .local-agent__interaction-options) button:enabled:active { background: var(--ac-surface-active); }
+/* Inside a scroll clip, the marker can keep its full focus ring. */
+.local-agent button:focus-visible > :is(.local-agent__question-option-marker, .local-agent__interaction-option-marker) {
+  outline: 2px solid var(--ac-accent); color: var(--ac-accent); background: var(--ac-surface-raised);
+}
+.local-agent__question-form, .local-agent .agent-tasks__revision {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 6px 8px; min-width: 0;
+}
+.local-agent :is(.local-agent__question-form, .local-agent__composer--plan, .local-agent__composer--interaction, .agent-tasks__revision) > textarea {
+  box-sizing: border-box; display: block; width: 100%; min-width: 0; min-height: 34px; max-height: 100px;
+  margin: 0; padding: 7px 14px; overflow: auto; resize: none; border: 0; border-radius: 17px;
+  background: color-mix(in srgb, var(--ac-foreground) 1%, var(--ac-surface-raised));
+  box-shadow: inset 0 0 0 1px var(--decision-edge);
+  color: var(--ac-foreground); caret-color: var(--ac-foreground-strong); font: 400 var(--ac-font-body)/20px var(--ac-font-ui);
+}
+.local-agent :is(.local-agent__question-form, .local-agent__composer--plan, .local-agent__composer--interaction, .agent-tasks__revision) > textarea:focus {
+  outline: none;
+  background: var(--ac-surface-raised);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ac-accent) 75%, var(--ac-surface-raised)), 0 0 0 2px var(--ac-accent-soft);
 }
 .local-agent__question-form textarea::placeholder { color: var(--ac-faint); }
-.local-agent .local-agent__question-form > button {
-  justify-self: end;
-  align-self: end;
-  min-height: 34px;
-  padding: 4px 12px;
-  border: 0;
-  border-radius: var(--ac-radius-control);
-  background: var(--ac-foreground);
-  color: var(--ac-surface);
-  font: inherit;
-  font-size: var(--ac-font-label);
-  font-weight: var(--ac-weight-medium);
-  cursor: pointer;
+:is(.local-agent__question-form, .agent-tasks__revision) .local-agent__send { align-self: end; margin-block-end: 1.5px; }
+.local-agent .local-agent__question button:disabled:not(.local-agent__send) { background: transparent; color: var(--ac-faint); cursor: default; }
+@media (forced-colors: active) {
+  .local-agent :is(.local-agent__question-form, .local-agent__composer--plan, .local-agent__composer--interaction, .agent-tasks__revision) > textarea { border: 1px solid ButtonText; }
+  .local-agent :is(.local-agent__question-form, .local-agent__composer--plan, .local-agent__composer--interaction, .agent-tasks__revision) > textarea:focus { outline: 2px solid Highlight; }
 }
-.local-agent .local-agent__question-form > button:hover:not(:disabled) { background: var(--ac-muted); }
-.local-agent .local-agent__question-form > button:active:not(:disabled) { background: var(--ac-foreground-strong); }
-.local-agent .local-agent__question button:disabled { background: transparent; color: var(--ac-faint); cursor: default; }
 .local-agent__question-choice:disabled span { color: inherit; }
 .local-agent__question-answer, .local-agent__question > [role='alert'] { margin: 0; }
 .local-agent__question-answer { color: var(--ac-muted); }
@@ -198,9 +200,6 @@
 .local-agent__composer--collapsed .local-agent__draft-attachments[data-reader-open] { display: flex; position: absolute; bottom: calc(100% + 10px); left: 0; width: min(420px, 100%); max-height: 180px; padding: 10px; border: 1px solid var(--ac-border); border-radius: 12px; background: var(--ac-surface-raised); box-shadow: var(--ac-shadow-panel); }
 .local-agent__attachment-summary { flex: none; white-space: nowrap; }
 
-.local-agent__reading-note { color: var(--ac-muted); font-size: var(--ac-font-caption); margin: 0 0 1em; }
-.local-agent__opening-messages { overflow-wrap: anywhere; }
-.local-agent__opening-messages :is(pre, table) { max-width: 100%; overflow-x: auto; }
 /* Measured space for content whose authority is still being restored. Its status
    belongs beside the real anchor, not over its text, and never accepts input. */
 .conversation-pending-neighbor { display: flex; flex-direction: column; align-items: center; overflow: clip; pointer-events: none; color: var(--ac-muted); font-size: var(--ac-font-label); }

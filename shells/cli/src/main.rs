@@ -1,4 +1,5 @@
 use self::chat::{render_pending_agent_decisions, run_chat};
+use self::conversation_input::new_id;
 use self::plugin_selection::{
     plugin_binding_from_catalog, plugin_unavailable_reason, print_plugin_catalog,
     resolve_plugin_selections,
@@ -56,7 +57,6 @@ use std::collections::HashSet;
 use std::env;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const EXIT_DAEMON_UNAVAILABLE: i32 = 3;
@@ -67,8 +67,6 @@ const EXIT_RUN_INDETERMINATE: i32 = 7;
 const EXIT_RUN_CANCELLED: i32 = 8;
 const EXIT_INTERRUPTED: i32 = 130;
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-
 static HOST_LANGUAGE: std::sync::OnceLock<i18n::Language> = std::sync::OnceLock::new();
 static OFFLINE_LANGUAGE: std::sync::OnceLock<i18n::Language> = std::sync::OnceLock::new();
 
@@ -1238,15 +1236,6 @@ fn required_arg<'a>(values: &'a [String], index: usize, option: &str) -> Result<
         .get(index)
         .map(String::as_str)
         .ok_or_else(|| crate::language().format("cli.missingArgument", &[option.to_string()]))
-}
-
-fn new_id(kind: &str) -> String {
-    let clock = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let sequence = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    format!("{kind}:{}:{clock:x}:{sequence:x}", std::process::id())
 }
 
 #[cfg(test)]

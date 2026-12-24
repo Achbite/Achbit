@@ -51,8 +51,19 @@ export async function checkFileAttachmentCards({ navigate, evaluate, cmd, until,
       const img = mode === 'sent' ? '.local-agent__message-image' : '.local-agent__image-attachment .conversation-image-review__open';
       await evaluate(`document.querySelector('${img}').scrollIntoView({inline:'nearest',block:'nearest'})`); await until(`document.querySelector('${img} img')?.naturalWidth===120`);
       await hit(img); await untilVisible(dialog+' .conversation-image-review__canvas img');
-      const box = await evaluate(`(() => {const r=document.querySelector('${dialog}').getBoundingClientRect();return [r.width,r.height,innerWidth,innerHeight]})()`);
-      assert.deepEqual(box.slice(0,2),box.slice(2));
+      await until(`document.querySelector('${dialog} .conversation-image-review__canvas img').naturalWidth > 0`);
+      await frame();
+      const box = await evaluate(`(() => {
+        const el = document.querySelector('${dialog}'), r = el.getBoundingClientRect();
+        const view = el.querySelector('.conversation-image-review__scroll').getBoundingClientRect();
+        const image = el.querySelector('.conversation-image-review__canvas img').getBoundingClientRect();
+        return { width:r.width, height:r.height, modal:el.matches(':modal'),
+          centered:r.left > 0 && r.top > 0 && Math.abs(r.left + r.right - innerWidth) <= 1 && Math.abs(r.top + r.bottom - innerHeight) <= 1,
+          fits:image.width > 0 && image.height > 0 && image.left >= view.left - 1 && image.right <= view.right + 1
+            && image.top >= view.top - 1 && image.bottom <= view.bottom + 1
+            && (Math.abs(image.width - view.width) <= 1 || Math.abs(image.height - view.height) <= 1) };
+      })()`);
+      assert.ok(box.modal && box.centered && box.fits, JSON.stringify(box));
       const zoom = dialog+' output', before = await texts(zoom); await key('+'); assert.notEqual(await texts(zoom),before); await key('0');
       if (mode==='draft' && setting==='reader') {
         await hit(dialog+' button[aria-busy]'); await until('attachmentFixture.savedImages.at(-1)===true');
@@ -60,10 +71,11 @@ export async function checkFileAttachmentCards({ navigate, evaluate, cmd, until,
         const closePosition = () => evaluate(`(() => {
           const el=document.querySelector('${dialog} .conversation-image-review__close'), bar=el.closest('.conversation-image-review__toolbar');
           const r=el.getBoundingClientRect(), b=bar.getBoundingClientRect(), save=bar.querySelector('button[aria-busy]').getBoundingClientRect();
-          return {width:innerWidth, rightGap:b.right-r.right, sameRow:r.top<save.bottom && r.bottom>save.top, afterSave:r.left>=save.right,
+          return {width:innerWidth, rightGap:b.right-r.right, inset:parseFloat(getComputedStyle(bar).paddingRight),
+            sameRow:r.top<save.bottom && r.bottom>save.top, afterSave:r.left>=save.right,
             hittable:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
         })()`);
-        const atRight = p => Math.abs(p.rightGap)<=1 && p.sameRow && p.afterSave && p.hittable;
+        const atRight = p => Math.abs(p.rightGap-p.inset)<=1 && p.sameRow && p.afterSave && p.hittable;
         const wide = await closePosition();
         await record('in-place-image-lightbox',{bounds:box,savedOriginal:true,close:wide},atRight(wide));
         await cmd('Emulation.setDeviceMetricsOverride',{width:390,height:720,deviceScaleFactor:1,mobile:false}); await frame();

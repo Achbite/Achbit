@@ -15,6 +15,17 @@ import { Button } from '../../ui-components';
 import { createBrowserReviewReader } from './browserReviewDelivery';
 import { type BrowserAnnotation, type BrowserReviewEdit } from './browserReview';
 
+// The native document cannot inherit workbench tokens. Refresh its palette
+// with the existing review poll so a theme change cannot reset a draft.
+function reviewPalette() {
+  const theme = getComputedStyle(document.documentElement);
+  const color = (token: string) => theme.getPropertyValue('--ac-' + token).trim();
+  return {
+    accent: color('accent'), contrast: color('accent-contrast'), paper: color('surface-raised'),
+    ink: color('foreground-strong'), muted: color('muted'),
+  };
+}
+
 export function NativeBrowserPreview({
   sessionId,
   active,
@@ -220,7 +231,10 @@ export function NativeBrowserPreview({
     const isCurrent = () => !ended && owner.current === current && callbacks.current.active
       && callbacks.current.sessionId === sessionId && callbacks.current.previewId === previewId;
     const reviewId = crypto.randomUUID();
-    const request = <T,>(input: Record<string, unknown>) => nativeBrowserCommand<T>(current.binding, { previewId: current.page.previewId, reviewId, ...input });
+    const request = <T,>(input: Record<string, unknown>) => nativeBrowserCommand<T>(current.binding, {
+      previewId: current.page.previewId, reviewId, ...input,
+      ...(input.action === 'reviewStart' || input.action === 'reviewRead' ? { palette: reviewPalette() } : {}),
+    });
     const readReview = createBrowserReviewReader({
       request, isCurrent,
       deliver: (note, image) => callbacks.current.onReview?.(note, previewId, image),

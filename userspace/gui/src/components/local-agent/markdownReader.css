@@ -1,0 +1,58 @@
+.local-agent__reader .document-preview:has(> .document-preview__markdown) {
+  /* The sticky outline must travel with the document, beyond its first viewport. */
+  height: auto;
+  min-height: 100%;
+}
+
+.reader-outline-menu[role=menu] {
+  width: min(320px, calc(100vw - 16px));
+  max-height: min(440px, 60dvh);
+}
+.reader-outline-menu[role=menu] .ac-button {
+  height: auto;
+  justify-content: flex-start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.document-preview__markdown {
+  & :where(blockquote)[data-callout] {
+    --callout-ink: var(--ac-accent);
+    color: inherit;
+    padding: .62em .8em;
+    border-inline-start: .25em solid var(--callout-ink);
+    background: color-mix(in srgb, var(--callout-ink) 6%, transparent);
+    border-radius: 4px;
+  }
+  & [data-callout=tip] { --callout-ink: var(--ac-success); }
+  & [data-callout=important] { --callout-ink: light-dark(var(--ac-accent-purple-light), var(--ac-accent-purple-dark)); }
+  & [data-callout=warning] { --callout-ink: var(--ac-warning); }
+  & [data-callout=caution] { --callout-ink: var(--ac-danger); }
+  & .reader-callout-title {
+    display: flex;
+    align-items: center;
+    gap: .35em;
+    color: color-mix(in srgb, var(--callout-ink) 72%, var(--ac-foreground-strong));
+  }
+  & .reader-callout-title svg { width: 1.08em; height: 1.08em; stroke-width: 2; }
+  & [data-callout] > :nth-child(2) { margin-block-start: .22em; }
+  & [data-callout] > :last-child { margin-block-end: 0; }
+
+  & [data-footnotes] { margin-block-start: 2em; font-size: .94em; }
+  & [data-footnote-ref], & [data-footnote-backref] {
+    color: var(--ac-accent);
+    padding-inline: .18em;
+    text-underline-offset: .15em;
+  }
+  & :is([data-footnote-anchor], h1, h2, h3, h4, h5, h6):focus {
+    border-radius: 4px;
+    &:focus-visible { outline: 2px solid var(--ac-focus-ring); outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) { background: var(--ac-accent-soft); }
+    @media (prefers-reduced-motion: no-preference) { animation: reader-arrival 1.25s ease-out; }
+  }
+}
+
+@keyframes reader-arrival {
+  0%, 35% { background-color: var(--ac-accent-soft); }
+  to { background-color: transparent; }
+}

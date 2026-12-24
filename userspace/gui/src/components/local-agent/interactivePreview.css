@@ -19,7 +19,7 @@
 }
 .interactive-preview__options:not([hidden]) { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 2px; }
 .interactive-preview--inline:not(:hover, [data-frame-hovered], :focus-within, [data-frame-focused], :has([aria-expanded='true']))
-  :is(.interactive-preview__controls, .preview-design__tweak) { visibility: hidden; }
+  .preview-design__tweak { visibility: hidden; }
 /* Keep the title and actions aligned with the canvas without moving it on reveal. */
 .interactive-preview--inline[data-preview-titled] {
   grid-template-columns: minmax(0, 1fr) min(100%, max(18rem, var(--preview-ideal-width, 100%))) minmax(0, 1fr);
@@ -29,20 +29,24 @@
   grid-column: 2; min-width: 0; justify-self: stretch; flex-wrap: nowrap; gap: 6px; color: var(--ac-muted);
 }
 .interactive-preview__checks {
-  display: grid; gap: 2px; padding: 5px 8px; color: var(--ac-muted);
+  display: grid; gap: 2px; color: var(--ac-muted);
   font: var(--ac-font-caption)/1.45 var(--ac-font-ui); overflow-wrap: anywhere;
 }
 .interactive-preview--inline:not([data-preview-titled]) .interactive-preview__checks { display: contents; }
-.interactive-preview--inline:not([data-preview-titled]) .interactive-preview__checks > span { display: none; }
+.interactive-preview__checks > span { max-width: 18em; padding: 3px 8px; }
 .interactive-preview__name {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--ac-foreground-strong); font: 600 var(--ac-font-body)/1.4 var(--ac-font-ui);
 }
 .interactive-preview--inline[data-preview-titled] .interactive-preview__options:not([hidden]) {
-  position: absolute; z-index: 3; inset-block-start: 100%; inset-inline-end: 0;
+  position: absolute; z-index: 3; inset-block-start: calc(100% + 4px); inset-inline-end: 0;
+  box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain;
   display: grid; justify-content: stretch; width: max-content; max-width: 100%; padding: 4px;
   border: 1px solid var(--ac-border); border-radius: var(--ac-radius-control); background: var(--ac-surface);
   box-shadow: var(--ac-shadow-panel); font: var(--ac-font-label)/1.4 var(--ac-font-ui);
+}
+.interactive-preview--inline[data-preview-titled] .interactive-preview__options[data-above]:not([hidden]) {
+  inset-block-start: auto; inset-block-end: calc(100% + 4px);
 }
 .interactive-preview--inline[data-preview-titled] .interactive-preview__options .ac-button {
   width: 100%; justify-content: start; text-align: start; overflow-wrap: anywhere;

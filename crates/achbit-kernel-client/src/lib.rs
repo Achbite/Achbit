@@ -42,11 +42,11 @@ pub use conversation::{
     PendingAgentDecision, PendingPlanProjection, PlanOperation, PlanPreviewProjection,
     PlanProjection, PlanRef, PlanWritePath, PluginCatalogItem, PluginCatalogProjection,
     PluginSelectionInput, ProjectionMessage, QueuedInputProjection,
-    ResolveConversationFilesystemReferencesRequest, RunProjection, SessionDisplayProjection,
-    SessionProjection, SessionTimelineItem, SourceCitation, SourceReferences, TodoItem,
-    TodoListProjection, TokenUsageProjection, TokenUsageRoundProjection, ToolOutputProjection,
-    WorkspaceBindingDisplay, AUTHORIZATION_OPTIONS, CONVERSATION_COMMAND_VERSION,
-    SESSION_PROJECTION_VERSION,
+    ResolveConversationFilesystemReferencesRequest, RunProjection, SessionDeletionFailure,
+    SessionDisplayProjection, SessionProjection, SessionTimelineItem, SourceCitation,
+    SourceReferences, TodoItem, TodoListProjection, TokenUsageProjection,
+    TokenUsageRoundProjection, ToolOutputProjection, WorkspaceBindingDisplay,
+    AUTHORIZATION_OPTIONS, CONVERSATION_COMMAND_VERSION, SESSION_PROJECTION_VERSION,
 };
 
 #[derive(Debug, Error)]

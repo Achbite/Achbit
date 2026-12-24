@@ -143,18 +143,27 @@
   color: var(--ac-muted);
 }
 
-.local-agent__permission-menu { position: fixed; z-index: var(--ac-window-layer-permission-menu); width: min(380px, calc(100vw - 24px)); box-sizing: border-box; padding: 9px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--ac-border); border-radius: 14px; background: var(--ac-surface-raised); color: var(--ac-foreground); box-shadow: var(--ac-shadow-panel); }
+.local-agent__permission-menu { position: fixed; z-index: var(--ac-window-layer-permission-menu); width: min(366px, calc(100vw - 24px)); box-sizing: border-box; padding: 8px 10px 10px; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--ac-border); border-radius: 14px; background: var(--ac-surface-raised); color: var(--ac-foreground); box-shadow: var(--ac-shadow-panel); }
 .local-agent__permission-menu button:not(.ac-button) { cursor: pointer; color: inherit; font: inherit; border: 0; background: transparent; border-radius: 7px; }
 .local-agent__permission-menu button:not(.ac-button):is(:hover, :focus-visible) { background: var(--ac-surface-hover); }
-.local-agent__permission-heading { display: flex; align-items: center; gap: 8px; padding: 7px 8px 12px; font-size: var(--ac-font-caption); }
+.local-agent__permission-heading { display: flex; align-items: center; gap: 6px; padding: 1px 3px 4px; min-height: 32px; }
+.local-agent__permission-heading strong { font: 550 var(--ac-font-label)/1.4 var(--ac-font-ui); }
+.local-agent__permission-menu section { display: grid; margin: 0; padding: 0; }
 .local-agent__permission-heading button:last-child { margin-left: auto; }
-.local-agent__permission-row, .local-agent__permission-invariant, .local-agent__permission-group { box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; padding: 12px 10px; font-size: var(--ac-font-caption); text-align: left; line-height: 1.5; }
+.local-agent__permission-menu .local-agent__permission-row, .local-agent__permission-invariant {
+  box-sizing: border-box; display: flex; align-items: center; justify-content: space-between;
+  min-height: 36px; width: 100%; gap: 8px; padding: 3px 8px; border-radius: 8px;
+  font-size: var(--ac-font-label); text-align: left; line-height: 1.5;
+}
+label.local-agent__permission-row:is(:hover, :focus-within) { background: var(--ac-surface-hover); }
 .local-agent__permission-row > span:last-child { display: flex; align-items: center; gap: 8px; text-align: right; }
 .local-agent__permission-row svg { flex: none; width: 13px; }
-.local-agent__permission-row select { width: auto; min-width: 0; max-width: 62%; }
-.local-agent__permission-invariant, .local-agent__permission-group { color: var(--ac-muted); }
-.local-agent__permission-group { padding-top: 16px; }
-.local-agent__permission-invariant strong, .local-agent__permission-group strong { font-size: inherit; font-weight: var(--ac-weight-medium); }
+.local-agent__permission-menu .local-agent__permission-row select {
+  box-sizing: border-box; width: auto; min-width: 0; max-width: 68%; min-height: 28px; height: 28px;
+  font-size: inherit; padding-block: 2px; padding-inline-end: 24px; text-align-last: right; cursor: pointer;
+}
+.local-agent__permission-invariant { min-height: 32px; gap: 6px; color: var(--ac-muted); }
+.local-agent__permission-invariant strong { font-size: inherit; font-weight: 400; }
 .local-agent__permission-option { display: flex; align-items: flex-start; gap: 11px; width: 100%; padding: 13px 12px; text-align: left; }
 .local-agent__permission-menu .local-agent__permission-option[aria-checked=true] { background: var(--ac-selection); color: var(--ac-foreground-strong); }
 .local-agent__permission-option small { display: block; margin-top: 5px; color: var(--ac-muted); font-size: var(--ac-font-caption); line-height: 1.6; }
@@ -171,8 +180,22 @@
   margin-inline: auto;
 }
 
-/* Lift only the ordinary conversation input, not either Reader layout. */
-.local-agent--workbench:not(.local-agent--reading) .local-agent__composer-shell { padding-bottom: 12px; }
+/* Textarea and decision cards have a 15px inset and a 1px border. Share
+   their text edge with the transcript, or their outer edge in narrow panes. */
+.local-agent--workbench:not(.local-agent--reading) {
+  --reading-column: min(748px, 100% - 64px);
+  --composer-outset: 16px;
+  @container reader-row (max-width: 672px) {
+    --reading-column: calc(100% - 28px);
+    --composer-outset: 0px;
+  }
+  & .local-agent__transcript { width: var(--reading-column); }
+  & .local-agent__composer-shell {
+    width: calc(var(--reading-column) + 2 * var(--composer-outset));
+    padding-inline: 0;
+    padding-bottom: 12px;
+  }
+}
 .local-agent--workbench.local-agent--empty:not(.local-agent--reading) .local-agent__composer-shell { top: calc(50% - 12px); }
 
 .local-agent--workbench .local-agent__composer {
@@ -219,20 +242,28 @@
   }
 }
 
-.local-agent__send {
+/* Message, Plan and child replies share the same send button. */
+.local-agent .local-agent__send {
+  --ac-focus-offset: 2px;
   display: grid;
-  width: 34px;
-  height: 34px;
-  min-height: 34px !important;
-  flex: 0 0 34px;
+  box-sizing: border-box;
+  width: 31px;
+  height: 31px;
+  min-height: 31px;
+  flex: 0 0 31px;
   place-items: center;
-  padding: 0 !important;
-  border: 0 !important;
-  border-radius: 999px !important;
-  background: var(--ac-foreground-strong) !important;
-  color: var(--ac-surface) !important;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ac-action-strong);
+  color: var(--ac-action-on-strong);
 }
-
+.local-agent .local-agent__send:hover:enabled {
+  background: var(--ac-action-strong-hover);
+  color: var(--ac-action-on-strong);
+}
+.local-agent .local-agent__send:active:enabled { background: var(--ac-action-strong-active); }
+.local-agent .local-agent__send:disabled { opacity: .45; }
 .local-agent__send svg {
   width: 18px;
   height: 18px;

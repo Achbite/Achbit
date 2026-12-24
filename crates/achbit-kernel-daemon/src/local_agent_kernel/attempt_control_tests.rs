@@ -3,6 +3,17 @@ use super::*;
 
 pub(super) const SHELL_TOOL: &str = if cfg!(windows) { "powershell" } else { "bash" };
 
+struct CurrentWorkspace(WorkspaceAccess);
+
+impl WorkspaceResolverPort for CurrentWorkspace {
+    fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
+        Ok(ResolvedWorkspace {
+            root: std::env::current_dir().unwrap().to_string_lossy().into(),
+            access: self.0.clone(),
+        })
+    }
+}
+
 fn fixture_shell() -> achbit_kernel_runtime::shell_environment::ShellProgram {
     let (executable, dialect) = if cfg!(windows) {
         ("pwsh.exe", "powershell7")

@@ -166,7 +166,8 @@ pub(crate) async fn shutdown_conversation_titles(state: &AppState) {
     let tasks: Vec<_> = state
         .gui
         .lock()
-        .expect("gui state lock")
+        // Service shutdown already reports a poisoned GUI lock. Still drain owned tasks.
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .conversation_title_tasks
         .drain()
         .map(|(_, task)| task)

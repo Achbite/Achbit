@@ -49,17 +49,18 @@ export async function handleHostRebind(
     return port.recordRejection(command, 'host_rebind_unchanged', 'The task already uses this window.');
   }
   const runtime = snapshot.state.runRuntimeSnapshots[command.runId];
+  const view = snapshot.state.runToolViews[command.runId] ?? runtime;
   let prepared;
   try {
     prepared = await port.prepareRun({
       sessionId: port.sessionId, runId: command.runId, profileId: runtime.provider.profileId,
       environment: runtime.environment,
       ...(runtime.provider.reasoningEffortOverride ? { reasoningEffortOverride: runtime.provider.reasoningEffortOverride } : {}),
-      pluginSelections: viewPluginSelections(snapshot, command.runId, snapshot.state.runToolViews[command.runId] ?? runtime),
-      ...legacySkillEntries(snapshot.state.runToolViews[command.runId] ?? runtime),
+      pluginSelections: viewPluginSelections(snapshot, command.runId, view),
+      ...legacySkillEntries(view),
       refreshPlugins: true,
       workspaceBindingIds: run.workspaceBindings.map(binding => binding.workspaceId),
-      previousProviderToolAliases: (snapshot.state.runToolViews[command.runId] ?? runtime).providerToolAliases,
+      previousProviderToolAliases: view.providerToolAliases,
       existingPresentation: capturedPresentation(runtime),
       rebindHost: { commandId: command.commandId, expectedBinding: command.expectedHostBinding, hostBinding: command.hostBinding },
     });

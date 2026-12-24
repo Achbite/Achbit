@@ -34,6 +34,16 @@ pub const SESSION_PROJECTION_VERSION: &str = "achbit.session-projection.v6";
 pub struct ConversationCatalog {
     pub projects: Vec<ConversationProject>,
     pub sessions: Vec<ConversationSessionSummary>,
+    #[serde(default)]
+    pub deletion_failures: Vec<SessionDeletionFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionDeletionFailure {
+    pub session_id: String,
+    pub title: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -67,6 +77,14 @@ impl ConversationCatalog {
                 || !ids.insert(&session.id)
         }) {
             return Err("conversation catalog session identities are invalid".into());
+        }
+        if self.deletion_failures.iter().any(|failure| {
+            failure.session_id.is_empty()
+                || failure.session_id.trim() != failure.session_id
+                || failure.title.trim().is_empty()
+                || failure.message.trim().is_empty()
+        }) {
+            return Err("conversation catalog deletion failure is invalid".into());
         }
         Ok(())
     }

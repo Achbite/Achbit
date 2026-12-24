@@ -68,13 +68,16 @@
   --achbit-context-messages: var(--ac-context-messages);
   --achbit-context-attachments: var(--ac-context-attachments);
   --achbit-context-output: var(--ac-context-output);
+  --context-width: min(410px, 100cqi);
   position: absolute;
-  right: 0;
+  right: min(0px, calc(var(--context-left-room, 410px) - var(--context-width)));
   bottom: calc(100% + 4px);
   z-index: 16;
   display: grid;
-  width: min(410px, calc(100vw - 36px));
-  max-height: min(560px, calc(100vh - 140px));
+  grid-template-rows: auto minmax(0, 1fr);
+  container: context-popup / inline-size;
+  width: var(--context-width);
+  max-height: min(560px, calc(100vh - 140px), calc(var(--context-top-room, 100vh) - 4px));
   overflow: hidden;
   border: 1px solid var(--ac-border);
   border-radius: 13px;
@@ -98,6 +101,7 @@
 .achbit-session-model__context-body {
   min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 12px 13px 13px;
 }
 
@@ -393,11 +397,10 @@
 }
 
 .achbit-session-model__context-sections > button strong {
-  overflow: hidden;
   font-size: var(--ac-font-caption);
   font-weight: var(--ac-weight-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .achbit-session-model__context-sections > button small,
@@ -459,7 +462,7 @@
   background: var(--achbit-context-output);
 }
 
-@media (max-width: 400px) {
+@container context-popup (max-width: 360px) {
   .achbit-session-model__context-total {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 2px 8px;
@@ -469,6 +472,29 @@
     grid-column: 1 / -1;
     grid-row: 2;
     text-align: left;
+    white-space: normal;
+  }
+
+  .achbit-session-model__context-detail {
+    grid-template-columns: 8px minmax(0, 1fr);
+    row-gap: 2px;
+    padding-block: 6px;
+  }
+
+  /* Keep the optional item count on the label line as the highlighted metric changes. */
+  .achbit-session-model__context-detail > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .achbit-session-model__context-detail small {
+    flex: none;
+  }
+
+  .achbit-session-model__context-detail > span:last-child {
+    grid-column: 2;
   }
 
   .achbit-session-model__context-sections > button {
@@ -476,13 +502,13 @@
     row-gap: 2px;
   }
 
-  .achbit-session-model__context-sections > button strong {
-    overflow-wrap: anywhere;
-    white-space: normal;
-  }
-
   .achbit-session-model__context-sections > button > span:last-child {
     grid-column: 2 / -1;
+  }
+
+  .achbit-session-model__context-detail > span:last-child,
+  .achbit-session-model__context-sections > button > span:last-child {
+    white-space: normal;
   }
 }
 

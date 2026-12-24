@@ -1,30 +1,23 @@
-/* Shared focus appearance: keep the control's surface, never add an enclosing ring.
-   Pointer/keyboard focus ownership stays in interactionFocus.ts. */
-:root[data-product='achbit-gui'] :is(button, input, select, textarea, summary, a, [tabindex], [contenteditable]):is(:focus, :focus-visible) {
-  outline: none;
-}
+/* The keyboard indicator must not replace a control's fill, icon or inset border.
+   Compound fields own their visible indicator on the wrapper or option marker. */
+@media (forced-colors: none) {
+  /* A pointer-opened panel holds focus for Escape. Tab still indicates the focused child. */
+  :root[data-product='achbit-gui'] [data-neutral-focus]:focus,
+  :root[data-product='achbit-gui'] body[data-reading-pointer] [data-viewer-focus]:focus {
+    outline: none;
+  }
 
-:root[data-product='achbit-gui'] :is(input, select, textarea, [contenteditable]):is(:focus, :focus-visible) {
-  box-shadow: none;
+  :root[data-product='achbit-gui'] :where(
+    button, summary, a[href], select, [role='button'], [role='treeitem'], [role='tab'],
+    [role='option'][tabindex='0'],
+    input:not([type='range'], [type='radio'], [type='checkbox'], .ac-search-field > input),
+    textarea:not(.local-agent__composer textarea, .selection-review-editor textarea)
+  ):focus-visible {
+    outline: 2px solid var(--ac-focus-ring);
+    outline-offset: var(--ac-focus-offset, -2px);
+  }
 }
 
 :root[data-product='achbit-gui'] :is(input[type='checkbox'], input[type='radio'], input[type='range']) {
   accent-color: var(--ac-foreground);
-}
-
-:root[data-product='achbit-gui'] body :is(button, [role='button'], [role='tab'], summary):not(.ac-button):focus-visible {
-  box-shadow: none;
-}
-:root[data-product='achbit-gui'] body :is(button, [role='button'], [role='tab'], summary):not(.ac-button):where(:not([aria-current], [aria-pressed='true'], [aria-selected='true'], [aria-checked='true'], .is-active)):focus-visible {
-  background-color: var(--ac-surface-hover);
-  color: var(--ac-foreground);
-}
-:root[data-product='achbit-gui'] button:not(.ac-button):is([aria-current], [aria-pressed='true'], [aria-selected='true'], [aria-checked='true'], .is-active):focus-visible {
-  text-decoration: underline;
-  text-underline-offset: .2em;
-}
-:root[data-product='achbit-gui'] button:not(.ac-button)[aria-pressed='true']:focus-visible > svg:only-child { stroke-width: 2.5; }
-
-:root[data-product='achbit-gui'] .settings-switch > input:focus-visible + span {
-  filter: brightness(.85);
 }

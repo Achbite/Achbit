@@ -1,3 +1,4 @@
+import './memberHistoryPage.css';
 import { collaboration } from '../../services/collaboration';
 import { InteractionCard } from '../local-agent/InteractionCard';
 import { ConversationSessionScope } from '../local-agent/ConversationSessionScope';
@@ -7,7 +8,7 @@ import { ReaderProcessRows } from '../local-agent/ConversationProcess';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CollaborationAttempt, CollaborationMemberHistory, CollaborationTask, SessionProjection } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
-import { Button, IconButton, UiIcon } from '../../ui-components';
+import { Button, CloseButton, IconButton, UiIcon } from '../../ui-components';
 import { activeTaskAttempt, isAttemptActive, projectAttemptReader, readProjectAttempt, type MemberHistoryTarget } from '../../services/collaboration';
 import { MemberFileApproval } from './MemberFileApproval';
 import { NativeDecisionCard } from './NativeMemberDecision';
@@ -30,7 +31,7 @@ import { memberHistoryTasks } from './memberHistoryView';
 import { useMemberHistoryOwner, useMemberHistoryView } from './useMemberHistoryView';
 type AttemptControls = (task: CollaborationTask, attempt: CollaborationAttempt) => ReactNode;
 type ReaderProps = MemberHistoryTarget & {
-  language: UiLanguage; active: boolean; back(): void; focusAttempt?: FocusAttempt; renderAttemptControls?: AttemptControls;
+  language: UiLanguage; active: boolean; inDialog?: boolean; back(): void; focusAttempt?: FocusAttempt; renderAttemptControls?: AttemptControls;
 };
 
 /** A member Reader fetches only this conversation's authorized assignments, even when restored directly. */
@@ -43,7 +44,7 @@ export function MemberHistoryPage(props: ReaderProps) {
 type PageChange = (id: string, kind: AttemptPageKind, before: number, older?: AttemptDetail) => void;
 const windowSize=20;
 
-function ScopedMemberHistory({ projectId, scopeSessionId, memberId, language, active, back, focusAttempt, renderAttemptControls, owner }:
+function ScopedMemberHistory({ projectId, scopeSessionId, memberId, language, active, back, inDialog, focusAttempt, renderAttemptControls, owner }:
   ReaderProps & { owner: ReturnType<typeof useMemberHistoryOwner> }) {
   const tr = projectText(language);
   const [count,setCount]=useState(windowSize);
@@ -93,12 +94,13 @@ function ScopedMemberHistory({ projectId, scopeSessionId, memberId, language, ac
     if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && !event.repeat) { event.preventDefault(); back(); }
   }}>
     <header className="document-preview__toolbar agent-tasks__toolbar">
-      <IconButton icon="chevronLeft" size="compact" aria-label={tr('memberHistory.back')} aria-keyshortcuts="Escape" onClick={back} />
-      <UiIcon name="subagents" size={16} />
+      {!inDialog && <><IconButton icon="chevronLeft" size="compact" aria-label={tr('memberHistory.back')} aria-keyshortcuts="Escape" onClick={back} />
+      <UiIcon name="subagents" size={16} /></>}
       {data ? <MemberHistoryHeading data={data} language={language} conversation={conversation} scopedTasks={snapshot?.tasks} /> : <strong>{tr('memberHistory.title')}</strong>}
       {data && <IconButton icon="info" size="compact" aria-pressed={showDetails}
         aria-label={t(language, 'collaboration.memberHistoryPage.taskDetails')} title={t(language, 'collaboration.memberHistoryPage.taskDetails')}
         onClick={()=>setShowDetails(open=>!open)}/>}
+      {inDialog && <CloseButton aria-label={t(language,'window.close')} onClick={back}/>}
     </header>
     <AgentReaderBody viewKey={JSON.stringify([projectId,scopeSessionId,memberId,focusAttempt?.attemptId,focusAttempt?.anchor])}
       active={active} ready={!!data || !!error} addressed={!!focusedTask} language={language} className="project-member-history">
@@ -257,16 +259,20 @@ function MemberAttempt({target,task,attempt,delivery,showDetails,detail,publish,
     {fileRows.filter(firstLevelFile).map(fileCard)}
     {current.status==='failed' && <AttemptFailure attempt={current} language={language}/>}
     {expanded && fileRows.filter(row=>!firstLevelFile(row)).map(fileCard)}
-    {expanded && visible && current.registration?.kind==='native' && current.sessionId && current.runId &&
-      <MemberRequests target={{projectId,scopeSessionId,memberId,taskId,attemptId:current.id}}
-        run={current.runId} session={current.sessionId} status={current.status} language={language}/>}
-    {expanded && <small className="member-flow-meta">{tr('attemptNumber',{n:task.attempts.findIndex(a=>a.id===attempt.id)+1})} · {tr(current.status)}</small>}
-    {expanded && current.executionBackend?.kind === 'vendor-cli' && <small className="member-flow-meta" data-execution-backend="vendor-cli">
-      {t(language, 'collaboration.memberHistoryPage.cliManaged')}</small>}
-    {expanded && current.executionBackend?.kind==='achbit-windows-lpac'  && <small className="member-flow-meta" data-execution-backend="achbit-windows-lpac">
-      {tr('memberReading.windowsLpac')} · {t(language, current.executionBackend.networkAccess ? 'agent.tool.shell.networkGranted' : 'agent.tool.shell.networkOffline')}
-    </small>}
-    {expanded && renderAttemptControls?.(task,current)}
+    {expanded && <div className="member-attempt-meta">
+      {current.status !== 'succeeded' && current.status !== 'failed' &&
+        <span className="member-flow-meta" role="status">{tr(current.status)}</span>}
+      {current.executionBackend?.kind === 'vendor-cli' && <small className="member-flow-meta" data-execution-backend="vendor-cli">
+        {t(language, 'collaboration.memberHistoryPage.cliManaged')}</small>}
+      {current.executionBackend?.kind==='achbit-windows-lpac'  && <small className="member-flow-meta" data-execution-backend="achbit-windows-lpac">
+        {tr('memberReading.windowsLpac')} · {t(language, current.executionBackend.networkAccess ? 'agent.tool.shell.networkGranted' : 'agent.tool.shell.networkOffline')}
+      </small>}
+      {visible && current.registration?.kind==='native' && current.sessionId && current.runId &&
+        <MemberRequests target={{projectId,scopeSessionId,memberId,taskId,attemptId:current.id}}
+          run={current.runId} session={current.sessionId} status={current.status} language={language}/>}
+      {renderAttemptControls?.(task,current)}
+    </div>}
+    {!expanded && current.status==='queued' && <span className="member-flow-meta member-attempt-queued" role="status">{tr('queued')}</span>}
   </div>;
 }
 

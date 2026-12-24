@@ -1,4 +1,5 @@
-import {useEffect, useId, useRef, useState} from 'react';
+import {fitPopover} from '../local-agent/fitPopover';
+import {useLayoutEffect, useEffect, useId, useRef, useState} from 'react';
 import {collaboration} from '../../services/collaboration';
 import type {CollaborationBusDetail, CollaborationBusFilter, CollaborationEventsPage, CollaborationEvent, CollaborationMember, CollaborationTask} from '@achbit/protocol';
 import type {UiLanguage} from '../../i18n';
@@ -208,21 +209,25 @@ function eventRow({scope,event,members,task,inspect,tr,name,open,language}:RowPr
 
 function FilterMenu({members, filter, apply, tr}:{members:CollaborationMember[];filter:Filter;apply(value:Filter):void;tr:Tr}) {
   const [draft,setDraft]=useState<Filter|null>(null);
-  const [above,setAbove]=useState(false);
+
   const trigger=useRef<HTMLButtonElement>(null), root=useRef<HTMLDivElement>(null);
+  const menu=useRef<HTMLFormElement>(null);
+  const open=!!draft;
   const id=useId();
   const count=filter.agents.length+searchTerms(filter.words).length;
   const canReset=count>0 || (draft && (draft.agents.length>0 || draft.words.trim()!==''));
   const close=()=>{setDraft(null);trigger.current?.focus({preventScroll:true});};
-  useDismissibleLayer({open:!!draft,roots:[root],trigger,escapeCapture:true,onDismiss:()=>setDraft(null)});
+  useDismissibleLayer({open,roots:[root],trigger,escapeCapture:true,onDismiss:()=>setDraft(null)});
+  useLayoutEffect(()=>{
+    if (open) return fitPopover(menu.current,'project');
+  },[open]);
   return <div className="project-bus-filter" ref={root}>
-    <Button ref={trigger} size="compact" aria-expanded={!!draft} aria-haspopup="dialog" aria-controls={id}
-      onClick={()=>{const rect=trigger.current?.getBoundingClientRect();
-        setAbove(!!rect && window.innerHeight-rect.bottom<300 && rect.top>window.innerHeight-rect.bottom);
+    <Button ref={trigger} size="compact" aria-expanded={open} aria-haspopup="dialog" aria-controls={id}
+      onClick={()=>{
         setDraft(draft?null:{...filter,agents:[...filter.agents]});
       }}><UiIcon name="adjustments" size={13}/>{tr('bus.filter')}
       {count>0 && <span aria-label={tr('bus.activeFilter')}>{count}</span>}</Button>
-    {draft && <form id={id} role="dialog" aria-label={tr('bus.filter')} className="project-bus-filter-menu" data-above={above || undefined} onSubmit={event=>{
+    {draft && <form ref={menu} id={id} role="dialog" aria-label={tr('bus.filter')} className="project-bus-filter-menu" onSubmit={event=>{
       event.preventDefault();apply({...draft,words:draft.words.trim()});close();
     }}>
       <label>{tr('bus.searchTerms')}<input autoFocus type="search" value={draft.words}
@@ -232,7 +237,7 @@ function FilterMenu({members, filter, apply, tr}:{members:CollaborationMember[];
         {m.name}</label>)}</fieldset>
       <div className="project-actions">
         {canReset && <Button size="compact" type="button" onClick={()=>{apply(emptyFilter);close();}}>{tr('bus.reset')}</Button>}
-        <Button size="compact" type="submit" variant="primary">{tr('bus.apply')}</Button></div>
+        <Button size="compact" type="submit" variant="outline">{tr('bus.apply')}</Button></div>
     </form>}
   </div>;
 }

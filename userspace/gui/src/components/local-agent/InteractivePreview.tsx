@@ -11,6 +11,7 @@ import { ReaderFileLocation } from './ReaderFileLocation';
 import { ReaderHtmlActions, useDocumentSource, type DocumentSourceView, type ReaderBrowserActions } from './ReaderHtmlActions';
 import { ContentImageSave } from './ContentImageSave';
 import { previewImage } from './previewImage';
+import { fitPopover } from './fitPopover';
 import React, { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ArtifactProjection, SessionProjection } from '@achbit/protocol';
 import { useUiLanguage } from '../../useUiLanguage';
@@ -20,7 +21,7 @@ import { readDocumentText } from './documentResources';
 import { artifactReaderTarget, isArchivedHtml, requestReader } from './readerState';
 import { CodeContent } from './RichContent';
 import { interactivePreviewDocument, previewArtifactId } from './interactivePreviewFrame';
-import { describeCheck, PreviewCheckSummary } from './PreviewCheckSummary';
+import { PreviewCheckSummary } from './PreviewCheckSummary';
 import { readPreviewCheck, previewCheckState, type PreviewCheck } from './previewChecks';
 import './interactivePreview.css';
 import { usePreviewSurfaceSize } from './usePreviewSurfaceSize';
@@ -164,6 +165,9 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
   const openLabel = t(language, 'preview.design.reader');
   const moreLabel = t(language, 'preview.more');
   const labelled = inline && (!!design || (!!artifact.label.trim() && !/\.html?$/iu.test(title.trim())));
+  useLayoutEffect(() => {
+    if (toolsOpen && labelled) return fitPopover(tools.current, 'preview');
+  }, [toolsOpen, labelled]);
   const readerAction = <IconButton {...identity.action('open-reader', 'click')} icon="expand" size="compact" aria-label={openLabel}
     onClick={() => { setToolsOpen(false); requestReader(sessionId, artifactReaderTarget(artifact, 'delivery')); }} />;
   const appUrl = design?.applicationUrl;
@@ -201,7 +205,7 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
           scriptError={!!error} artifactId={artifact.artifactId} finish={finishTool} />}
       </div>
       <IconButton {...identity.action('more', 'click')} ref={trigger} icon="more" size="compact" aria-label={moreLabel}
-        title={ready && !showSource ? describeCheck(language, check, !!error).join('\n') : moreLabel}
+        title={moreLabel}
         aria-expanded={toolsOpen} aria-controls={toolsId} onClick={() => setToolsOpen(open => !open)} />
       {readerAction}
     </div> : <header className="interactive-preview__toolbar document-preview__toolbar document-preview__file-toolbar"

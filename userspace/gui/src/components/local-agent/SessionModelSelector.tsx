@@ -1,5 +1,5 @@
 import { connectedModelReasoningEfforts } from '@achbit/protocol';
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ContextCompositionProjection, ContextUsageProjection, LlmProviderProfile, ModelConnection, LlmReasoningEffort } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
 import { ContextUsageControl } from './ContextUsageControl';
@@ -9,13 +9,14 @@ import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useDisplayTheme } from '../../ui-plugins/UiPlugins';
 import { UiIcon as AchbitShellIcon, Button, IconButton, SegmentedControl } from '../../ui-components';
 import { useInterfaceReloadGuard } from '../../services/interfaceReload';
-import ReasoningEffortSlider, { FLOW_EXIT_MS } from './ReasoningEffortSlider';
+import ReasoningEffortSlider from './ReasoningEffortSlider';
 import { REASONING_CONTROL_SETTING, reasoningControlStyle, type ReasoningControlStyle } from './reasoningControlStyle';
 import { useOpenModelSettings } from '../settings-center/modelSettingsNavigation';
 import { useSettingsHelp } from '../settings-center/SettingsHelp';
 import { useSettingsStore } from '../../state/settingsStore';
 import { useConversationSubagents } from '../shared/useConversationSubagents';
 import { focusOpenedPanel, returnFocusTo, useInteractionFocus } from '../shared/interactionFocus';
+import { usePanePresence } from '../shared/usePanePresence';
 import { useViewportBounds } from '../shared/useViewportBounds';
 import { useDismissibleLayer } from '../shared/useDismissibleLayer';
 import { nextEnabledIndex } from '../shared/keyboardNavigation';
@@ -38,17 +39,11 @@ interface SessionModelSelectorProps {
 export default function SessionModelSelector({ language, profiles, connections = [], selectedProfileId,
   reasoningEffortOverride, contextUsage, contextCompositions, retainedReading, busy = false, confirmed, requestedPanel, onSelect }: SessionModelSelectorProps) {
   const identity = useUiOwner('composer.modelSelector');
-  const [panelState, setPanelState] = useState<'closed' | 'open' | 'exiting'>('closed');
-  const open = panelState === 'open';
-  const [sliderMount, setSliderMount] = useState(0);
-  useEffect(() => {
-    if (panelState !== 'exiting') return;
-    const timer = window.setTimeout(() => setPanelState('closed'), FLOW_EXIT_MS);
-    return () => window.clearTimeout(timer);
-  }, [panelState]);
+  const [open, setOpen] = useState(false);
   const interaction = useInteractionFocus();
   const [choosingModel, setChoosingModel] = useState(false);
   const [candidateId, setCandidateId] = useState<string | null>(null);
+  const [previewEffort, setPreviewEffort] = useState<LlmReasoningEffort | null>(null);
   const [contextOpen, setContextOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const openModelSettings = useOpenModelSettings();
@@ -56,18 +51,18 @@ export default function SessionModelSelector({ language, profiles, connections =
     if (!requestedPanel) return;
     setCandidateId(null);
     setContextOpen(requestedPanel.kind === 'context');
-    setPanelState(requestedPanel.kind === 'model' ? 'open' : 'closed');
+    setOpen(requestedPanel.kind === 'model');
     setChoosingModel(requestedPanel.kind === 'model');
   }, [requestedPanel]);
   const defaults = useSettingsStore(state => state.effectiveSettings);
   const subagents = useConversationSubagents();
-  const [subagentEnableRequest, setSubagentEnableRequest] = useState(0);
   useInterfaceReloadGuard(false, t(language, 'settings.subagents.title'), subagents.saving);
   let controlStyle: ReasoningControlStyle | null = null, styleError: string | null = null;
   try { controlStyle = reasoningControlStyle(defaults[REASONING_CONTROL_SETTING]); } catch (cause) { styleError = String(cause); }
-  const rootRef = useRef<HTMLDivElement>(null), menuRef = useRef<HTMLDivElement>(null), triggerRef = useRef<HTMLButtonElement>(null);
-  useViewportBounds(menuRef, panelState !== 'closed');
+  const rootRef = useRef<HTMLDivElement>(null), triggerRef = useRef<HTMLButtonElement>(null);
   const menuId = useId(), theme = useDisplayTheme();
+  const { ref: menuRef, displayed, leaving } = usePanePresence<HTMLDivElement>(open ? 'model' : null, menuId);
+  useViewportBounds(menuRef, !!displayed);
   const selected = profiles.find(profile => profile.id === selectedProfileId);
   const effectiveEffort = selected?.thinking === 'disabled' ? null : reasoningEffortOverride ?? selected?.reasoningEffort ?? null;
   const candidate = profiles.find(profile => profile.id === (candidateId ?? selectedProfileId));
@@ -77,38 +72,39 @@ export default function SessionModelSelector({ language, profiles, connections =
   const subagentLabel = t(language, subagentsEnabled ? 'settings.subagents.disable' : 'settings.subagents.enable');
   const subagentHelp = useSettingsHelp(open && !choosingModel
     ? `${subagentLabel} · ${t(language, 'settings.subagents.activation')}` : undefined, { compact: true });
-  const efforts = connectedModelReasoningEfforts(candidate, connections);
+  const selectedEfforts = connectedModelReasoningEfforts(selected, connections);
+  const efforts = candidate === selected ? selectedEfforts : connectedModelReasoningEfforts(candidate, connections);
+  // A live slider value belongs to this menu and model only. Keep the session
+  // and plugin inputs on the saved value until the user releases the control.
+  useLayoutEffect(() => { setPreviewEffort(null); }, [open, choosingModel, candidate?.id, controlStyle]);
+  const preview = previewEffort && efforts.includes(previewEffort) ? previewEffort : null;
+  const menuEffort = preview ?? candidateEffort;
+  const shownEffort = candidate === selected ? menuEffort : effectiveEffort;
+  const boosted = subagentsEnabled && confirmed && selected?.enabled && shownEffort === effectiveEffort
+    && effectiveEffort === selectedEfforts.at(-1);
+  const activeCandidate = confirmed && candidate?.id === selectedProfileId;
   const toggleSubagents = async () => {
     if (subagents.busy || !subagents.settings) return;
     setActionError(null);
     const enabled = !subagents.settings.enabled;
-    if (enabled && confirmed && candidate?.id === selectedProfileId) {
-      setSubagentEnableRequest(previous => previous + 1);
-    }
     try { await subagents.save({ enabled }); }
     catch (cause) {
-      setSubagentEnableRequest(0);
       setActionError(cause instanceof Error ? cause.message : String(cause));
     }
   };
   const title = (selected?.name ?? selectedProfileId ?? (t(language, 'conversation.sessionModelSelector.chooseModel'))) + (selectedProfileId && !selected?.enabled ? ` · ${t(language, selected ? 'agent.profile.disabled' : 'agent.profile.missing')}` : '');
   const effortLabel = selected?.thinking === 'disabled'
     ? (t(language, 'conversation.sessionModelSelector.notApplicable'))
-    : effectiveEffort ? t(language, `settings.llm.effort.${effectiveEffort}`) : connectedModelReasoningEfforts(selected, connections).length === 0 ? t(language, 'settings.llm.serviceDefault') : (t(language, 'conversation.sessionModelSelector.chooseLevel'));
-  const dismissMenu = () => {
-    const showExit = menuRef.current?.querySelector('.achbit-reasoning-slider:is([data-max-effort], [data-flowing])')
-      && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    setPanelState(showExit ? 'exiting' : 'closed');
-  };
-  const close = () => { dismissMenu(); returnFocusTo(triggerRef.current, interaction, menuRef.current); };
+    : shownEffort ? t(language, `settings.llm.effort.${shownEffort}`) : selectedEfforts.length === 0 ? t(language, 'settings.llm.serviceDefault') : (t(language, 'conversation.sessionModelSelector.chooseLevel'));
+  const close = () => { setOpen(false); returnFocusTo(triggerRef.current, interaction, menuRef.current); };
   useEffect(() => {
     const panel = menuRef.current;
     if (!open || !panel) return;
-    focusOpenedPanel(panel, panel.querySelector<HTMLElement>(choosingModel
-      ? 'button[aria-checked="true"]:not(:disabled),[role="menuitemradio"]:not(:disabled)'
-      : '.achbit-session-model__current'), interaction);
+    focusOpenedPanel(panel, choosingModel
+      ? panel.querySelector<HTMLElement>('button[aria-checked="true"]:not(:disabled)') ?? panel.querySelector<HTMLElement>('[role="menuitemradio"]:not(:disabled)')
+      : panel.querySelector<HTMLElement>('.achbit-session-model__current'), interaction);
   }, [open, choosingModel, interaction]);
-  useDismissibleLayer({ open, roots: [rootRef], trigger: triggerRef, onDismiss: dismissMenu });
+  useDismissibleLayer({ open, roots: [rootRef], trigger: triggerRef, onDismiss: () => setOpen(false) });
   const choose = async (effort: LlmReasoningEffort | null, profile = candidate) => {
     if (!profile?.enabled || busy) return;
     setActionError(null);
@@ -119,7 +115,7 @@ export default function SessionModelSelector({ language, profiles, connections =
   return <div {...identity.part('root')} ref={rootRef} className="achbit-session-model">
     <ContextUsageControl language={language} contextUsage={contextUsage} contextCompositions={contextCompositions} retainedReading={retainedReading}
       contextOpen={contextOpen} setContextOpen={setContextOpen} rootRef={rootRef}
-      onToggle={() => { setPanelState('closed'); setContextOpen(value => !value); }} />
+      onToggle={() => { setOpen(false); setContextOpen(value => !value); }} />
     <UiRegion slot="composer.model" input={{ kind: 'composer.model', profiles, connections, selectedProfileId,
       reasoningEffort: effectiveEffort, confirmed, busy, locale: language, theme }}
       debugActions={{ selectModel: { unavailableReason: busy ? 'model_settings_busy' : null } }}
@@ -131,16 +127,14 @@ export default function SessionModelSelector({ language, profiles, connections =
       <button {...identity.action('trigger', 'click')} ref={triggerRef} type="button" className="achbit-session-model__selector" disabled={busy}
         aria-label={`${title} · ${effortLabel}`} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? menuId : undefined}
         onClick={() => {
-          if (open) { dismissMenu(); return; }
+          if (open) { setOpen(false); return; }
           setContextOpen(false); setCandidateId(null); setChoosingModel(false); setActionError(null);
-          if (panelState === 'exiting') setSliderMount(key => key + 1);
-          setPanelState('open');
+          setOpen(true);
         }}>
-        <span>{title}</span><span className="achbit-session-model__selector-effort">{effortLabel}</span>
+        <span>{title}</span><span className="achbit-session-model__selector-effort" data-boosted={boosted || undefined}>{effortLabel}</span>
       </button>
-      {panelState !== 'closed' && <div {...identity.part('menu')} id={menuId} ref={menuRef}
-        role={open ? 'dialog' : undefined} tabIndex={-1} className="achbit-session-model__menu" data-native-overlay={open || undefined}
-        inert={!open} aria-hidden={!open || undefined} style={open ? undefined : { pointerEvents: 'none', zIndex: 0 }}
+      {displayed && <div {...identity.part('menu')} id={menuId} ref={menuRef} inert={leaving} aria-hidden={leaving || undefined}
+        role="dialog" tabIndex={-1} className="achbit-session-model__menu" data-native-overlay
         aria-label={t(language, 'conversation.sessionModelSelector.modelAndReasoning')} onKeyDown={event => {
           if (event.key === 'Escape') {
             event.preventDefault(); event.stopPropagation();
@@ -183,31 +177,32 @@ export default function SessionModelSelector({ language, profiles, connections =
           <div className="achbit-session-model__heading">
             <IconButton {...identity.action('subagents', 'click')} {...subagentHelp.helpEvents} icon="subagents" className="achbit-session-model__subagents" aria-label={subagentLabel}
               title="" aria-describedby={subagentHelp.helpId} aria-pressed={subagentsEnabled}
-              disabled={subagents.busy} onClick={() => void toggleSubagents()} />
+              disabled={subagents.busy && !subagents.saving} aria-disabled={subagents.busy} aria-busy={subagents.saving}
+              onClick={() => void toggleSubagents()} />
             {subagentHelp.help}
             <button {...identity.action('models', 'click')} type="button" className="achbit-session-model__current" aria-haspopup="menu" onClick={() => setChoosingModel(true)}>
-              <strong>{candidate?.thinking === 'disabled' ? t(language, 'agent.profile.thinkingDisabled')
-                : candidateEffort ? t(language, `settings.llm.effort.${candidateEffort}`) : connectedModelReasoningEfforts(candidate, connections).length === 0 ? t(language, 'settings.llm.serviceDefault') : (t(language, 'conversation.sessionModelSelector.chooseLevel'))}</strong>
+              <strong data-boosted={(boosted && activeCandidate) || undefined}>{candidate?.thinking === 'disabled' ? t(language, 'agent.profile.thinkingDisabled')
+                : menuEffort ? t(language, `settings.llm.effort.${menuEffort}`) : efforts.length === 0 ? t(language, 'settings.llm.serviceDefault') : (t(language, 'conversation.sessionModelSelector.chooseLevel'))}</strong>
               <span><b>{candidate?.name ?? title}</b><AchbitShellIcon name="chevronRight" size={14} /></span>
             </button>
             <IconButton {...identity.action('settings', 'click')} icon="settings" className="achbit-session-model__settings"
               aria-label={t(language, 'settings.llm.openOverview')} disabled={!openModelSettings}
               onClick={() => {
                 if (!openModelSettings) return;
-                setPanelState('closed');
-                returnFocusTo(triggerRef.current, interaction, menuRef.current);
+                close();
                 openModelSettings({ kind: 'overview' });
               }} />
           </div>
           {candidate?.thinking !== 'disabled' && efforts.length > 0 && controlStyle === 'slider' && <ReasoningEffortSlider
-            key={`${sliderMount}:${candidate?.id}`} efforts={efforts} value={candidateEffort} disabled={busy || !candidate?.enabled}
-            language={language} subagentsEnabled={subagentsEnabled && confirmed && candidate?.id === selectedProfileId}
-            subagentEnableRequest={subagentEnableRequest} exiting={!open} onSelect={effort => choose(effort)} />}
+            key={candidate?.id} efforts={efforts} value={candidateEffort} disabled={busy || !candidate?.enabled}
+            preview={preview} onPreview={setPreviewEffort}
+            language={language} subagentsEnabled={subagentsEnabled && activeCandidate}
+            onSelect={effort => choose(effort)} />}
           {candidate?.thinking !== 'disabled' && efforts.length > 0 && controlStyle === 'segments' && <SegmentedControl className="achbit-session-model__efforts" role="radiogroup"
             aria-label={t(language, 'settings.llm.reasoningEffort')}>
             {efforts.map(effort => <Button
               {...identity.action('select-effort', 'click', { profileId: candidate?.id, effort })}
-              key={effort} role="radio" aria-checked={confirmed && candidate?.id === selectedProfileId && effectiveEffort === effort}
+              key={effort} role="radio" aria-checked={activeCandidate && effectiveEffort === effort}
               disabled={!candidate?.enabled} aria-disabled={busy || !candidate?.enabled} onClick={() => void choose(effort)}>{t(language, `settings.llm.effort.${effort}`)}</Button>)}
           </SegmentedControl>}
         </>}

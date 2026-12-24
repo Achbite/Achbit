@@ -3,7 +3,7 @@ import { ComposerPet } from '../../ui-plugins/composer-pet/ComposerPet';
 import { baselineForRun } from '../../ui-plugins/composer-pet/motion';
 import { Button, DisclosureSummary, IconButton } from '../../ui-components';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
-import { AnnotationList } from './AnnotationList';
+import { AnnotationIcon, AnnotationList } from './AnnotationList';
 import type { BrowserAnnotationDraft } from './browserReview';
 import React, { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import { localizedError, t, type UiLanguage } from '../../i18n';
@@ -498,7 +498,9 @@ export function ConversationComposer({
           aria-controls={onlyAnnotations ? annotationId : attachmentListId}
           aria-label={t(language, 'conversation.conversationComposer.viewAttachments', { visibleAttachmentCount })}
           onClick={() => onlyAnnotations ? showAnnotations(value => !value) : setReaderAttachmentsOpen(value => !value)}>
-          <AchbitShellIcon name={annotations.length === visibleAttachmentCount ? 'compose' : 'paperclip'} size={14} />
+          {onlyAnnotations
+            ? <AnnotationIcon notes={annotations}><AchbitShellIcon name="compose" size={14} /></AnnotationIcon>
+            : <AchbitShellIcon name="paperclip" size={14} />}
           {t(language, annotations.length === visibleAttachmentCount ? 'conversation.attachments.annotations' : 'conversation.attachments.files')} {visibleAttachmentCount}
         </Button>}
         {annotationsOpen && annotations.length > 0 && <AnnotationList id={annotationId}
@@ -518,7 +520,7 @@ export function ConversationComposer({
             {annotations.length > 0 && <div className="annotation-count" data-attachment-id={annotations.at(-1)!.inputId}>
               <Button ref={annotationButton} size="compact" aria-expanded={annotationsOpen} aria-controls={annotationId}
                 onClick={() => showAnnotations(value => !value)}>
-                <AchbitShellIcon name="message" size={14} />
+                <AnnotationIcon notes={annotations}><AchbitShellIcon name="message" size={14} /></AnnotationIcon>
                 {t(language, annotations.length === 1 ? 'conversation.attachments.single' : 'conversation.attachments.multiple', { count: annotations.length })}
               </Button>
               {annotations.length === 1 && <IconButton size="compact" icon="close"
@@ -571,7 +573,6 @@ export function ConversationComposer({
                 () => setPendingFilesystemPaths(current => current.filter(item => item.path !== ref.path || item.kind !== ref.kind))))}
           </div>
         )}
-        {composer.textDecision && <span className="local-agent__decision-input-mark" aria-hidden="true"><AchbitShellIcon name="compose" size={16} /></span>}
         <textarea
           {...identity.action('input', 'type')}
           id={inputId}
@@ -628,7 +629,7 @@ export function ConversationComposer({
                 <AchbitShellIcon name="plus" />
               </button>
               {attachmentMenuOpen && (
-                <div className="local-agent__attachment-menu" role="menu" tabIndex={-1} onKeyDown={event => {
+                <div className="local-agent__attachment-menu" role="menu" aria-label={t(language, 'agent.attachment.menu')} tabIndex={-1} onKeyDown={event => {
                   if (event.nativeEvent.isComposing || event.defaultPrevented || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
                   const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')];
                   if (!items.length) return;
@@ -722,16 +723,16 @@ export function ConversationComposer({
               {(!showStopAction || composer.textDecision) && <button
                 {...identity.action('submit', 'click')}
                 type="button"
-                className={`local-agent__send${composer.textDecision || composer.editingMessage ? ' local-agent__send--decision' : ''}`}
+                className={`local-agent__send${composer.editingMessage ? ' local-agent__send--decision' : ''}`}
                 aria-label={submitting
                     ? t(language, 'agent.composer.sending')
-                    : pendingPlan ? (t(language, 'conversation.conversationComposer.requestChanges'))
+                    : pendingPlan ? t(language, 'conversation.conversationComposer.requestChanges')
                       : t(language, composer.editingMessage ? 'agent.message.regenerate' : 'agent.composer.send')}
                 title={t(language, 'agent.composer.sendEnter')}
                 disabled={!canSend}
                 onClick={event => void submitDraft(event?.nativeEvent)}
               >
-                {composer.editingMessage ? t(language, 'agent.message.regenerate') : composer.textDecision ? t(language, 'agent.composer.send') : <AchbitShellIcon name="arrowUp" />}
+                {composer.editingMessage ? t(language, 'agent.message.regenerate') : <AchbitShellIcon name="arrowUp" />}
               </button>}
             </div>
           </div></UiRegion>

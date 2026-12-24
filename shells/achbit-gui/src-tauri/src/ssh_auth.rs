@@ -67,24 +67,38 @@ pub(super) fn page() -> Response<Vec<u8>> {
 pub(super) fn achbit_ssh_auth_context(
     state: State<'_, AuthUi>,
 ) -> Result<serde_json::Value, String> {
-    let pending = state.pending.lock().unwrap();
-    let context = &pending.as_ref().ok_or("SSH prompt has closed")?.context;
-    let labels = |pack: &str| {
-        let pack: serde_json::Value = serde_json::from_str(pack).unwrap();
-        pack["messages"]
+    // SSH can prompt before the main WebView exists. Only presentation values
+    // and SSH labels belong in this isolated credential window.
+    let settings =
+        native_ui::user_settings(&runtime_locations().user.config_dir).unwrap_or_else(|error| {
+            eprintln!("SSH appearance: {error}");
+            serde_json::Value::Null
+        });
+    let language = native_ui::settings_language(&settings);
+    let labels = |locale| {
+        native_ui::language_pack(locale)["messages"]
             .as_object()
             .unwrap()
             .iter()
             .filter_map(|(key, value)| {
                 key.strip_prefix("achbitGui.ssh.login.")
-                    .map(|name| (name.to_string(), value.clone()))
+                    .map(|name| (name.to_string(), value))
             })
-            .collect::<serde_json::Map<_, _>>()
+            .collect::<std::collections::BTreeMap<_, _>>()
     };
-    Ok(serde_json::json!({"context": context, "labels": {
-        "zh": labels(include_str!("../../../../config/i18n/zh-CN.json")),
-        "en": labels(include_str!("../../../../config/i18n/en-US.json"))
-    }}))
+    let palette: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../config/ui/palette.json")).unwrap();
+    let pending = state.pending.lock().unwrap();
+    let context = &pending.as_ref().ok_or("SSH prompt has closed")?.context;
+    Ok(serde_json::json!({
+        "context": context,
+        "labels": { "zh": labels("zh-CN"), "en": labels("en-US") },
+        "language": language,
+        "theme": settings["gui.colorTheme"],
+        "accent": settings["gui.accentColor"],
+        "overrides": settings["workbench.styleTokenOverrides"],
+        "tokens": palette["tokens"],
+    }))
 }
 
 #[tauri::command]
@@ -285,6 +299,16 @@ fn show_prompt(
     cancelled: &AtomicBool,
 ) -> io::Result<Option<PromptReply>> {
     let (send, receive) = mpsc::channel();
+    // Estimate wrapping at the initial width, allowing a spare line for the
+    // localized labels. The WebView can scroll longer OpenSSH challenges.
+    let lines: usize = context
+        .prompt
+        .lines()
+        .map(|line| line.chars().count().max(1).div_ceil(56))
+        .sum();
+    let minimum = if context.confirm { 226.0 } else { 320.0 };
+    let base = if context.confirm { 182.0 } else { 320.0 };
+    let height = (base + 18.0 * lines as f64).clamp(minimum, 480.0);
     *app.state::<AuthUi>().pending.lock().unwrap() = Some(PendingPrompt {
         context,
         reply: send,
@@ -297,8 +321,8 @@ fn show_prompt(
             WebviewUrl::CustomProtocol(format!("{SCHEME}://localhost/").parse().unwrap()),
         )
         .title("Achbit · SSH")
-        .inner_size(500.0, 400.0)
-        .min_inner_size(420.0, 320.0)
+        .inner_size(500.0, height)
+        .min_inner_size(420.0, minimum)
         .resizable(true)
         .build();
         match result {

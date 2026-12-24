@@ -26,25 +26,44 @@ export function approvalSummary(preview: EffectPreview, language: UiLanguage): s
   return preview.summary === format(other) ? format(language) : preview.summary;
 }
 
-export function ApprovalOperationDetails({ preview, language }: { preview: EffectPreview; language: UiLanguage }) {
+export function hasApprovalDetails(preview: EffectPreview): boolean {
+  return Boolean(preview.operation || preview.authorizationContext?.workspaceRoot || preview.fileAccess?.read.length || preview.fileAccess?.write.length
+    || preview.effects.length || preview.logicalTargets.length);
+}
+
+export function ApprovalOperationDetails({ preview, language, inline = false }: { preview: EffectPreview; language: UiLanguage; inline?: boolean }) {
   const operation = preview.operation;
   const workspace = operation?.workspaceRoot ?? preview.authorizationContext?.workspaceRoot;
-  if (!operation && !preview.fileAccess && !preview.effects.length && !preview.logicalTargets.length) return null;
-  return <details className="local-agent__decision-scope">
-    <DisclosureSummary>{t(language, 'agent.approval.operation')}</DisclosureSummary>
-    <dl>
-      {operation && <><dt>{t(language, 'agent.tool.detail.operation')}</dt><dd><code>{operation.toolName}</code></dd></>}
-      {typeof workspace === 'string' && <><dt>{t(language, 'agent.tool.shell.cwd')}</dt><dd><code>{workspace}</code></dd></>}
-      {operation?.executionScope && <><dt>{t(language, 'agent.approval.executionScope')}</dt><dd><code>{operation.executionScope}</code></dd></>}
-      {operation && <><dt>{t(language, 'agent.approval.arguments')}</dt><dd><pre><code>{JSON.stringify(operation.arguments, null, 2)}</code></pre></dd></>}
+  if (!hasApprovalDetails(preview)) return null;
+  const title = t(language, operation ? 'agent.approval.environment' : 'agent.approval.targetEffects');
+  const scope = operation?.executionScope;
+  const targets = preview.logicalTargets.filter(target => !inline || target !== scope);
+  const data = <dl>
+      {operation && <div><dt>{t(language, 'agent.tool.detail.operation')}</dt><dd><code>{operation.toolName}</code></dd></div>}
+      {scope && <div><dt>{t(language, 'agent.approval.executionScope')}</dt><dd>{inline && scope === 'host' ? t(language, 'agent.approval.host') : <code>{scope}</code>}</dd></div>}
+      {typeof workspace === 'string' && <div><dt>{t(language, 'agent.tool.shell.cwd')}</dt><dd><code>{workspace}</code></dd></div>}
+      {operation && !inline && <div><dt>{t(language, 'agent.approval.arguments')}</dt><dd><pre><code>{JSON.stringify(operation.arguments, null, 2)}</code></pre></dd></div>}
       {(['read', 'write'] as const).map(access => (preview.fileAccess?.[access].length ?? 0) > 0 && <div key={access}>
         <dt>{t(language, `agent.permission.file.${access}`)}</dt>
         <dd>{preview.fileAccess![access].map(path => <code key={path} title={path}>{path}</code>)}</dd>
       </div>)}
       {preview.effects.length > 0 && <div><dt>{t(language, 'agent.approval.effects')}</dt><dd>{preview.effects.map(effect => <code key={effect} title={effect}>
-          {effect === 'workspaceRead' ? t(language, 'agent.permission.workspaceRead') : effect}
+          {effect === 'workspaceRead' ? t(language, 'agent.permission.workspaceRead')
+            : inline && effect === 'process' ? t(language, 'agent.approval.process')
+            : inline && effect === 'external' ? t(language, 'agent.permission.externalEffects') : effect}
         </code>)}</dd></div>}
-      {preview.logicalTargets.length > 0 && <div><dt>{t(language, 'agent.approval.targets')}</dt><dd>{preview.logicalTargets.map(target => <code key={target}>{target}</code>)}</dd></div>}
-    </dl>
+      {targets.length > 0 && <div><dt>{t(language, 'agent.approval.targets')}</dt><dd>{targets.map(target => <code key={target}>{target}</code>)}</dd></div>}
+    </dl>;
+  if (inline) return <section className="local-agent__approval-operation local-agent__decision-scope" aria-label={title}>
+    <pre className="local-agent__decision-command"><code>{approvalSummary(preview, language)}</code></pre>
+    {data}
+    {operation && <details className="local-agent__approval-arguments">
+      <DisclosureSummary>{t(language, 'agent.approval.rawArguments')}</DisclosureSummary>
+      <pre><code>{JSON.stringify(operation.arguments, null, 2)}</code></pre>
+    </details>}
+  </section>;
+  return <details className="local-agent__decision-scope">
+    <DisclosureSummary>{title}</DisclosureSummary>
+    {data}
   </details>;
 }

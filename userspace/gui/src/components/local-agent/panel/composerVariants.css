@@ -2,11 +2,10 @@
 .local-agent__composer--plan,
 .local-agent__composer--interaction {
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
-  column-gap: 10px;
-  row-gap: 11px;
-  padding: 15px 17px;
+  gap: 6px 8px;
+  padding: 10px 13px;
   border-color: var(--ac-border-strong);
   border-radius: 14px;
   box-shadow: none;
@@ -22,49 +21,24 @@
   min-width: 0;
 }
 
-.local-agent__decision-input-mark {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  place-items: center;
-  align-self: end;
-  margin-bottom: 1px;
-  border: 1px solid var(--ac-border);
-  border-radius: 50%;
-  background: var(--ac-surface-subtle);
-  color: var(--ac-muted);
-}
-
-.local-agent__composer--interaction > textarea,
-.local-agent__composer--plan > textarea {
-  min-width: 0;
-  min-height: 34px;
-  max-height: 100px;
-  padding: 5px 0;
-}
-
-.local-agent__composer--interaction > .local-agent__composer-footer,
-.local-agent__composer--plan > .local-agent__composer-footer {
-  min-height: 34px;
-  padding: 0;
-}
-
-.local-agent__send--decision {
+.local-agent .local-agent__send--decision {
+  border-radius: 999px;
   width: auto;
   min-width: 52px;
   flex-basis: auto;
-  padding: 0 12px !important;
+  padding: 0 12px;
   font: inherit;
   font-size: var(--ac-font-label);
 }
 
+.local-agent__composer:is(.local-agent__composer--plan, .local-agent__composer--interaction) > .local-agent__composer-footer {
+  grid-column: 2; min-height: 34px; padding: 0; align-items: center;
+}
+.local-agent .local-agent__composer.local-agent__composer--plan::before { border: 1px solid var(--decision-edge); box-shadow: none; }
 @container composer (max-width: 440px) {
-  .local-agent__composer--plan,
-  .local-agent__composer--interaction { padding: 14px; }
-  .local-agent__composer--plan > textarea,
-  .local-agent__composer--interaction > textarea { grid-column: 2 / -1; }
-  .local-agent__composer--plan > .local-agent__composer-footer,
-  .local-agent__composer--interaction > .local-agent__composer-footer { grid-column: 2 / -1; padding-top: 10px; }
+  .local-agent__composer:is(.local-agent__composer--plan, .local-agent__composer--interaction) > :is(textarea, .local-agent__composer-footer) {
+    grid-column: 1 / -1;
+  }
 }
 
 .local-agent__failed-draft { padding: 8px 12px; margin-bottom: 8px; border: 1px solid var(--ac-border); border-radius: 8px; }
@@ -111,7 +85,7 @@
     padding-inline: 12px;
   }
 
-  .local-agent__run-label {
+  .local-agent__run-label:not(.local-agent__run-label--compact) {
     display: none;
   }
 

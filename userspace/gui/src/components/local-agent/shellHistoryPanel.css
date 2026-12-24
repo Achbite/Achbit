@@ -42,9 +42,7 @@
 .ac-shell-panel .ac-shell-outcome { margin-inline-start: auto; }
 .ac-shell-panel .ac-shell-outcome[data-problem], .ac-shell-panel .ac-shell-error { color: var(--ac-danger); }
 .ac-shell-panel .ac-shell-error { overflow-wrap: anywhere; max-height: 6em; overflow: auto; }
-.ac-shell-actions { gap: 2px; opacity: 0; transition: opacity 120ms ease-out; }
-.ac-shell-panel:is(:hover,:focus-within) .ac-shell-actions { opacity: 1; }
-@media (hover: none) { .ac-shell-panel .ac-shell-actions { opacity: 1; } }
+.ac-shell-actions { gap: 2px; }
 .local-agent .ac-shell-panel .ac-shell-actions button {
   min-height: 22px; width: 22px; height: 22px;
   padding: 2px; border-radius: 5px; color: var(--ac-faint);
@@ -93,7 +91,7 @@
 .ac-shell-panel .local-agent__shell-diagnostics > * { margin: 0; }
 .ac-shell-panel .local-agent__shell-diagnostics .local-agent__tool-error { display:block; white-space: pre-wrap; }
 @media (prefers-reduced-motion:reduce) {
-  .ac-shell-actions, .local-agent .local-agent__tool-entry--shell .local-agent__tool-entry-heading :is(strong,span) { transition: none; }
+  .local-agent .local-agent__tool-entry--shell .local-agent__tool-entry-heading :is(strong,span) { transition: none; }
 }
 
 .local-agent .ac-shell-panel .ac-shell-actions button:focus-visible, .local-agent .ac-shell-panel .ac-shell-expand:focus-visible,

@@ -22,7 +22,7 @@ function watchReading() {
     following: body.hasAttribute('data-following-tail'), sameInput: input.isConnected && line.isConnected }; };
 }
 
-export async function checkComposerOverlays({ navigate, evaluate, cmd, until, frame, click, key, record }) {
+export async function checkComposerOverlays({ navigate, evaluate, cmd, until, frame, click, key, selectAll, record }) {
   await checkComposerPet({ navigate, evaluate, cmd, until, click, key, record });
   const dock = '.conversation-change-dock', trigger = dock + ' .conversation-changes-heading', list = dock + ' .conversation-change-list';
   const input = '.local-agent__composer > textarea', row = list + ' .conversation-change-file';
@@ -157,7 +157,7 @@ export async function checkComposerOverlays({ navigate, evaluate, cmd, until, fr
   await evaluate('editingNode.setSelectionRange(editingNode.value.length,editingNode.value.length)');
   await cmd('Input.insertText',{text:'\n再加一行'.repeat(6)}); await frame(); const grown=await evaluate('editingNode.clientHeight');
   assert.ok(grown>height,`textarea grows: ${height} → ${grown}`);
-  await key('a','KeyA',2); await cmd('Input.insertText',{text:original}); await frame();
+  await selectAll(); await cmd('Input.insertText',{text:original}); await frame();
   assert.equal(await evaluate('editingNode.clientHeight'),height);
   const hits = await evaluate(`Object.fromEntries(['.local-agent__attach','.local-agent__permission-summary','.achbit-session-model__selector','.local-agent__send'].map(s=>{const b=document.querySelector(s),r=b.getBoundingClientRect();return [s,b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))]}))`);
   assert.ok(Object.values(hits).every(Boolean),JSON.stringify(hits));

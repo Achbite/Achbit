@@ -56,6 +56,7 @@ pub struct Transcript {
     anchor: Option<(usize, ReadingPosition)>,
     body: Document<'static>,
     marks: Vec<Mark>,
+    pub(crate) turns: Vec<(usize, String)>,
     width: u16,
 }
 impl Transcript {
@@ -131,6 +132,22 @@ impl Transcript {
     }
     pub fn push(&mut self, role: Role, text: Text<'static>) {
         let first = self.body.len();
+        if matches!(role, Role::User) {
+            // Keep only a short label and the actual wrapped row in the transcript cache.
+            let title = text
+                .lines
+                .iter()
+                .find(|line| line.spans.iter().any(|span| !span.content.is_empty()))
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .flat_map(|s| s.content.chars())
+                        .take(80)
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.turns.push((first, title));
+        }
         // Tables and math can expand to different numbers of lines as the width changes.
         let mut line = 0;
         let mut blocks = self.blocks.iter();

@@ -41,11 +41,27 @@ export default function ModalDialog({ children, onClose, initialFocusRef, return
       else returnInteractionFocus(origin.current, true);
     };
   }, []);
+  // Only a primary press and release on the backdrop may dismiss the dialog.
+  const backdropPointer = useRef<number | null>(null);
   const dismiss = () => { if (!state.current.busy) state.current.onClose(); };
   return createPortal(<dialog ref={ref} {...label} className={`app-modal ${className}`} aria-modal="true" tabIndex={-1}
     onCancel={(event) => { event.preventDefault(); event.stopPropagation(); dismiss(); }}
     onKeyDown={(event) => { event.stopPropagation(); }}
-    onMouseDown={(event) => { if (event.target === event.currentTarget) dismiss(); }}>
+    onPointerDown={event => {
+      backdropPointer.current = !busy && event.isPrimary && event.button === 0
+        && event.target === event.currentTarget ? event.pointerId : null;
+    }}
+    onPointerCancel={() => { backdropPointer.current = null; }}
+    onPointerUp={event => {
+      if (event.pointerId !== backdropPointer.current || event.target !== event.currentTarget || event.button !== 0) {
+        backdropPointer.current = null;
+      }
+    }}
+    onClick={event => {
+      const outside = backdropPointer.current !== null && event.button === 0 && event.target === event.currentTarget;
+      backdropPointer.current = null;
+      if (outside) dismiss();
+    }}>
     {children}
   </dialog>, document.body);
 }

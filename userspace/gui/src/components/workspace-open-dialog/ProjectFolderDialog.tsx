@@ -1,5 +1,5 @@
 import AchbitShellIcon from '../shared/AchbitShellIcon';
-import { Button, CloseButton, ModalDialog, PanelHeader } from '../../ui-components';
+import { Button, IconButton, CloseButton, ModalDialog, PanelHeader } from '../../ui-components';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { BrowseEntry, BrowsePathResult, InitialLocation } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
@@ -35,19 +35,21 @@ const BrowserProjectFolderDialog: React.FC<ProjectFolderDialogProps> = ({
   const [showHidden, setShowHidden] = useState(false);
   const navigation = useRef(0);
 
-  const navigateTo = async (absolutePath: string): Promise<void> => {
+  const navigateTo = async (absolutePath: string, initial = false): Promise<void> => {
     const request = ++navigation.current;
     setLoading(true);
     setError(null);
     setBrowseResult(null);
-    setAddressInput(absolutePath);
+    setAddressInput(current => initial && current ? current : absolutePath);
     setSelectedEntries([]);
     try {
       const result = await browsePath(absolutePath);
       if (request !== navigation.current) return;
       if (result.ok && result.data) {
-        setBrowseResult(result.data);
-        setAddressInput(result.data.absolutePath);
+        const directory = result.data;
+        setBrowseResult(directory);
+        // An address typed while loading is a draft until the user navigates.
+        setAddressInput(current => current === absolutePath ? directory.absolutePath : current);
       } else {
         setError(result.message ?? t(language, 'workspaceDialog.error.browse'));
       }
@@ -74,7 +76,7 @@ const BrowserProjectFolderDialog: React.FC<ProjectFolderDialogProps> = ({
       setLocations(result.data.locations);
       if (navigation.current !== initialNavigation) return;
       const first = result.data.locations[0];
-      if (first) await navigateTo(first.absolutePath);
+      if (first) await navigateTo(first.absolutePath, true);
       else setLoading(false);
     })();
     return () => {
@@ -97,56 +99,58 @@ const BrowserProjectFolderDialog: React.FC<ProjectFolderDialogProps> = ({
     )),
     [browseResult, allowsFiles, showHidden, filters],
   );
-  const selectedPath = selectedEntries[0]?.absolutePath ?? browseResult?.absolutePath ?? '';
+  const dirty = Boolean(browseResult && addressInput !== browseResult.absolutePath);
+  const dialogTitle = title ?? t(language, isAttachmentSelection ? 'agent.attachment.pickerTitle' : 'achbitGui.project.folderDialogTitle');
+  const selectedPath = selectedEntries[0]?.absolutePath ?? (isAttachmentSelection || selectionMode === 'file' ? '' : browseResult?.absolutePath ?? '');
   const selectedType = selectedEntries[0]?.type ?? 'directory';
-  const selectionLabel = selectedEntries.length > 1
+  const selectionLabel = dirty ? (t(language, 'workspaceDialog.openAddress'))
+    : !selectedPath && browseResult ? (t(language, 'workspaceDialog.noneSelected'))
+    : selectedEntries.length > 1
     ? t(language, 'agent.attachment.selectionCount', { count: selectedEntries.length }) : selectedPath;
   const isSelected = (entry: BrowseEntry) => selectedEntries.some(item => item.absolutePath === entry.absolutePath);
-  const canConfirm = !loading && !error && Boolean(selectedPath)
+  const canConfirm = !loading && !error && !dirty && Boolean(selectedPath)
     && (selectionMode !== 'file' || selectedType === 'file');
   const selectEntry = (entry: BrowseEntry, additive = false) => {
     setSelectedEntries(current => {
-      if (!isAttachmentSelection || !onSelectMany || !additive || current[0]?.type !== entry.type) return [entry];
+      if (!isAttachmentSelection || !onSelectMany || !additive || current[0]?.type !== entry.type || current[0]?.absolutePath === browseResult?.absolutePath) return [entry];
       return current.some(item => item.absolutePath === entry.absolutePath)
         ? current.filter(item => item.absolutePath !== entry.absolutePath) : [...current, entry];
     });
   };
+  const submit = () => {
+    if (!canConfirm) return;
+    if (selectedEntries.length && onSelectMany) onSelectMany(selectedEntries.map(entry => ({ path: entry.absolutePath, kind: entry.type })));
+    else onSelect(selectedPath, selectedType);
+  };
   const openEntry = (entry: BrowseEntry) => {
+    if (dirty) return;
     if (entry.type === 'directory') void navigateTo(entry.absolutePath);
-    else if (allowsFiles) {
+    else if (isAttachmentSelection && selectedEntries.length > 1) {
+      if (isSelected(entry)) submit();
+      else selectEntry(entry, true);
+    } else if (allowsFiles) {
       onSelectMany ? onSelectMany([{ path: entry.absolutePath, kind: entry.type }]) : onSelect(entry.absolutePath, entry.type);
     }
   };
 
   return (
-    <ModalDialog className="ws-open-dialog__backdrop" onClose={onCancel} aria-label={title ?? t(language, 'achbitGui.project.folderDialogTitle')}>
+    <ModalDialog className="ws-open-dialog__backdrop" onClose={onCancel} aria-label={dialogTitle}>
       <div
         className={`ws-open-dialog${isAttachmentSelection ? ' ws-open-dialog--message-attachment' : ''}`}
-        aria-label={title ?? t(language, isAttachmentSelection
-          ? 'agent.attachment.pickerTitle'
-          : 'achbitGui.project.folderDialogTitle')}
+        aria-label={dialogTitle}
         onClick={(event) => event.stopPropagation()}
       >
         <PanelHeader className="ws-open-dialog__header">
           <span>
-            <strong>{title ?? t(language, isAttachmentSelection
-              ? 'agent.attachment.pickerTitle'
-              : 'achbitGui.project.folderDialogTitle')}</strong>
-            {isAttachmentSelection && (
-              <small>{t(language, 'agent.attachment.pickerDescription')}</small>
-            )}
+            <strong>{dialogTitle}</strong>
+            {isAttachmentSelection && <small>{t(language, 'agent.attachment.pickerDescription')}</small>}
           </span>
           <CloseButton aria-label={t(language, 'workspaceDialog.cancel')} onClick={onCancel} />
         </PanelHeader>
         <div className="ws-open-dialog__addressbar">
-          <button
-            type="button"
-            className="ws-open-dialog__btn"
+          <IconButton icon="arrowUp" aria-label={t(language, 'workspaceDialog.up')}
             disabled={!browseResult?.parentPath}
-            onClick={() => browseResult?.parentPath && void navigateTo(browseResult.parentPath)}
-          >
-            {t(language, 'workspaceDialog.up')}
-          </button>
+            onClick={() => browseResult?.parentPath && void navigateTo(browseResult.parentPath)} />
           <input
             className="ws-open-dialog__address"
             aria-label={t(language, 'workspaceDialog.address')}
@@ -159,18 +163,18 @@ const BrowserProjectFolderDialog: React.FC<ProjectFolderDialogProps> = ({
               }
             }}
           />
-          <button
-            type="button"
-            className="ws-open-dialog__btn"
-            onClick={() => addressInput.trim() && void navigateTo(addressInput.trim())}
-          >
+          <Button size="compact" disabled={!addressInput.trim() || loading}
+            onClick={() => void navigateTo(addressInput.trim())}>
             {t(language, 'workspaceDialog.go')}
-          </button>
+          </Button>
           <label className="ws-open-dialog__toggle">
             <input
               type="checkbox"
               checked={showHidden}
-              onChange={(event) => setShowHidden(event.target.checked)}
+              onChange={(event) => {
+                setShowHidden(event.target.checked);
+                if (!event.target.checked) setSelectedEntries(entries => entries.filter(entry => !entry.hidden));
+              }}
             />
             <span>{t(language, 'workspaceDialog.hidden')}</span>
           </label>
@@ -181,8 +185,7 @@ const BrowserProjectFolderDialog: React.FC<ProjectFolderDialogProps> = ({
               {t(language, 'workspaceDialog.quickLocations')}
             </div>
             {locations.map((location) => (
-              <button
-                type="button"
+              <Button size="compact" aria-current={location.absolutePath === browseResult?.absolutePath ? 'location' : undefined}
                 key={`${location.kind}:${location.absolutePath}`}
                 className="ws-open-dialog__sidebar-item"
                 onClick={() => void navigateTo(location.absolutePath)}
@@ -192,12 +195,22 @@ const BrowserProjectFolderDialog: React.FC<ProjectFolderDialogProps> = ({
                   <AchbitShellIcon name={location.kind === 'home' ? 'account' : 'folder'} size={16} />
                 </span>
                 <span>{location.label}</span>
-              </button>
+              </Button>
             ))}
           </aside>
           <main className="ws-open-dialog__main">
-            {loading && <div className="ws-open-dialog__placeholder">{t(language, 'workspaceDialog.loading')}</div>}
-            {error && <div className="ws-open-dialog__error">{error}</div>}
+            {isAttachmentSelection && <div className="ws-open-dialog__selection-help">
+
+              {browseResult && !selectedEntries.length && <Button size="compact" disabled={dirty} onClick={() =>
+                setSelectedEntries([{ absolutePath: browseResult.absolutePath, type: 'directory', hidden: false,
+                  isCodeWorkspace: false, name: browseResult.absolutePath }])}>
+                {t(language, 'workspaceDialog.selectCurrent')}
+              </Button>}
+              {browseResult && selectedEntries[0]?.absolutePath === browseResult.absolutePath &&
+                <Button size="compact" onClick={() => setSelectedEntries([])}>{t(language, 'workspaceDialog.deselect')}</Button>}
+            </div>}
+            {loading && <div role="status" className="ws-open-dialog__placeholder">{t(language, 'workspaceDialog.loading')}</div>}
+            {error && <div role="alert" className="ws-open-dialog__error">{error}</div>}
             {!loading && !error && entries.length === 0 && (
               <div className="ws-open-dialog__placeholder">{t(language, 'workspaceDialog.empty')}</div>
             )}
@@ -210,11 +223,14 @@ const BrowserProjectFolderDialog: React.FC<ProjectFolderDialogProps> = ({
                     title={entry.absolutePath}
                   >
                     {isAttachmentSelection && onSelectMany && <input type="checkbox"
-                      aria-label={entry.name} checked={isSelected(entry)}
+                      aria-label={entry.name} checked={isSelected(entry)} disabled={dirty}
                       onChange={() => selectEntry(entry, true)} />}
                     <Button size="compact" className="ws-open-dialog__entry-action"
-                      aria-pressed={isSelected(entry)}
-                      onClick={event => selectEntry(entry, event.metaKey || event.ctrlKey)}
+                      aria-pressed={isSelected(entry)} disabled={dirty}
+                      onClick={event => {
+                        if (isAttachmentSelection && onSelectMany && selectedEntries.length > 1 && isSelected(entry) && !event.metaKey && !event.ctrlKey) return;
+                        selectEntry(entry, event.metaKey || event.ctrlKey);
+                      }}
                       onDoubleClick={() => openEntry(entry)}
                       onKeyDown={event => {
                         if (event.nativeEvent.isComposing || event.repeat) return;
@@ -240,25 +256,17 @@ const BrowserProjectFolderDialog: React.FC<ProjectFolderDialogProps> = ({
           </main>
         </div>
         <div className="ws-open-dialog__footer">
-          <div className="ws-open-dialog__footer-info" title={selectionLabel}>{selectionLabel}</div>
+          {selectedEntries.length > 1 && !dirty ? <details className="ws-open-dialog__selection-list">
+            <summary>{selectionLabel}</summary>
+            <ul>{selectedEntries.map(entry => <li key={entry.absolutePath}>{entry.absolutePath}</li>)}</ul>
+          </details> : <div role="status" className="ws-open-dialog__footer-info" title={selectionLabel}>{selectionLabel}</div>}
           <div className="ws-open-dialog__footer-actions">
-            <button type="button" className="ws-open-dialog__btn" onClick={onCancel}>
-              {t(language, 'workspaceDialog.cancel')}
-            </button>
-            <button
-              type="button"
-              className="ws-open-dialog__btn ws-open-dialog__btn--primary"
-              disabled={!canConfirm}
-              onClick={() => {
-                if (!canConfirm) return;
-                if (selectedEntries.length && onSelectMany) onSelectMany(selectedEntries.map(entry => ({ path: entry.absolutePath, kind: entry.type })));
-                else if (selectedPath && selectedType) onSelect(selectedPath, selectedType);
-              }}
-            >
-              {t(language, selectionMode === 'file' ? 'reader.open' : allowsFiles
-                ? 'agent.attachment.attachSelected'
+            <Button onClick={onCancel}>{t(language, 'workspaceDialog.cancel')}</Button>
+            <Button variant="primary" disabled={!canConfirm} onClick={submit}>
+              {t(language, selectionMode === 'file' ? 'reader.open' : isAttachmentSelection
+                ? 'agent.attachment.attachSelected' : selectionMode === 'path' ? 'conversation.projectFolderDialog.select'
                 : 'workspaceDialog.openSelectedFolder')}
-            </button>
+            </Button>
           </div>
         </div>
       </div>

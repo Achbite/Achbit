@@ -57,7 +57,23 @@
   border-start-start-radius: var(--ac-radius-inner);
   background: var(--ac-sidebar);
 }
-.project-work-summary { gap: 5px; }
+.project-work-summary { gap: 5px; container-type: inline-size; }
+@container (max-width: 19rem) {
+  .project-work-summary__heading:lang(en) h2 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .project-work-summary__heading:lang(en) #project-work-open {
+    order: -1;
+    min-width: 0;
+    flex: 0 1 auto;
+    text-align: start;
+    white-space: normal;
+  }
+}
 .achbit-gui-shell:has(.project-rail-expanded):not(:has(.local-agent--reading)) { grid-template-columns: minmax(0,1fr) min(37%,29rem); }
 @media (min-width: 1121px) {
   .project-rail-expanded { position: relative; }

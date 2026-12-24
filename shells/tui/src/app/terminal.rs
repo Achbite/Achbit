@@ -14,7 +14,8 @@ impl TuiApp {
     }
     pub fn pasted(&mut self, s: &str) {
         self.interrupt_key.disarm();
-        if self.approval_menu.open()
+        if self.turn_selection.get().is_some()
+            || self.approval_menu.open()
             || self.appearance.picker.is_some()
             || self.input.search_query().is_some()
             || self.agent_picker_open()
@@ -91,6 +92,15 @@ impl TuiApp {
                 self.input.stop_search()
             } else {
                 self.input.key(key, width);
+            }
+            return true;
+        }
+        if self.turn_selection.get().is_some() {
+            if ctrl_c {
+                self.interrupt_key.disarm();
+                self.turn_selection.set(None);
+            } else if key.modifiers.is_empty() {
+                self.turn_key(key.code);
             }
             return true;
         }
@@ -228,6 +238,10 @@ impl TuiApp {
                 _ => {}
             }
         }
+        if matches!(key.code, K::F(3) | K::F(6)) && key.modifiers.is_empty() {
+            self.turn_key(key.code);
+            return true;
+        }
         if key.code == K::F(4) && key.modifiers.is_empty() {
             self.appearance.picker = Some(self.appearance.pet);
             return true;
@@ -268,5 +282,60 @@ impl TuiApp {
             _ => {}
         }
         true
+    }
+}
+
+impl TuiApp {
+    pub fn turn_click(&mut self, column: u16, row: u16) {
+        let view = self.renderer.turn_navigation.get();
+        if let Some(key) = view.click(column, row) {
+            self.turn_key(key);
+        } else if let Some(index) = view.item(column, row) {
+            self.jump_to_turn(index);
+        } else {
+            self.turn_selection.set(None);
+        }
+    }
+
+    fn jump_to_turn(&mut self, index: usize) {
+        if let Some(row) = self.renderer.turn_row(index) {
+            self.transcript_scroll
+                .set((row < self.transcript_scroll_max.get()).then_some(row));
+        }
+        self.turn_selection.set(None);
+    }
+
+    pub(super) fn turn_key(&mut self, key: K) {
+        let view = self.renderer.turn_navigation.get();
+        if view.count == 0 && !(key == K::F(6) && view.detached) {
+            return;
+        }
+        let selected = self.turn_selection.get();
+        match key {
+            K::F(3) => self
+                .turn_selection
+                .set(selected.is_none().then_some(view.current)),
+            K::F(6) => {
+                self.transcript_scroll.set(None);
+                self.turn_selection.set(None);
+            }
+            K::Esc => self.turn_selection.set(None),
+            _ => {
+                if let Some(index) = selected {
+                    let page = usize::from(view.menu.height).max(1);
+                    let next = match key {
+                        K::Enter => return self.jump_to_turn(index),
+                        K::Up => index.saturating_sub(1),
+                        K::Down => index + 1,
+                        K::PageUp => index.saturating_sub(page),
+                        K::PageDown => index + page,
+                        K::Home => 0,
+                        K::End => view.count - 1,
+                        _ => return,
+                    };
+                    self.turn_selection.set(Some(next.min(view.count - 1)));
+                }
+            }
+        }
     }
 }

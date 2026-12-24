@@ -2,9 +2,7 @@
 use crate::prelude::*;
 use crate::*;
 use achbit_host_connection::installation::Installation;
-use achbit_kernel_abi::{
-    HostProcessIdentity, HostQuitStatus, HostShutdownReceipt, HOST_SHUTDOWN_OWNER,
-};
+use achbit_kernel_abi::{HostProcessIdentity, HostQuitStatus};
 use axum::{extract::Request, middleware::Next};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
@@ -12,7 +10,7 @@ use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 struct Prepared {
     token: u64,
     manual: bool,
-    _guard: OwnedRwLockWriteGuard<()>,
+    guard: OwnedRwLockWriteGuard<()>,
 }
 
 pub(crate) struct Updates {
@@ -171,15 +169,16 @@ async fn handle(host: &HostState, request: UpdateRequest) -> Result<Value, Strin
                 .map_err(|_| "Update state lock poisoned")? = Some(Prepared {
                 token,
                 manual: request.manual,
-                _guard: guard,
+                guard,
             });
             let watched = host.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 if let Err(error) = watched.updates.abort(token) {
                     eprintln!("update preparation recovery failed: {error}");
-                    shutdown_owned_host_resources(&watched).await;
-                    request_host_shutdown();
+                    if crate::host_lifecycle::begin_host_shutdown() {
+                        finish_host_shutdown(watched, false).await;
+                    }
                 }
             });
             Ok(json!({"prepared":true,"token":token}))
@@ -201,21 +200,7 @@ async fn handle(host: &HostState, request: UpdateRequest) -> Result<Value, Strin
                 }
                 slot.take().ok_or("Host has not prepared an update")?
             };
-            let cleanup_complete =
-                crate::host_shutdown::shutdown_owned_host_resources_with_cancellation(
-                    host,
-                    prepared.manual,
-                )
-                .await;
-            request_host_shutdown();
-            drop(prepared);
-            Ok(serde_json::to_value(HostShutdownReceipt {
-                accepted: true,
-                owner: HOST_SHUTDOWN_OWNER.into(),
-                identity: host_process_identity().clone(),
-                cleanup_complete,
-            })
-            .map_err(|error| error.to_string())?)
+            commit_host_shutdown(host.clone(), prepared.manual, Some(prepared.guard)).await
         }
         _ => Err("Unknown update action".into()),
     }

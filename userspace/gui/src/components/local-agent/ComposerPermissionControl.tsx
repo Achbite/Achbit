@@ -55,7 +55,7 @@ export function ComposerPermissionControl({ language, composer }: { language: Ui
     const place = () => {
       const anchor = permissionControlRef.current?.getBoundingClientRect();
       if (!anchor) return;
-      const width = Math.min(380, window.innerWidth - 24);
+      const width = Math.min(366, window.innerWidth - 24);
       const above = anchor.top >= window.innerHeight - anchor.bottom;
       setPosition({ width, left: Math.max(12, Math.min(anchor.left, window.innerWidth - width - 12)),
         ...(above ? { bottom: window.innerHeight - anchor.top + 8, top: 'auto', maxHeight: Math.max(80, anchor.top - 20) }
@@ -128,7 +128,6 @@ export function ComposerPermissionControl({ language, composer }: { language: Ui
         </div>)}
       </div> : page === 'details' ? <>
         {(['access', 'workflow'] as const).map(group => <section key={group} aria-label={t(language, `agent.permission.${group}`)}>
-          <div className="local-agent__permission-group"><strong>{t(language, `agent.permission.${group}`)}</strong></div>
           {group === 'access' && <div className="local-agent__permission-invariant"><span>{t(language, 'agent.permission.workspaceRead')}</span><strong>{t(language, 'agent.permission.workspaceReadAllowed')}</strong></div>}
           {groups[group].map(row => <label key={row.key} className="local-agent__permission-row">
             <span>{t(language, row.label)}</span>

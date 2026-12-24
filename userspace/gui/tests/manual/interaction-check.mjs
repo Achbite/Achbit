@@ -83,17 +83,17 @@ try {
       if (task) { pending.delete(value.id); clearTimeout(task.timer); value.error ? task.reject(Error(JSON.stringify(value.error))) : task.resolve(value.result); }
     } else listeners.get(value.sessionId + ':' + value.method)?.(value.params);
   });
-  const call = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
-    const requestId = ++id, timer = setTimeout(() => { pending.delete(requestId); reject(Error(method + ' deadline')); }, 20_000);
+  const call = (method, params = {}, sessionId, timeout = 20_000) => new Promise((resolve, reject) => {
+    const requestId = ++id, timer = setTimeout(() => { pending.delete(requestId); reject(Error(method + ' deadline')); }, timeout);
     pending.set(requestId, { resolve, reject, timer }); ws.send(JSON.stringify({ id: requestId, method, params, sessionId }));
   });
   const { targetId } = await call('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
-  const cmd = (method, params) => call(method, params, sessionId);
+  const cmd = (method, params, timeout) => call(method, params, sessionId, timeout);
   await cmd('Page.enable'); await cmd('Runtime.enable');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false });
-  const evaluate = async expression => {
-    const value = await cmd('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  const evaluate = async (expression, timeout) => {
+    const value = await cmd('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, timeout);
     if (value.exceptionDetails) throw Error(value.exceptionDetails.exception?.description ?? value.exceptionDetails.text);
     return value.result.value;
   };
@@ -119,7 +119,13 @@ try {
     await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key, code, modifiers, text, windowsVirtualKeyCode: keyCodes[key] ?? 0 });
     await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key, code, modifiers }); await frame();
   };
-  const type = async (selector, text) => { await click(selector); await key('a', 'KeyA', 2); await cmd('Input.insertText', { text }); await frame(); };
+  const selectAll = async () => {
+    if (process.platform !== 'darwin') return key('a', 'KeyA', 2);
+    // CDP bypasses AppKit's key bindings. Deliver the native editing command too.
+    await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: 4, commands: ['selectAll'] });
+    await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA' });
+  };
+  const type = async (selector, text) => { await click(selector); await selectAll(); await cmd('Input.insertText', { text }); await frame(); };
   const record = async (name, actual, pass) => {
     results.push({ name, actual, pass }); await writeFile(join(out, 'results.json'), JSON.stringify(results, null, 2));
     const image = await cmd('Page.captureScreenshot', { format: 'png' }); await writeFile(join(out, name + '.png'), Buffer.from(image.data, 'base64'));
@@ -149,39 +155,144 @@ try {
     listeners.set(event, listener);
     return () => listeners.delete(event);
   };
-  const controls = { navigate, evaluate, cmd, until, frame, frameContent, click, key, record, onFileChooser };
+  const controls = { navigate, evaluate, cmd, until, frame, frameContent, click, key, selectAll, record, onFileChooser };
   async function checkReasoningSliderReopen() {
     const trigger = '.achbit-session-model__selector';
     for (const control of ['default', 'segments']) {
       await navigate('model-panel', control === 'default' ? {} : { control });
+      await evaluate(`document.addEventListener('transitionstart', event => {
+        if (event.target.matches('.achbit-session-model__menu') && event.propertyName === 'opacity')
+          window.modelEntering = true;
+      })`);
       await click(trigger);
+      await until("getComputedStyle(document.querySelector('.achbit-session-model__menu')).opacity === '1'");
       const result = await evaluate(`({
+        entered: window.modelEntering === true,
         range: !!document.querySelector('.achbit-reasoning-slider input[type=range]'),
         buttons: document.querySelectorAll('.achbit-session-model__efforts [role=radio]').length,
         checked: document.querySelectorAll('.achbit-session-model__efforts [aria-checked=true]').length,
         effort: window.__modelPanel.snapshot().effort, writes: window.__modelPanel.snapshot().writes.length
       })`);
       const valid = control === 'default' ? result.range && !result.buttons : !result.range && result.buttons === 3 && result.checked === 1;
-      await record('reasoning-composer-' + control, result, valid && result.effort === 'high' && result.writes === 0);
+      await record('reasoning-composer-' + control, result, result.entered && valid && result.effort === 'high' && result.writes === 0);
     }
     for (const effort of ['high', 'max']) {
       await navigate('model-panel', { control: 'slider' });
       await click(trigger);
       if (effort === 'max') {
-        await evaluate("document.querySelector('.achbit-reasoning-slider input').focus()");
+        await evaluate(`(() => {
+          window.sliderImpacts = 0;
+          document.addEventListener('animationstart', event => {
+            if (event.animationName === 'achbit-reasoning-splash') window.sliderImpacts++;
+          });
+          document.querySelector('.achbit-reasoning-slider input').focus();
+        })()`);
         await key('End');
+        await until('window.sliderImpacts === 1');
       }
       await until(`window.__modelPanel.snapshot().effort === '${effort}'`);
       const layer = effort === 'max' ? '[data-energized]' : '[data-flowing]';
       const rates = `document.querySelector('.achbit-reasoning-slider${layer}')?.getAnimations({subtree:true}).map(animation => animation.playbackRate)`;
       await click('.achbit-session-model__subagents');
       await until(`${rates}?.some(rate => rate > 0 && rate < 1)`);
+      const reversal = await evaluate(`(async () => {
+        const panel = document.querySelector('.achbit-session-model__menu');
+        const button = document.querySelector('.achbit-session-model__selector');
+        const track = panel.querySelector('.achbit-reasoning-slider');
+        const motion = track.getAnimations({subtree:true}).find(a => a.playbackRate > 0 && a.playbackRate < 1);
+        const before = motion.currentTime;
+        button.click();
+        await new Promise(requestAnimationFrame);
+        const closing = panel.inert;
+        button.click();
+        await new Promise(requestAnimationFrame);
+        return { closing, resumed: panel.isConnected && !panel.inert &&
+          track.getAnimations({subtree:true}).includes(motion) && motion.currentTime > before };
+      })()`);
+      await record('reasoning-slider-reverse-' + effort, reversal, reversal.closing && reversal.resumed);
       await click(trigger);
+      await until("!document.querySelector('.achbit-session-model__menu')");
       await click(trigger);
       const reopenedRates = await evaluate(rates);
       const writes = await evaluate("window.__modelPanel.snapshot().writes.filter(write => write.type === 'session.subagent-settings.set').length");
       await record('reasoning-slider-reopen-' + effort, { reopenedRates, writes },
         reopenedRates?.length > 0 && reopenedRates.every(rate => rate === 1) && writes === 1);
+      const beforeClose = await evaluate(`(async () => {
+        const panel = document.querySelector('.achbit-session-model__menu');
+        await Promise.all(panel.getAnimations().map(a => a.finished));
+        const track = panel.querySelector('.achbit-reasoning-slider');
+        const motion = track.getAnimations({subtree:true}).find(a => a instanceof CSSAnimation);
+        document.addEventListener('pointerdown', () => {
+          const start = motion.currentTime;
+          const exit = window.modelExit = { dismissed: true, fading: false, continued: true };
+          requestAnimationFrame(function sample() {
+            if (!panel.isConnected) return;
+            const style = getComputedStyle(panel);
+            exit.dismissed &&= panel.inert && style.pointerEvents === 'none' &&
+              document.querySelector('.achbit-session-model__selector').getAttribute('aria-expanded') === 'false';
+            if (+style.opacity > 0 && +style.opacity < 1) {
+              exit.fading = true;
+              exit.continued &&= track.isConnected && motion.currentTime > start && motion.playbackRate === 1;
+            }
+            requestAnimationFrame(sample);
+          });
+        }, { once: true });
+        return window.__modelPanel.snapshot().writes.length;
+      })()`);
+      await click('.fixture-main');
+      await until("!document.querySelector('.achbit-session-model__menu')");
+      const outside = await evaluate('({ ...window.modelExit, writes: window.__modelPanel.snapshot().writes.length })');
+      await record('reasoning-slider-outside-' + effort, outside,
+        outside.dismissed && outside.fading && outside.continued && outside.writes === beforeClose);
+      await click(trigger);
+      if (effort !== 'max') continue;
+      // Follow the same visible stars, so fading between two unrelated animations cannot pass.
+      const motion = await evaluate(`(async () => {
+        const field = document.querySelector('.achbit-reasoning-slider__idle');
+        const toggle = document.querySelector('.achbit-session-model__subagents');
+        const stars = [...field.querySelectorAll('i')];
+        const positions = () => stars.map(star => star.getBoundingClientRect().left);
+        const orbitWidth = stars[0].parentElement.getBoundingClientRect().width;
+        const meanGap = orbitWidth / stars.length;
+        // Check the spacing along the flight path independently of each star's local drift.
+        const starts = stars.map(star => star.parentElement.getBoundingClientRect().left).sort((a, b) => a - b);
+        const gaps = starts.map((x, i) => (starts[i + 1] ?? starts[0] + orbitWidth) - x);
+        const gapRange = (Math.max(...gaps) - Math.min(...gaps)) / meanGap;
+        let maxGap = 0;
+        const samples = [];
+        let visible = true;
+        for (const enabled of [false, true]) {
+          toggle.click();
+          const start = performance.now();
+          let last = start, previous = positions();
+          const speeds = [];
+          while (last - start < 1400) {
+            await new Promise(requestAnimationFrame);
+            const now = performance.now();
+            visible &&= stars.every(star => star.isConnected) && getComputedStyle(field).opacity === '1';
+            if (now - last < 100) continue;
+            const next = positions();
+            // Include the gap across the loop seam, even when it sits behind the thumb.
+            const ordered = [...next].sort((a, b) => a - b);
+            ordered.push(ordered[0] + orbitWidth);
+            for (let i = 1; i < ordered.length; i++) maxGap = Math.max(maxGap, ordered[i] - ordered[i - 1]);
+            const speedsPx = next.map((x, i) => (previous[i] - x) * 1000 / (now - last)).sort((a,b) => a-b);
+            speeds.push(Math.round(speedsPx[Math.floor(stars.length / 2)]));
+            previous = next;
+            last = now;
+          }
+          samples.push(enabled ? speeds : speeds.reverse());
+        }
+        return { visible, samples, meanGap, maxGap, gapRange, orbitWidth, impacts: window.sliderImpacts };
+      })()`);
+      await record('reasoning-slider-star-spacing', { meanGap: motion.meanGap, maxGap: motion.maxGap },
+        motion.meanGap > 0 && motion.maxGap <= motion.meanGap * 2);
+      await record('reasoning-slider-spacing-variation', { gapRange: motion.gapRange }, motion.gapRange > 0.4 && motion.gapRange < 1);
+      const peakSpeeds = motion.samples.map(speeds => speeds.at(-1));
+      await record('reasoning-slider-peak-speed', { peakSpeeds }, peakSpeeds.every(speed => speed < motion.orbitWidth * 0.85));
+      await record('reasoning-slider-continuous-motion', motion, motion.visible && motion.impacts === 1 &&
+        motion.samples.every(speeds => Math.abs(speeds[0]) < 35 && speeds.at(-1) > 200 &&
+          speeds.filter(speed => speed > 35 && speed < 200).length >= 2));
     }
   }
   async function completionChecks() {
@@ -342,7 +453,9 @@ try {
   const pasted = await evaluate(`(()=>{const input=document.querySelector('.local-agent__pasted-text textarea');const draft=JSON.parse(sessionStorage.getItem('achbit:composer:session:composer-preview')).pastedTexts[0];return {sameNode:input===window.__oldTextarea,oldConnected:window.__oldTextarea.isConnected,focusRetained:document.activeElement===input,edited:input.value.includes('XY'),inputId:draft.inputId,viewId:draft.viewId}})()`);
   await record('pasted-text-identity', pasted, pasted.sameNode && pasted.oldConnected && pasted.focusRetained && pasted.edited && pasted.inputId !== draftId && pasted.viewId === draftId);
   await click('[data-ui-action="composer.controls.attachments"]');
+  await until(`document.querySelector('[data-ui-action="composer.controls.attachments"][aria-expanded=true]') && document.querySelector(".local-agent__attachment-menu[role=menu]")?.getBoundingClientRect().width`);
   await key('Escape');
+  await until('!document.querySelector(".local-agent__attachment-menu[role=menu]")');
   const menu = await evaluate(`(()=>{const trigger=document.querySelector('[data-ui-action="composer.controls.attachments"]');return {expanded:trigger.getAttribute('aria-expanded'),focusReturned:document.activeElement===trigger,focusVisible:trigger.matches(':focus-visible')}})()`);
   await record('attachment-menu-escape', menu, menu.expanded === 'false' && !menu.focusVisible);
   await navigate('approval-model');
@@ -377,16 +490,23 @@ try {
     const cancel=actions.find(b=>b.getClientRects().length && ['取消','Cancel'].includes(b.textContent.trim()));
     if (!cancel) throw Error('Visible Cancel action missing from the model editor'); cancel.focus(); })()`);
   await key('Tab', 'Tab', 8);
-  const staticHelp = await evaluate(`(() => {
+  const draftActions = await evaluate(`(() => {
     const actions = document.querySelector('dialog[open] .model-editor .model-actions');
-    const description = actions.querySelector('.settings-field__description');
     return { focusRetained: document.activeElement === actions.querySelector('[role=switch]'),
-      visible: !!description?.getClientRects().length, text: description?.innerText };
+      hasTestHint: !!actions.querySelector('.settings-field__description') };
   })()`);
-  await record('model-picker-static-help', staticHelp, staticHelp.focusRetained && staticHelp.visible
-    && ['发送一次测试请求，计入用量', 'Send one test request that counts towards usage'].includes(staticHelp.text));
   await key('Escape');
   await until('!document.querySelector("dialog[open]")');
+  // Only saved models can send a billable probe. Verify its description beside that action.
+  const staticHelp = await evaluate(`(() => {
+    const description = document.querySelector('.model-editor[open] .model-actions .settings-field__description');
+    return { visible: !!description?.getClientRects().length, text: description?.innerText,
+      besideTest: description?.previousElementSibling?.matches('button:enabled') &&
+        ['探测', 'Test'].includes(description.previousElementSibling.textContent.trim()) };
+  })()`);
+  await record('model-picker-static-help', { ...draftActions, ...staticHelp }, draftActions.focusRetained &&
+    !draftActions.hasTestHint && staticHelp.visible && staticHelp.besideTest &&
+    ['发送一次测试请求，计入用量', 'Send one test request that counts towards usage'].includes(staticHelp.text));
   await navigate('approval-model', { dialogHelp: 1 });
   await click('#open-help');
   const hintSelector = 'dialog[open] #dialog-help';
@@ -429,16 +549,22 @@ try {
   const open = async mode => { await navigate('path-picker'); await click('#open-' + mode); await until('window.__sharedControlsAudit.observe().address==="/audit/A" && !window.__sharedControlsAudit.snapshot().requests.some(x=>x.status==="pending")'); await frame(); };
   const go = async path => { await type('.ws-open-dialog__address', path); await key('Enter'); await frame(); };
   await open('directory'); await go('/audit/missing/child'); await until('Boolean(window.__sharedControlsAudit.observe().error)');
-  const failed = await evaluate('window.__sharedControlsAudit.check()'); await click('.ws-open-dialog__btn--primary');
+  const failed = await evaluate('window.__sharedControlsAudit.check()'); await click('.ws-open-dialog__footer-actions button[data-variant="primary"]');
   const failedAfter = await evaluate('window.__sharedControlsAudit.snapshot()');
   await record('failed-navigation', { before: failed, after: failedAfter }, failed.dom.confirmDisabled && failedAfter.confirmations.length === 0);
   await open('directory'); await go('/audit/slow-B');
-  const waiting = await evaluate('window.__sharedControlsAudit.check()'); await click('.ws-open-dialog__btn--primary');
+  const waiting = await evaluate('window.__sharedControlsAudit.check()'); await click('.ws-open-dialog__footer-actions button[data-variant="primary"]');
   const waitingAfter = await evaluate('window.__sharedControlsAudit.snapshot()');
   await record('pending-navigation', { before: waiting, after: waitingAfter }, waiting.dom.confirmDisabled && waitingAfter.confirmations.length === 0);
   await go('/audit/C'); await until('!window.__sharedControlsAudit.snapshot().requests.some(x=>x.path==="/audit/C"&&x.status==="pending")');
   await evaluate(`(()=>{const row=window.__sharedControlsAudit.snapshot().requests.find(x=>x.path==='/audit/slow-B'&&x.status==='pending');window.__sharedControlsAudit.release(row.id)})()`); await frame();
   const race = await evaluate('window.__sharedControlsAudit.check()'); await record('latest-navigation-wins', race, race.dom.address === '/audit/C');
+  await open('directory'); await go('/audit/slow-B');
+  await type('.ws-open-dialog__address', '/audit/draft');
+  await evaluate("window.__sharedControlsAudit.release(window.__sharedControlsAudit.snapshot().requests.find(x => x.status === 'pending').id)");
+  await until('document.querySelector(".ws-open-dialog__entry")');
+  const draft = await evaluate('window.__sharedControlsAudit.observe()');
+  await record('preserve-unsubmitted-address', draft, draft.address === '/audit/draft' && draft.confirmDisabled);
   await open('file'); const focus = [];
   for (let index = 0; index < 18; index++) {
     await key('Tab'); const item = await evaluate('window.__sharedControlsAudit.observe().activeElement'); focus.push(item);

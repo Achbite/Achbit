@@ -144,7 +144,7 @@ export async function checkDisplayPlugins({navigate, evaluate, until, record, cl
   await until(`document.querySelector('.plugin-import .settings-actions button:last-child')`);
   await click('.plugin-import .settings-actions button:last-child');
   await until(`!document.querySelector('.plugin-import')`);
-  const remove = row('b') + ' .plugin-manager__detail .settings-actions button[data-variant=danger]';
+  const remove = row('b') + ' .plugin-manager__detail .settings-actions button[data-variant=danger-ghost]';
   const dialog = 'dialog[open] .achbit-gui-text-dialog footer';
   await evaluate(`document.querySelector('${remove}').focus()`);
   await key('Enter');

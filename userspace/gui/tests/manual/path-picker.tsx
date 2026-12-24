@@ -47,7 +47,7 @@ window.fetch = async (input, init) => {
 };
 function observe() {
   const dialog = document.querySelector<HTMLDialogElement>('dialog.ws-open-dialog__backdrop');
-  const confirm = dialog?.querySelector<HTMLButtonElement>('.ws-open-dialog__btn--primary');
+  const confirm = dialog?.querySelector<HTMLButtonElement>('.ws-open-dialog__footer-actions button[data-variant="primary"]');
   const active = document.activeElement;
   return { dialogOpen: dialog?.open ?? false,
     address: dialog?.querySelector<HTMLInputElement>('.ws-open-dialog__address')?.value ?? null,

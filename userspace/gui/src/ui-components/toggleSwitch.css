@@ -4,5 +4,9 @@
 .settings-switch > span::after { content:''; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:var(--ac-muted); transition:transform 120ms; }
 .settings-switch > input:checked + span { background:var(--ac-foreground); }
 .settings-switch > input:checked + span::after { transform:translateX(12px); background:var(--ac-surface); }
+.settings-switch > input:focus-visible + span { outline:2px solid var(--ac-focus-ring); outline-offset:-2px; }
+@media (forced-colors: active) {
+  .settings-switch > input:focus-visible + span { outline-color:Highlight; outline-offset:2px; }
+}
 .settings-switch > input:disabled { cursor:default; }
 .settings-switch > input:disabled + span { opacity:.45; }

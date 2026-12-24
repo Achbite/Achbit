@@ -60,10 +60,15 @@ export async function checkWorkbenchScrollbarOwners(controls) {
   const seam = await evaluate(`(() => {
     const handle = ${divider}, list = document.querySelector('#achbit-navigation-content');
     const pane = handle.parentElement.getBoundingClientRect(), grip = handle.getBoundingClientRect();
-    return { gap: pane.right - list.getBoundingClientRect().right, grip: grip.width,
+    const bounds = list.getBoundingClientRect();
+    const y = bounds.top + bounds.height / 2;
+    return { gap: pane.right - bounds.right, grip: grip.width,
+      lastColumn: list.contains(document.elementFromPoint(Math.round(bounds.right) - 1, y)),
+      firstColumn: handle.contains(document.elementFromPoint(Math.round(grip.left), y)),
       lineInset: parseFloat(getComputedStyle(handle, '::before').right), edge: pane.right - grip.right };
   })()`);
-  const adjacent = seam.grip > 0 && seam.gap <= 6.5 && Math.abs(seam.gap - seam.grip) < .5 && seam.lineInset === 0 && seam.edge === 0;
+  const adjacent = seam.grip > 0 && seam.gap <= 6.5 && Math.abs(seam.gap - seam.grip) < .5
+    && seam.lineInset === 0 && seam.edge === 0 && seam.lastColumn && seam.firstColumn;
   await controls.record('navigation-edge-alignment', seam, adjacent);
   assert.ok(adjacent, 'the desktop grip separates the scrollbar from a line on the pane seam');
   const width = () => evaluate(`Number(${divider}.getAttribute('aria-valuenow'))`);

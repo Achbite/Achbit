@@ -38,6 +38,12 @@ const table = '| 项目 | 状态 | 说明 | 数量 | 中文 | 公式 | 图标 | 
 const code = fence + 'typescript\n' + Array.from({ length: 45 }, (_, i) => 'const value' + i + ' = "中文代码，第 ' + (i + 1) + ' 行";').join('\n') + '\n' + fence;
 const sourceImage = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="360" height="120"><rect width="360" height="120" fill="#1466bb"/><text x="20" y="70" fill="white" font-size="28">Original image</text></svg>');
 const virtualizer = new ConversationVirtualizer(new Map(), () => {});
+function wideTable() {
+  const columns = Array.from({length: 128}, (_, i) => 'Column' + (i + 1));
+  const row = (cells: string[]) => '| ' + cells.join(' | ') + ' |';
+  return [row(columns), row(columns.map(() => '---')),
+    ...Array.from({length: 20}, (_, i) => row([i ? 'START' : '**' + 'A'.repeat(3072) + '**', ...columns.slice(1, -1), 'LAST']))].join('\n');
+}
 function Fixture() {
   const [previewKey, setPreviewKey] = useState(0);
   const [dark, setDark] = useState(false);
@@ -107,7 +113,8 @@ function ReplyFixture({stress}: {stress: boolean}) {
   </main>;
 }
 const params = new URLSearchParams(location.search);
-createRoot(document.getElementById('root')!).render(params.has('boundaries') ? <BoundaryFixture />
+createRoot(document.getElementById('root')!).render(params.has('wide') ? <section id="table"><MarkdownContent>{wideTable()}</MarkdownContent></section>
+  : params.has('boundaries') ? <BoundaryFixture />
   : params.has('replies') ? <ReplyFixture stress={params.get('replies') === 'stress'}/> : <Fixture />);
 
 async function until<T>(read: () => T | null | undefined | false): Promise<T> {
@@ -140,7 +147,9 @@ async function save(selector: string) {
   bitmap.close();
   return { filename: file.filename, size: file.blob.size, type: file.blob.type, ...dimensions };
 }
-Object.assign(window, { imageExportFixture: { saved, sourceImage, async run() {
+Object.assign(window, { imageExportFixture: { saved, sourceImage,
+  waitForTableExport: () => until(() => saved.length > 0 || !!document.querySelector('#table [role=alert]')),
+  async run() {
   if (!capture) throw new Error('Use capture mode for automated assertions; ordinary mode uses the actual save dialog.');
   const table = await until(() => document.querySelector<HTMLTableElement>('#table table'));
   const viewport = table.parentElement!;

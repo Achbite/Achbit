@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
 
+export function waitForNavigationLayout(evaluate) {
+  // Desktop animates the grid. On narrow windows the drawer itself changes width.
+  return evaluate(`Promise.all(Array.from(document.querySelectorAll('.achbit-gui-workbench, .achbit-gui-navigation-body'))
+    .flatMap(el => el.getAnimations().map(animation => animation.finished))).then(() => true)`);
+}
+
 // Real workbench: session navigation yields the whole surface to settings and returns unchanged.
 export async function checkNavigationRail({ navigate, cmd, evaluate, until, click, key, type, frame, record }) {
   const q = s => `document.querySelector(${JSON.stringify(s)})`;
@@ -18,7 +24,7 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   const anchors = async () => Promise.all([toggle, back, forward, gear+' svg', fresh+' svg'].map(point));
   const opened = () => evaluate(q(toggle)+`.getAttribute('aria-expanded')==='true'`);
   const hit = s => evaluate(`(()=>{const e=${q(s)},r=e.getBoundingClientRect();return !!r.width&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`);
-  const settled = () => until("document.querySelector('.achbit-gui-workbench').getAnimations().length === 0");
+  const settled = () => waitForNavigationLayout(evaluate);
   const checkCycle = async n => {
     await settled();
     const before = await anchors(), start = await opened();
@@ -126,8 +132,8 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await type(input, '保留这段导航草稿'); await evaluate(`void(window.draftNode=${q(input)})`);
   const pill = () => evaluate(`(()=>{const b=${q(gear)},g=b.querySelector('svg'),l=b.querySelector('span'),r=b.getBoundingClientRect(),i=g.getBoundingClientRect(),s=l.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,glyph:i.width,font:parseFloat(getComputedStyle(l).fontSize),labelInButton:s.width>0&&s.left>=r.left&&s.right<=r.right,edgeHit:b.contains(document.elementFromPoint(r.right-4,r.y+r.height/2)),radius:parseFloat(getComputedStyle(b).borderTopLeftRadius),fill:getComputedStyle(b).backgroundColor}})()`);
   const expandedPill=await pill();
-  assert.ok(Math.abs(expandedPill.height-38.4)<.05 && Math.abs(expandedPill.glyph-20.4)<.05 && Math.abs(expandedPill.font-15.6)<.05);
-  assert.ok(expandedPill.width>expandedPill.height && expandedPill.radius>=expandedPill.height/2 && expandedPill.labelInButton && expandedPill.edgeHit);
+  assert.deepEqual([expandedPill.height, expandedPill.glyph, expandedPill.font, expandedPill.radius], [36, 17, 14, 9]);
+  assert.ok(expandedPill.width>expandedPill.height && expandedPill.labelInButton && expandedPill.edgeHit);
   assert.equal(expandedPill.fill,'rgba(0, 0, 0, 0)', 'the full settings target has no inactive fill');
   const points=await checkCycle(4);
   await evaluate(q(directory)+'.scrollTop=180'); await frame(); assert.ok(await evaluate(q(directory)+'.scrollTop')>0);
@@ -176,11 +182,11 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await metrics(390,730); assert.equal(await opened(),false); await evaluate(q(toggle)+'.focus()'); await key('Enter');
   assert.equal(await evaluate(q('.achbit-gui-shell')+'.inert'),true); await key('Escape'); assert.equal(await opened(),false);
   await click(toggle); await click('.achbit-gui-navigation-backdrop'); assert.equal(await opened(),false);
-  await click(toggle); assert.notEqual(await background('.achbit-gui-navigation-body'), 'rgba(0, 0, 0, 0)');
+  await click(toggle); await settled(); assert.notEqual(await background('.achbit-gui-navigation-body'), 'rgba(0, 0, 0, 0)');
   await record('navigation-drawer',{readerAnchors,width:await evaluate(q('.achbit-gui-navigation-body')+'.clientWidth'),backgroundInert:await evaluate(q('.achbit-gui-shell')+'.inert')},await hit(gear)&&await hit(toggle));
   await click(other); await until(`window.echoFixture.selected()==='session:other'`); assert.equal(await opened(),false);
-  await click(gear); await until(q('.settings-nav-item')); assert.ok(await evaluate(q('.settings-body')+'.getBoundingClientRect().width')>275);
-  assert.ok(await fullSettings()); await click(close); await until('!'+q(settings)); await click(fresh); await until('window.echoFixture.selected()===null');
+  await settled(); await click(gear); await until(q('.settings-nav-item')); assert.ok(await evaluate(q('.settings-body')+'.getBoundingClientRect().width')>275);
+  assert.ok(await fullSettings()); await click(close); await until('!'+q(settings)); await settled(); await click(fresh); await until('window.echoFixture.selected()===null');
   assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth`),true);
   await metrics(1420); assert.equal(await opened(),false); // a drawer never changes the desktop choice
   await click(toggle);
@@ -211,9 +217,11 @@ function sidebarModeLayout() {
     return !!rect?.width && !!rect.height && element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
   };
   const brand = find('.achbit-gui-sidebar-brand .achbit-gui-brand');
-  const mark = bounds(brand?.querySelector('svg'));
   const group = find('.achbit-gui-sidebar-brand [role="radiogroup"]');
   const brandRect = bounds(brand), groupRect = bounds(group);
+  const header = find('.achbit-gui-sidebar-brand');
+  const style = getComputedStyle(header);
+  const available = bounds(header).width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   const rail = bounds(find('.achbit-gui-navigation-body'));
   const toggle = find('.achbit-gui-navigation-toggle');
   const readerTab = find('.reader-tab--active [role=tab]');
@@ -225,12 +233,12 @@ function sidebarModeLayout() {
     Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
   return {
     opened: toggle.getAttribute('aria-expanded') === 'true', gap: brandRect && groupRect ? groupRect.left - brandRect.right : null,
-    markWidth: mark?.width ?? 0, markHeight: mark?.height ?? 0,
-    markFits: !!(mark && brandRect && mark.left >= brandRect.left && mark.right <= brandRect.right),
-    railCenterOffset: mark && rail ? Math.abs(mark.left + mark.width / 2 - rail.left - rail.width / 2) : null,
-    groupHeight: groupRect?.height ?? 0,
-    centerOffset: mark && groupRect ? Math.abs(mark.y + mark.height / 2 - groupRect.y - groupRect.height / 2) : null,
-    sameRow: !!(brandRect && groupRect && Math.min(brandRect.bottom, groupRect.bottom) > Math.max(brandRect.top, groupRect.top)),
+    brandWidth: brandRect?.width ?? 0, brandText: brand?.textContent.trim(),
+    brandFits: !!(brandRect?.width && brandRect.height && rail && brandRect.left >= rail.left && brandRect.right <= rail.right
+      && brand.scrollWidth <= brand.clientWidth && !brand.querySelector('svg')),
+    centerOffset: brandRect && groupRect ? Math.abs(brandRect.y + brandRect.height / 2 - groupRect.y - groupRect.height / 2) : null,
+    available, belowBrand: !!(brandRect && groupRect && groupRect.top >= brandRect.bottom && Math.abs(groupRect.left-brandRect.left) <= 0.5),
+    groupFits: !!(groupRect?.width && rail && groupRect.left >= rail.left && groupRect.right <= rail.right),
     labels: group ? Array.from(group.querySelectorAll('label'), l => l.textContent.trim()) : [],
     optionsHit: !!group && [...group.querySelectorAll('input')].every(hit),
     groupsVisible: [...document.querySelectorAll('.project-collaboration-control [role=radiogroup]')].filter(g => !!bounds(g)?.width).length,
@@ -253,7 +261,7 @@ export async function checkSidebarMode({ navigate, cmd, evaluate, until, click, 
   const setOpen = async open => {
     if (await isOpen() !== open) await click(toggle);
     await frame();
-    await evaluate("Promise.all(document.querySelector('.achbit-gui-workbench').getAnimations().map(animation => animation.finished)).then(() => true)");
+    await waitForNavigationLayout(evaluate);
   };
   const geometry = () => evaluate(`(${sidebarModeLayout.toString()})()`);
   for (const language of ['zh-CN','en-US']) {
@@ -273,10 +281,7 @@ export async function checkSidebarMode({ navigate, cmd, evaluate, until, click, 
           await evaluate(`document.documentElement.dataset.achbitWindowChrome=${JSON.stringify(chrome)};document.querySelector('.window-controls').style.display=${chrome === 'custom' ? "''" : "'none'"}`);
           await setOpen(false);
           const folded = await geometry();
-          if (width > 744) {
-            assert.equal(folded.markWidth, 29);
-            assert.ok(folded.markFits && folded.railCenterOffset <= 0.5, JSON.stringify(folded));
-          }
+          if (width > 744) assert.equal(folded.brandWidth, 0, JSON.stringify(folded));
           assert.equal(folded.groupsVisible,0,JSON.stringify({width,scene,language,chrome,folded}));
           assert.ok(folded.toolbarHit && folded.windowHit && !folded.overflow && !folded.topbarModes, JSON.stringify(folded));
           if (scene === 'reader') assert.ok(folded.readerHit && folded.readerTabWidth>0,JSON.stringify({width,chrome,folded}));
@@ -285,10 +290,10 @@ export async function checkSidebarMode({ navigate, cmd, evaluate, until, click, 
           const expanded = await geometry();
           assert.equal(expanded.groupsVisible,1);
           assert.deepEqual(expanded.labels,labels);
-          assert.equal(expanded.markHeight,29);
-          assert.equal(expanded.groupHeight,expanded.markHeight);
-          assert.ok(expanded.centerOffset <= 0.5,JSON.stringify(expanded));
-          assert.ok(expanded.sameRow && expanded.gap>=0 && expanded.optionsHit && !expanded.overflow && !expanded.topbarModes,JSON.stringify(expanded));
+          assert.equal(expanded.brandText, 'Achbit');
+          const aligned = expanded.available <= 162 ? expanded.belowBrand : expanded.centerOffset <= 0.5 && expanded.gap >= 0;
+          assert.ok(expanded.brandFits && expanded.groupFits && aligned, JSON.stringify(expanded));
+          assert.ok(expanded.optionsHit && !expanded.overflow && !expanded.topbarModes, JSON.stringify(expanded));
           if (width>744 && scene==='reader') assert.ok(expanded.readerHit,JSON.stringify(expanded));
           if (width>744 && scene==='chat') assert.ok(expanded.titleWidth>0 && !expanded.titleOverlapsControls,JSON.stringify(expanded));
           if (scene === 'chat') {

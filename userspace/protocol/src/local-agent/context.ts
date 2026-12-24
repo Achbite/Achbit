@@ -120,6 +120,7 @@ interface ContextCompositionProjectionBase {
 }
 
 export interface ContextCompositionProjection extends ContextCompositionProjectionBase {
+  outputAudience?: ContextCompositionMetadata['outputAudience'];
   kernelCatalogSnapshotRef?: string;
   dynamicInstructionBytes: number;
   messages: ContextCompositionMessage[];

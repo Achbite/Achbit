@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+
 // Exercise the separately built desktop document. Only the two shell actions are substituted.
 export async function checkCompletionWindow({ navigateEntry, evaluate, cmd, click, until, key, record }) {
   const { identifier } = await cmd('Page.addScriptToEvaluateOnNewDocument', {source: `window.reminderCalls=[];window.__TAURI__={core:{invoke:async(command,args)=>{window.reminderCalls.push([command,args]);if(window.failOpen&&command==='achbit_open_completion')throw Error('fixture_open_failed')}}};`});
@@ -363,7 +365,7 @@ async function checkModelSourceSelection({ evaluate, cmd, click, key, until, fra
         // Check the straight portions of all four painted edges, excluding only their rounded corners.
         for(let x=inset;x<w-inset;x++) if(![0,1,h-2,h-1].every(y=>matches(x,y)))return false;
         for(let y=inset;y<h-inset;y++) if(![0,1,2,w-3,w-2,w-1].every(x=>matches(x,y)))return false;
-        // Probe inside the padding, not at its boundary where the keyboard underline ends.
+        // Probe inside the padding as well as the edges.
         return [Math.floor(${state.padding[0]}/2),w-1-Math.floor(${state.padding[1]}/2)].every(x=>matches(x,h-3))})()`);
       return state;
     };
@@ -375,7 +377,17 @@ async function checkModelSourceSelection({ evaluate, cmd, click, key, until, fra
       fill:getComputedStyle(el).backgroundColor}})()`);
     await record('model-source-catalog-'+mode,{initial,row},correct(initial) && row.focused && row.checked && row.fill===initial.fill && row.name==='reference-large');
     await click(catalog); await key('Tab'); await key('Enter');
-    const switched = await surface(custom,catalog), keyboard = await evaluate(`document.activeElement===document.querySelector('${custom}') && document.activeElement.matches(':focus-visible') && !!document.querySelector('.model-picker-body.model-services:not([hidden])')`);
+    const keyboard = await evaluate(`(() => {
+      const el=document.querySelector('${custom}'), style=getComputedStyle(el);
+      return document.activeElement===el && el.matches(':focus-visible') && style.outlineStyle==='solid'
+        && parseFloat(style.outlineWidth)>=2 && parseFloat(style.outlineOffset)<0 && style.outlineColor!==style.backgroundColor
+        && !!document.querySelector('.model-picker-body.model-services:not([hidden])');
+    })()`);
+    // The inset focus ring intentionally paints over the selected surface. Inspect its entire fill after focus leaves.
+    await key('Tab');
+    const switched = await surface(custom,catalog);
+    await key('Tab','Tab',8);
+    assert.ok(await evaluate(`document.activeElement===document.querySelector('${custom}')`));
     await record('model-source-custom-'+mode,{switched,keyboard},correct(switched) && keyboard);
     if (mode==='light') {
       await cmd('Emulation.setEmulatedMedia',{features:[reduced,{name:'forced-colors',value:'active'}]}); await frame();

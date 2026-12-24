@@ -1,16 +1,22 @@
 .achbit-gui-left-rail {
-  --sidebar-ink: color-mix(in srgb, var(--ac-foreground) 80%, var(--ac-sidebar));
-  --sidebar-secondary: color-mix(in srgb, var(--ac-foreground) 61%, var(--ac-sidebar));
-  --sidebar-inset: 7px;
+  --sidebar-ink: color-mix(in srgb, var(--ac-foreground) 83%, var(--ac-sidebar));
+  --sidebar-secondary: var(--ac-muted);
+  --sidebar-inset: 9px;
+  --sidebar-end-padding: 6px;
   --sidebar-indent: 24px;
   display: flex;
   min-width: 0;
   min-height: 0;
   flex-direction: column;
-  gap: 9px;
+  gap: 12px;
   overflow: hidden;
   box-sizing: border-box;
-  padding: 12px 7px 0;
+  padding: 5px var(--sidebar-end-padding) 4px 8px;
+}
+
+:root[data-product='achbit-gui']:not([data-theme$='dark']) .achbit-gui-left-rail {
+  --ac-surface-hover: color-mix(in srgb, var(--ac-foreground) 4.5%, var(--ac-surface));
+  --ac-selection: color-mix(in srgb, var(--ac-foreground) 7.5%, var(--ac-surface));
 }
 
 .achbit-gui-sidebar-action,
@@ -37,19 +43,24 @@
 .achbit-gui-sidebar-footer__row { display: flex; align-items: center; height: 45px; padding-block-start: 1px; }
 /* One hit target for the gear and label. Opening settings leaves this surface; it is never a selected tab. */
 .achbit-gui-sidebar-footer .achbit-gui-sidebar-settings {
-  --settings-scale: 1.2;
-  --settings-diameter: calc(32px * var(--settings-scale));
-  display: inline-grid; grid-template-columns: var(--settings-diameter) auto; align-items: center;
-  justify-content: start; gap: 0; flex: 1; box-sizing: border-box;
-  min-width: var(--settings-diameter); height: var(--settings-diameter); min-height: var(--settings-diameter);
-  margin: 0; margin-inline-start: calc((32px - var(--settings-diameter)) / 2); padding: 0;
-  border: 0; border-radius: 999px; background: transparent;
-  color: var(--sidebar-ink); font-size: calc(var(--ac-font-label) * var(--settings-scale)); font-weight: var(--ac-weight-medium);
+  display: inline-grid;
+  grid-template-columns: 30px auto;
+  align-items: center;
+  justify-content: start;
+  gap: 2px;
+  flex: 1;
+  min-width: 32px;
+  height: 36px;
+  margin-inline-start: -3px;
+  padding: 0 3px;
+  color: var(--sidebar-ink);
+  font-size: var(--ac-font-body);
+  font-weight: var(--ac-weight-regular);
 }
-.achbit-gui-sidebar-settings > svg { justify-self: center; width: calc(17px * var(--settings-scale)); height: calc(17px * var(--settings-scale)); }
+.achbit-gui-sidebar-settings > svg { justify-self: center; width: 17px; height: 17px; stroke-width: 1.5; }
 .achbit-gui-sidebar-settings > span:not([hidden]) { padding-inline-end: 14px; }
 .achbit-gui-sidebar-settings.ac-button:focus-visible:not(:disabled) { background: transparent; }
-.achbit-gui-sidebar-settings.ac-button:hover:not(:disabled) { background: color-mix(in srgb, var(--ac-foreground) 12%, var(--ac-sidebar)); }
+.achbit-gui-sidebar-settings.ac-button:hover:not(:disabled) { background: var(--ac-selection); }
 .achbit-gui-sidebar-settings.ac-button:active:not(:disabled) { background: var(--ac-surface-active); }
 :root[data-product='achbit-gui'] .achbit-gui-sidebar-settings.ac-button:focus-visible, .achbit-gui-sidebar-settings.ac-button:focus-visible { outline: 2px solid var(--ac-focus-ring); outline-offset: -2px; }
 @media (forced-colors: active) { .achbit-gui-sidebar-footer .achbit-gui-sidebar-settings { border: 1px solid ButtonText; } }
@@ -81,21 +92,17 @@
 
 .achbit-gui-sidebar-action--primary:active:not(:disabled) { background: var(--ac-surface-active); }
 .achbit-gui-sidebar-action--primary {
-  min-height: 32px;
-  padding-inline: var(--sidebar-inset);
-  gap: 6px;
+  min-height: 33px;
+  padding-inline: 7px;
+  gap: 9px;
   border: 0;
-  border-radius: 11px;
+  border-radius: var(--ac-radius-control);
   justify-content: flex-start;
   color: var(--sidebar-ink);
-  font-weight: var(--ac-weight-medium);
+  font-weight: 450;
 }
-.achbit-gui-sidebar-action--primary > svg { width: 18px; height: 18px; }
-.achbit-gui-left-rail[data-collapsed] .achbit-gui-sidebar-brand {
-  grid-template-columns: var(--brand-mark-size);
-  justify-content: center;
-  padding-inline: 0;
-}
+.achbit-gui-sidebar-action--primary > svg { width: 17px; height: 17px; flex-basis: 17px; }
+.achbit-gui-left-rail[data-collapsed] { padding-inline-end: 5px; }
 .achbit-gui-left-rail [hidden] { display: none; }
 
 .achbit-gui-sidebar-section {
@@ -104,8 +111,8 @@
   min-height: 0;
   min-width: 0;
   /* Keep the vertical scrollbar on the rail edge while preserving the content inset. */
-  margin-inline-end: -7px;
-  padding-inline-end: 7px;
+  margin-inline-end: calc(-1 * var(--sidebar-end-padding));
+  padding-inline-end: var(--sidebar-end-padding);
   align-content: start;
   /* Rows truncate their labels, so this directory never scrolls sideways. */
   overflow-x: hidden;
@@ -121,13 +128,6 @@
 }
 @media (forced-colors: active) {
   .achbit-gui-sidebar-section[data-fade-end] { -webkit-mask-image: none; mask-image: none; }
-}
-
-.achbit-gui-sidebar-section__label {
-  padding: 0 10px 5px;
-  color: var(--ac-faint);
-  font-size: var(--ac-font-caption);
-  font-weight: var(--ac-weight-medium);
 }
 
 .achbit-gui-session-entry--active,

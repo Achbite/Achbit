@@ -8,13 +8,15 @@ import type { TextReview } from './textReview';
 type Review = (note: TextReview, anchor: HTMLElement) => void;
 export const PreviewReview = createContext<Review | null>(null);
 
-export function describeCheck(language: UiLanguage, report: PreviewCheck | null, scriptError: boolean) {
+export function describeCheck(language: UiLanguage, report: PreviewCheck | null, scriptError: boolean, summaryOnly = false) {
   const lines: string[] = [];
   if (scriptError) lines.push(t(language, 'preview.check.script'));
-  if (!report) return [...lines, t(language, 'preview.check.unavailable')];
+  if (!report) return scriptError && summaryOnly ? lines : [...lines, t(language, 'preview.check.unavailable')];
   const { width, height, checked, outside, obstructed, partial } = report;
-  lines.push(t(language, 'preview.check.size', { width, height }), t(language, 'preview.check.inside', { count: checked }));
-  if (obstructed) lines.push(t(language, 'preview.check.blocked', { count: obstructed }));
+  if (!summaryOnly) {
+    lines.push(t(language, 'preview.check.size', { width, height }), t(language, 'preview.check.inside', { count: checked }));
+  }
+  if (obstructed) lines.push(t(language, summaryOnly ? 'preview.check.obscured' : 'preview.check.blocked', { count: obstructed }));
   if (outside) lines.push(t(language, 'preview.check.outside', { count: outside }));
   if (partial) lines.push(t(language, 'preview.check.partial', { count: previewControlLimit }));
   return lines;
@@ -24,19 +26,21 @@ export function PreviewCheckSummary({ language, report, scriptError, artifactId,
   language: UiLanguage; report: PreviewCheck | null; scriptError: boolean; artifactId: string; finish(): void;
 }) {
   const annotate = useContext(PreviewReview);
-  const lines = describeCheck(language, report, scriptError);
+  // The menu shows only actionable findings. A requested annotation keeps the measurements.
+  const lines = describeCheck(language, report, scriptError, true);
+  if (!lines.length && !annotate) return null;
   const title = t(language, 'preview.check.title');
   return <div className="interactive-preview__checks" aria-label={title} role="group">
     {lines.map(line => <span key={line}>{line}</span>)}
-    {annotate && <Button size="compact" title={lines.join('\n')} onClick={event => {
+    {annotate && <Button size="compact" onClick={event => {
       const button = event.currentTarget;
       const location = button.closest<HTMLElement>('[data-message-id]')?.dataset.messageId;
       if (!location) return;
       // Only the explicit annotation action can put this summary in a draft.
       // Do not include script errors, authored content, or input values.
       annotate({ id: nextPanelId('excerpt'), source: 'message', location, title, comment: '',
-        excerpt: [`artifact://${artifactId}`, ...lines].join('\n') }, button);
+        excerpt: [`artifact://${artifactId}`, ...describeCheck(language, report, scriptError)].join('\n') }, button);
       finish();
-    }}><UiIcon name="compose" size={14} />{t(language, 'preview.check.note')}</Button>}
+    }}><UiIcon name="compose" size={14} />{t(language, lines.length ? 'preview.check.note' : 'preview.check.annotate')}</Button>}
   </div>;
 }

@@ -36,9 +36,7 @@ after(() => guiLoader?.close());
 
 export async function loadGuiModelStore(t) {
   // Each store case owns its module-level initialization and request lifecycle.
-  const loader = await createGuiLoader();
-  t.after(() => loader.close());
-  return (await loader.ssrLoadModule('/src/state/localAgentStore.ts')).useLocalAgentStore;
+  return (await loadGuiModule(t, '/src/state/localAgentStore.ts')).useLocalAgentStore;
 }
 
 export function installGuiFetch(t, handler) {

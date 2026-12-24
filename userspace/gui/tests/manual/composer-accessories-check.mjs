@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { waitForNavigationLayout } from './navigation-rail-check.mjs';
 
 // Measure the real workbench, including which control receives a pointer at its visible bounds.
 const elements = {
@@ -102,7 +103,7 @@ export async function checkComposerAccessories({ navigate, evaluate, until, cmd,
     const style = await buttonStyle(elements.toggle);
     await record(name, {hit, style}, rowOK(s) && hit.left && hit.right && hit.covered && hit.localPaper &&
       hit.mask && hit.clip === 'none' && style.icon === 'chevronDown' && style.size === 'compact' &&
-      style.width === '24px' && style.height === '24px' && style.radius === '8px' &&
+      style.width === '24px' && style.height === '24px' && style.radius === '9px' &&
       style.background === 'rgba(0, 0, 0, 0)' && style.shadow === 'none');
   };
   // A draft used to conceal the default-minimized behavior. Start with an empty editor.
@@ -204,11 +205,12 @@ export async function checkSettingsFill({navigate,evaluate,until,frame,click,cmd
   const probe=async()=>{
     await evaluate(`Promise.allSettled(${q(gear)}.getAnimations().map(a=>a.finished)).then(()=>true)`);
     const {data}=await cmd('Page.captureScreenshot',{format:'png'});
-    return evaluate(`(async()=>{const b=${q(gear)},r=b.getBoundingClientRect(),img=new Image();img.src='data:image/png;base64,${data}';await img.decode();const c=document.createElement('canvas');c.width=img.width;c.height=img.height;const g=c.getContext('2d');g.drawImage(img,0,0);const x=Math.floor(r.left+18),y=Math.floor(r.top);const pixel=(dx,dy)=>Array.from(g.getImageData(x+dx,y+dy,1,1).data).slice(0,3).join(',');return {inside:pixel(0,6),trailing:pixel(Math.floor(r.width)-36,6),outside:pixel(0,-3),outline:getComputedStyle(b).outlineStyle,focus:b.matches(':focus-visible'),height:r.height}})()`);
+    return evaluate(`(async()=>{const b=${q(gear)},r=b.getBoundingClientRect(),img=new Image();img.src='data:image/png;base64,${data}';await img.decode();const c=document.createElement('canvas');c.width=img.width;c.height=img.height;const g=c.getContext('2d');g.drawImage(img,0,0);const inset=Math.min(18,Math.floor(r.width/3)),x=Math.floor(r.left+inset),y=Math.floor(r.top);const pixel=(dx,dy)=>Array.from(g.getImageData(x+dx,y+dy,1,1).data).slice(0,3).join(',');return {inside:pixel(0,6),trailing:pixel(Math.floor(r.width)-2*inset,6),outside:pixel(0,-3),outline:getComputedStyle(b).outlineStyle,focus:b.matches(':focus-visible'),height:r.height}})()`);
   };
   for(const theme of ['light','dark'])for(const folded of [false,true]){
     await evaluate(`document.documentElement.dataset.theme='${theme}'`);
     if(await evaluate(`${q(rail)}.getAttribute('aria-expanded')===${JSON.stringify(String(folded))}`))await click(rail);
+    await waitForNavigationLayout(evaluate);
     await move(500,40);const idle=await probe();const r=await evaluate(q(gear)+'.getBoundingClientRect().toJSON()');
     const edge = await evaluate(`(() => {
       const b=${q(gear)}, row=b.parentElement.getBoundingClientRect(), y=row.top+row.height/2;
@@ -224,7 +226,7 @@ export async function checkSettingsFill({navigate,evaluate,until,frame,click,cmd
     await record('settings-hover-'+theme+(folded?'-rail':'-full'),{idle,hoverIcon,hoverEnd,left,returned,keyboard,edge},
       (folded ? r.width === r.height : Math.abs(r.right - edge.right) < 1 && edge.hit && edge.free) &&
       [idle,left,returned,keyboard].every(p=>p.inside===p.outside&&p.trailing===p.outside)&&[hoverIcon,hoverEnd].every(p=>contrast(p)>=10&&p.trailing===p.inside)
-      &&hoverIcon.inside===hoverEnd.inside&&[idle,hoverIcon,hoverEnd,left,returned,keyboard].every(p=>Math.abs(p.height-38.4)<.05)&&keyboard.focus&&keyboard.outline!=='none');
+      &&hoverIcon.inside===hoverEnd.inside&&[idle,hoverIcon,hoverEnd,left,returned,keyboard].every(p=>p.height===36)&&keyboard.focus&&keyboard.outline!=='none');
     await click(gear);await until(q(close));await click(close);await until(`!${q(close)}`);
   }
   const previous = await evaluate('({width:innerWidth,height:innerHeight})');
@@ -232,7 +234,7 @@ export async function checkSettingsFill({navigate,evaluate,until,frame,click,cmd
   await frame();
   await click(rail);
   await until(`${q(rail)}.getAttribute('aria-expanded')==='true'`);
-  await evaluate(`Promise.allSettled(${q('.achbit-gui-navigation-body')}.getAnimations().map(a=>a.finished)).then(()=>true)`);
+  await waitForNavigationLayout(evaluate);
   const drawer = await evaluate(`(() => {
     const b=${q(gear)}, r=b.getBoundingClientRect(), parent=b.parentElement.getBoundingClientRect();
     const x=parent.right-4, y=r.top+r.height/2;

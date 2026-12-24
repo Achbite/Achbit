@@ -1,8 +1,6 @@
 //! Physical Host lifetime. Session remains the sole owner of active work.
 use crate::prelude::*;
-use crate::{
-    request_host_shutdown, shutdown_owned_host_resources, wait_for_host_shutdown, HostState,
-};
+use crate::{finish_host_shutdown, wait_for_host_shutdown, HostState};
 use achbit_host_connection::HostStartGuard;
 use axum::body::Body;
 use std::convert::Infallible;
@@ -130,8 +128,7 @@ pub(crate) async fn monitor_host_lifetime(state: HostState, data_root: PathBuf) 
         eprintln!("host_lifecycle_failed: {error}");
         // A dead Session cannot own more work. Release this Host's resources
         // before the next normal startup can acquire the data-root lease.
-        shutdown_owned_host_resources(&state).await;
-        request_host_shutdown();
+        finish_host_shutdown(state, false).await;
     }
 }
 
@@ -233,8 +230,7 @@ async fn observe_host_lifetime(state: &HostState, data_root: &Path) -> Result<()
         if stopping {
             // Passive HTTP observers do not own Host lifetime. Release owned
             // processes before graceful HTTP draining can wait on those observers.
-            shutdown_owned_host_resources(state).await;
-            request_host_shutdown();
+            finish_host_shutdown(state.clone(), false).await;
             return Ok(());
         }
     }

@@ -54,12 +54,12 @@ export function SessionDeleteImpact({session,language}:{session:ConversationSess
   const summary = members.length && attempts.length ? 'achbitGui.session.deleteImpact'
     : members.length ? 'achbitGui.session.deleteMembers' : 'achbitGui.session.deleteAttempts';
   return <section className="achbit-gui-delete-impact">
-    {related && <details><DisclosureSummary>{t(language, summary, counts)}</DisclosureSummary>
-      {members.length>0 && <p>{members.map(m=>m.name).join(language==='zh-CN'?'、':', ')}</p>}
-      {attempts.length>0 && <ul>{attempts.map(({title,memberId,attempt})=><li key={attempt.id}>{members.find(m=>m.id===memberId)?.name ?? memberId}
-        {' · '}{title}{' · '}{t(language,'collaboration.'+attempt.status)}</li>)}</ul>}
+    {related && <details><DisclosureSummary><span>{t(language, summary, counts)}</span></DisclosureSummary>
+      {members.length>0 && <p><span>{t(language, 'collaboration.slotMember')}</span> {members.map(m=>m.name).join(language==='zh-CN'?'、':', ')}</p>}
+      {attempts.length>0 && <ul>{attempts.map(({title,memberId,attempt})=><li key={attempt.id}><span>{title} · {members.find(m=>m.id===memberId)?.name ?? memberId}</span>
+        <span>{t(language,'collaboration.'+attempt.status)}</span></li>)}</ul>}
     </details>}
-    {runs.map(({id,name,run})=><p key={id}>{name}{' · '}{t(language,'agent.run.status.'+run.status)}</p>)}
+    {runs.map(({id,name,run})=><p className="achbit-gui-delete-run" key={id}><span>{name}</span><span>{t(language,'agent.run.status.'+run.status)}</span></p>)}
   </section>;
 }
 

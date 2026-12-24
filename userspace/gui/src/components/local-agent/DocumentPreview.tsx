@@ -1,10 +1,12 @@
-import { IconButton } from '../../ui-components';
+import { IconButton, RadioSegment, SegmentedControl } from '../../ui-components';
 import { InterfaceLoadBoundary } from '../shared/InterfaceUpdateNotice';
 import { loadInterfaceModule } from '../../services/interfaceUpdates';
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { localizedError, t, type UiLanguage } from '../../i18n';
 import { fileLinkLocation, type SourcePosition } from './resourceLinks';
 import { MarkdownContent } from './BufferedMarkdown';
+import { MarkdownOutline, useMarkdownOutline } from './MarkdownOutline';
+import { ReaderLanguage } from './markdownReader';
 import { readDocumentText, type DocumentFormat } from './documentResources';
 import './documentPreview.css';
 import { UiPluginSlotView, useDisplayTheme } from '../../ui-plugins/UiPlugins';
@@ -16,7 +18,7 @@ import { HtmlDocumentFrame } from './HtmlDocumentFrame';
 
 const PdfDocumentPreview = lazy(() => loadInterfaceModule(() => import('./PdfDocumentPreview')));
 
-function revealFragment(target: Element) {
+function revealFragment(target: HTMLElement, focus: boolean) {
   target.scrollIntoView({ block: 'start' });
   const scroller = target.closest('.local-agent__resource-body') ?? target.ownerDocument.scrollingElement;
   const toolbar = target.closest('.document-preview')?.querySelector('.document-preview__file-toolbar');
@@ -24,6 +26,10 @@ function revealFragment(target: Element) {
     // The sticky toolbar belongs to this pane. Its actual height can change with font size.
     const overlap = toolbar.getBoundingClientRect().bottom - target.getBoundingClientRect().top;
     if (overlap > 0) scroller.scrollTop -= Math.ceil(overlap);
+  }
+  if (focus) {
+    if (target.matches('h1,h2,h3,h4,h5,h6')) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
   }
 }
 
@@ -33,24 +39,28 @@ function scrollToFragment(document: HTMLElement, fragment: string, focus: boolea
   const target = document.querySelector<HTMLElement>('#' + CSS.escape(fragment))
     ?? document.querySelector<HTMLElement>(`[data-footnote-anchor="${CSS.escape(fragment)}"]`);
   if (target) {
-    revealFragment(target);
-    if (focus) target.focus({ preventScroll: true });
+    revealFragment(target, focus);
     return true;
   }
   const used = new Set<string>();
-  for (const heading of document.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
-    const base = (heading.textContent ?? '').toLowerCase().trim()
+  for (const heading of document.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')) {
+    // Existing #footnotes links refer to the generated heading, even in a localized Reader.
+    const title = heading.dataset.footnoteAnchor === 'footnote-label' ? 'Footnotes' : heading.textContent;
+    const base = (title ?? '').toLowerCase().trim()
       .replace(/[^\p{L}\p{M}\p{N}_ -]/gu, '').replace(/ /gu, '-');
     let id = base, occurrence = 0;
     while (used.has(id)) id = base + '-' + ++occurrence;
-    if (id === fragment) { revealFragment(heading); return true; }
+    if (id === fragment) { revealFragment(heading, focus); return true; }
     used.add(id);
   }
   return false;
 }
 
-function MarkdownDocument({ content, location, active }: { content: string; location?: SourcePosition; active: boolean }) {
+function MarkdownDocument({ content, location, active, language, onOutline }: {
+  content: string; location?: SourcePosition; active: boolean; language: UiLanguage; onOutline(headings: HTMLElement[]): void;
+}) {
   const container = useRef<HTMLDivElement>(null);
+  useMarkdownOutline(container, content, language, onOutline);
   const pending = useRef<MutationObserver | null>(null);
   const followedLocation = useRef<SourcePosition | undefined>(undefined);
   const follow = (fragment?: string, focus = false) => {
@@ -87,7 +97,9 @@ function MarkdownDocument({ content, location, active }: { content: string; loca
     follow(fragment, true);
   };
   return <div className="document-preview__markdown" ref={container} onClickCapture={followLink} onAuxClickCapture={followLink}>
-    <MarkdownContent active={active} documentPreview>{content}</MarkdownContent>
+    <ReaderLanguage.Provider value={language}>
+      <MarkdownContent active={active} documentPreview>{content}</MarkdownContent>
+    </ReaderLanguage.Provider>
   </div>;
 }
 
@@ -95,7 +107,9 @@ export function DocumentPreview({ sourceView, blob, format, filename, language, 
   const theme = useDisplayTheme();
   const [source, setSource] = useState<{ blob: Blob; text: string } | null>(null);
   const [imageUrl, setImageUrl] = useState('');
+  const viewGroup = React.useId();
   const [showSource, toggleSource] = useDocumentSource(sourceView);
+  const [headings, setHeadings] = useState<HTMLElement[]>([]);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
@@ -108,24 +122,39 @@ export function DocumentPreview({ sourceView, blob, format, filename, language, 
   }, [blob, format]);
   const content = source?.blob === blob ? source.text : null;
   const loading = <p role="status">{t(language, 'preview.readDocument')}</p>;
-  return <div className="document-preview">
+  return <div className="document-preview" data-format={format}>
     <div className="document-preview__toolbar document-preview__file-toolbar" aria-label={t(language, 'preview.documentActions')}>
-      <span className="document-preview__format">{format === 'markdown' ? 'Markdown' : format === 'image' ? t(language, 'preview.image') : format.toUpperCase()}</span>
+      {format !== 'markdown' && <span className="document-preview__format">{format === 'image' ? t(language, 'preview.image') : format.toUpperCase()}</span>}
       <div className="document-preview__actions">
-        {actions}
-        {format !== 'pdf' && format !== 'image' && <IconButton icon="code" className="reader-icon-button" aria-pressed={showSource} onClick={toggleSource}
-          aria-label={showSource ? t(language, 'preview.back') : t(language, 'preview.source')} />}
-        <DocumentDownload blob={blob} filename={filename} language={language} />
+        {format === 'markdown' && <SegmentedControl className="document-preview__mode" role="radiogroup"
+          aria-label={t(language, 'preview.documentView')}>
+          <RadioSegment name={viewGroup} checked={!showSource} value="markdown" onChange={toggleSource}>
+            {t(language, 'preview.rendered')}
+          </RadioSegment>
+          <RadioSegment name={viewGroup} checked={showSource} value="source" onChange={toggleSource}>
+            {t(language, 'preview.sourceFile')}
+          </RadioSegment>
+        </SegmentedControl>}
+        <div className="document-preview__tools">
+          {format === 'markdown' && active && !showSource && headings.length > 0 &&
+            <MarkdownOutline headings={headings} language={language} reveal={target => revealFragment(target, true)} />}
+          {actions}
+          {format === 'html' && <IconButton icon="code" className="reader-icon-button" aria-pressed={showSource} onClick={toggleSource}
+            aria-label={showSource ? t(language, 'preview.back') : t(language, 'preview.source')} />}
+          <DocumentDownload blob={blob} filename={filename} language={language} />
+        </div>
       </div>
     </div>
     {error ? <p role="alert" className="local-agent__resource-error" title={error}>{localizedError(language, error)}</p>
       : showSource ? (content === null ? loading : <SourceFileView content={content} filename={filename} viewKey={`${readingKey ?? filename}:source`} wrap />)
-        : format === 'image' ? <ImageReview source={imageUrl || undefined} alt={filename} imageClassName="document-preview__image"
-              onError={() => setError(t(language, 'preview.imageError', { file: filename }))} /> : <UiPluginSlotView pluginPath={pluginPath} slot={`document.${format}`} input={{ kind: 'document', blob, format, filename, locale: language, theme }}>
+        : format === 'image' ? <div className="document-preview__image-surface">
+          <ImageReview source={imageUrl || undefined} alt={filename} imageClassName="document-preview__image"
+            onError={() => setError(t(language, 'preview.imageError', { file: filename }))} />
+        </div> : <UiPluginSlotView pluginPath={pluginPath} slot={`document.${format}`} input={{ kind: 'document', blob, format, filename, locale: language, theme }}>
           {format === 'pdf' ? <InterfaceLoadBoundary><Suspense fallback={loading}><PdfDocumentPreview blob={blob} language={language} readingKey={readingKey} /></Suspense></InterfaceLoadBoundary>
             : content === null ? loading
             : format === 'html' ? <HtmlDocumentFrame content={content} title={filename} />
-              : <MarkdownDocument content={content} location={location} active={active} />}
+              : <MarkdownDocument content={content} location={location} active={active} language={language} onOutline={setHeadings} />}
           </UiPluginSlotView>}
   </div>;
 }

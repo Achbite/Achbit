@@ -193,7 +193,10 @@ export default function ModelEditor({ profile, adapter, contextWindows, defaultI
           {adapter.id === 'custom' && <label>{t(language, 'settings.modelEditor.protocolBehavior')}<NativeSelect value={selected.providerFlavor} onChange={event => void choose({ providerFlavor: event.target.value as LlmProviderProfile['providerFlavor'] })}>{['openai','deepseek','zhipu','moonshot'].map(value => <option key={value}>{value}</option>)}</NativeSelect></label>}
         </div></details>
         <div className="model-actions"><label className="model-check"><ToggleSwitch checked={selected.enabled} onChange={event => void choose({ enabled: event.target.checked })} />{t(language, 'settings.modelEditor.enabled')}</label>
-          <Button variant="secondary" disabled={!!onRemove} onClick={() => void perform(async () => { const result = requireServiceData(await probeLlmProfile({ profileId: profile.id })); if (!result.ok) throw new Error(result.error); setFeedback(`${t(language, 'settings.modelEditor.connected')} · ${result.latencyMs} ms`); })}>{t(language, 'settings.modelEditor.test')}</Button><ModelSettingsHelp>{t(language, 'settings.modelEditor.testRequestCost')}</ModelSettingsHelp>
+          {!onRemove && <>
+            <Button variant="secondary" onClick={() => void perform(async () => { const result = requireServiceData(await probeLlmProfile({ profileId: profile.id })); if (!result.ok) throw new Error(result.error); setFeedback(`${t(language, 'settings.modelEditor.connected')} · ${result.latencyMs} ms`); })}>{t(language, 'settings.modelEditor.test')}</Button>
+            <ModelSettingsHelp>{t(language, 'settings.modelEditor.testRequestCost')}</ModelSettingsHelp>
+          </>}
           {!onRemove && profile.id !== defaultId && <Button variant="secondary" disabled={!confirmed.enabled} onClick={() => void perform(async () => { requireServiceData(await patchLlmProfiles({ defaultProfileId: profile.id })); await onSaved(); })}>{t(language, 'settings.modelEditor.setAsNewChatDefault')}</Button>}
           {onRemove ? <Button variant="ghost" onClick={onRemove}>{t(language, 'settings.modelEditor.cancel')}</Button>
             : <ConfirmRemoval language={language} label={t(language, 'settings.modelEditor.remove')} name={profile.name} disabled={busy}

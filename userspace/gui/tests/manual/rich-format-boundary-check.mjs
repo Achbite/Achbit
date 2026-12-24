@@ -28,6 +28,43 @@ export async function checkRichFormatBoundaries({ navigate, evaluate, cmd, until
   })()`);
   await record('rich-content-narrow-pane-boundaries', { math, table }, math.extent<=math.pane+1 && math.local>0 && math.source>400 && math.trailing && table.columns===6 && table.end && table.lastHit && table.lastValue && table.neighborHit);
 
+  await navigate('content-image-export', { wide: '1', capture: '1' });
+  await until('document.querySelector("#table tbody tr:last-child td:last-child")?.textContent === "LAST"');
+  const left = await evaluate(`(() => {
+    const viewport = document.querySelector('#table .conversation-table-scroll');
+    viewport.scrollLeft = viewport.scrollWidth;
+    document.querySelector('#table .content-image-action button').click();
+    return viewport.scrollLeft;
+  })()`);
+  // Keep the normal interaction deadline for starting the export. Wait for the fixture's
+  // save event or rendered error while the browser rasterizes the full 128-column table.
+  await until('document.querySelector("#table .content-image-action button")?.getAttribute("aria-busy")==="true" || window.imageExportFixture.saved.length || document.querySelector("#table [role=alert]")');
+  // Allow the fixture's 30s deadline or its original error to reach the runner.
+  await evaluate('window.imageExportFixture.waitForTableExport()', 35_000);
+  const png = await evaluate(`(async () => {
+    const viewport = document.querySelector('#table .conversation-table-scroll'), table = viewport.querySelector('table');
+    const file = window.imageExportFixture.saved.at(-1);
+    if (!file) throw Error(document.querySelector('#table [role=alert]').innerText);
+    const image = await createImageBitmap(file.blob);
+    const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', {willReadFrequently:true});
+    const sx = image.width / table.scrollWidth, sy = image.height / table.scrollHeight;
+    const hasText = (cell, end = false) => {
+      const w = Math.min(128, Math.floor((cell.offsetWidth - 6) * sx)), h = Math.floor((cell.offsetHeight - 6) * sy);
+      const x = end ? (cell.offsetLeft + cell.offsetWidth - 3) * sx - w : (cell.offsetLeft + 3) * sx;
+      ctx.drawImage(image, x, (cell.offsetTop + 3) * sy, w, h, 0, 0, w, h);
+      const pixels = ctx.getImageData(0, 0, w, h).data;
+      return pixels.some((red, i) => i % 4 === 0 && red < 140 && pixels[i + 3] > 200);
+    };
+    const cells = Array.from(table.querySelectorAll('th,td'));
+    const result = {type:file.blob.type, width:image.width, height:image.height, source:table.scrollWidth,
+      cells:cells.length, blank:cells.filter(cell => !hasText(cell)).length, tail:hasText(table.rows[1].cells[0], true),
+      retained:${left} > 0 && ${left} === viewport.scrollLeft};
+    image.close();
+    return result;
+  })()`);
+  await record('table-png-128-columns', png, png.type === 'image/png' && png.source > 32768 &&
+    png.width > 0 && png.height > 0 && png.cells === 128 * 21 && !png.blank && png.tail && png.retained);
+
   await navigate('content-image-export', { replies: '1' });
   await until('document.querySelectorAll("[data-reply] table").length === 4');
   await frame();

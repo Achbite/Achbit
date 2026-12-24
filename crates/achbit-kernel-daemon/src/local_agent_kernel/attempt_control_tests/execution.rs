@@ -2,17 +2,10 @@ use super::*;
 
 #[test]
 fn model_approval_requires_explicit_current_delegation_and_a_review_fact() {
-    struct Workspace;
-    impl WorkspaceResolverPort for Workspace {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: WorkspaceAccess::SessionWorkdir("session:reject".into()),
-            })
-        }
-    }
     let (kernel, mut request, _) = kernel_with_request(
-        Arc::new(Workspace),
+        Arc::new(CurrentWorkspace(WorkspaceAccess::SessionWorkdir(
+            "session:reject".into(),
+        ))),
         SHELL_TOOL,
         json!({"workspaceId":"workspace:test","command":"printf review","requestHostPermission":"Use the selected environment"}),
     );

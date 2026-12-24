@@ -260,6 +260,36 @@ impl LocalAgentKernel {
         }
     }
 
+    fn cancel_recorded_call(
+        &self,
+        call_id: &str,
+        attempt_id: &str,
+        record: Value,
+    ) -> Result<Value, LocalAgentKernelError> {
+        if record.get("attemptId").and_then(Value::as_str) != Some(attempt_id) {
+            return Err(LocalAgentKernelError::new(
+                "tool_call_identity_conflict",
+                "callId is bound to a different attemptId.",
+            ));
+        }
+        if let Some(job_id) = record["output"]["job"]["jobId"].as_str() {
+            self.jobs
+                .control(
+                    required_record_string(&record, "sessionId")?,
+                    required_record_string(&record, "runId")?,
+                    job_id,
+                    "cancel",
+                    None,
+                    &KernelCancellationToken::default(),
+                )
+                .map_err(|message| {
+                    LocalAgentKernelError::new("managed_process_cancel_failed", message)
+                })?;
+        }
+        let outcome = required_record_string(&record, "outcome")?.to_string();
+        Ok(cancel_reply(call_id, attempt_id, &outcome, Some(record)))
+    }
+
     pub(crate) fn cancel(
         &self,
         call_id: &str,
@@ -268,54 +298,13 @@ impl LocalAgentKernel {
         validate_id("callId", call_id)?;
         validate_id("attemptId", attempt_id)?;
         if let Some(record) = self.records.read(call_id)? {
-            if record.get("attemptId").and_then(Value::as_str) != Some(attempt_id) {
-                return Err(LocalAgentKernelError::new(
-                    "tool_call_identity_conflict",
-                    "callId is bound to a different attemptId.",
-                ));
-            }
-            if let Some(job_id) = record["output"]["job"]["jobId"].as_str() {
-                self.jobs
-                    .control(
-                        required_record_string(&record, "sessionId")?,
-                        required_record_string(&record, "runId")?,
-                        job_id,
-                        "cancel",
-                        None,
-                        &KernelCancellationToken::default(),
-                    )
-                    .map_err(|message| {
-                        LocalAgentKernelError::new("managed_process_cancel_failed", message)
-                    })?;
-            }
-            let outcome = required_record_string(&record, "outcome")?.to_string();
-            return Ok(cancel_reply(call_id, attempt_id, &outcome, Some(record)));
+            return self.cancel_recorded_call(call_id, attempt_id, record);
         }
         let active = self.lock_active()?.get(call_id).cloned();
         let Some(active) = active else {
+            // The attempt may have settled between the record read and the active lookup.
             if let Some(record) = self.records.read(call_id)? {
-                if record.get("attemptId").and_then(Value::as_str) != Some(attempt_id) {
-                    return Err(LocalAgentKernelError::new(
-                        "tool_call_identity_conflict",
-                        "callId is bound to a different attemptId.",
-                    ));
-                }
-                if let Some(job_id) = record["output"]["job"]["jobId"].as_str() {
-                    self.jobs
-                        .control(
-                            required_record_string(&record, "sessionId")?,
-                            required_record_string(&record, "runId")?,
-                            job_id,
-                            "cancel",
-                            None,
-                            &KernelCancellationToken::default(),
-                        )
-                        .map_err(|message| {
-                            LocalAgentKernelError::new("managed_process_cancel_failed", message)
-                        })?;
-                }
-                let outcome = required_record_string(&record, "outcome")?.to_string();
-                return Ok(cancel_reply(call_id, attempt_id, &outcome, Some(record)));
+                return self.cancel_recorded_call(call_id, attempt_id, record);
             }
             return Ok(cancel_reply(call_id, attempt_id, "notFound", None));
         };

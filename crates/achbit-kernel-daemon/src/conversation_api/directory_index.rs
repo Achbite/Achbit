@@ -119,49 +119,17 @@ pub(crate) async fn conversation_directory_index_attach(
         Ok(value) => value,
         Err(error) => return session_service_error(error),
     };
-    let reply = match request_service(
-        state.session_service.clone(),
-        "submit",
-        json!({
-            "command": {
-                "schemaVersion": "achbit.command.v3",
-                "type": "session.directory-index.attach",
-                "commandId": command_id,
-                "sessionId": session_id,
-                "workspaceBinding": {
-                    "workspaceId": binding.workspace_id,
-                    "displayName": binding.display_name,
-                },
-            }
-        }),
-    )
-    .await
-    {
-        Ok(value) => value,
-        Err(error) => return session_service_error(error),
-    };
-    if reply.get("status").and_then(Value::as_str) == Some("rejected") {
-        return ApiResponse::error(
-            reply
-                .pointer("/error/code")
-                .and_then(Value::as_str)
-                .unwrap_or("session_directory_index_rejected"),
-            reply
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or("The session rejected the directory index."),
-        );
-    }
-    match request_service(
-        state.session_service,
-        "snapshot",
-        json!({ "sessionId": session_id }),
-    )
-    .await
-    {
-        Ok(value) => ApiResponse::ok(value),
-        Err(error) => session_service_error(error),
-    }
+    let command = json!({
+        "schemaVersion": "achbit.command.v3",
+        "type": "session.directory-index.attach",
+        "commandId": command_id,
+        "sessionId": session_id,
+        "workspaceBinding": {
+            "workspaceId": binding.workspace_id,
+            "displayName": binding.display_name,
+        },
+    });
+    submit_directory_index_change(state, session_id, command).await
 }
 
 pub(crate) async fn conversation_directory_index_detach(
@@ -202,18 +170,25 @@ pub(crate) async fn conversation_directory_index_detach(
         Ok(value) => value,
         Err(error) => return session_service_error(error),
     };
+    let command = json!({
+        "schemaVersion": "achbit.command.v3",
+        "type": "session.directory-index.detach",
+        "commandId": command_id,
+        "sessionId": session_id,
+        "workspaceId": workspace_id,
+    });
+    submit_directory_index_change(state, session_id, command).await
+}
+
+async fn submit_directory_index_change(
+    state: AppState,
+    session_id: String,
+    command: Value,
+) -> Json<ApiResponse> {
     let reply = match request_service(
         state.session_service.clone(),
         "submit",
-        json!({
-            "command": {
-                "schemaVersion": "achbit.command.v3",
-                "type": "session.directory-index.detach",
-                "commandId": command_id,
-                "sessionId": session_id,
-                "workspaceId": workspace_id,
-            }
-        }),
+        json!({ "command": command }),
     )
     .await
     {

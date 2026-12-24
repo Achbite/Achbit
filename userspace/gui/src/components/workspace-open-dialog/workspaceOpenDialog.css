@@ -60,31 +60,6 @@
   border-color: var(--ac-border-strong, var(--line));
   outline: none;
 }
-.ws-open-dialog__btn {
-  background: var(--ac-surface-subtle);
-  color: var(--ac-foreground);
-  border: 1px solid var(--ac-border-strong);
-  border-radius: 3px;
-  padding: 4px 10px;
-  font-size: 12px;
-  cursor: pointer;
-  letter-spacing: 0.3px;
-}
-.ws-open-dialog__btn:hover:not(:disabled) {
-  background: var(--ac-accent);
-}
-.ws-open-dialog__btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.ws-open-dialog__btn--primary {
-  background: var(--ac-accent);
-  border-color: var(--ac-accent);
-  color: var(--ac-foreground-strong);
-}
-.ws-open-dialog__btn--primary:hover:not(:disabled) {
-  background: var(--ac-accent);
-}
 .ws-open-dialog__toggle {
   display: flex;
   gap: 4px;
@@ -301,32 +276,6 @@
   :root[data-product='achbit-gui'] .ws-open-dialog__address:focus-visible { border-color: Highlight; }
 }
 
-:root[data-product='achbit-gui'] .ws-open-dialog__btn {
-  min-height: 29px;
-  padding: 4px 10px;
-  border: 1px solid var(--ac-border-strong);
-  border-radius: var(--ac-radius-control);
-  background: var(--ac-surface-raised);
-  color: var(--ac-foreground);
-  font-family: var(--ac-font-ui);
-  font-size: var(--ac-font-micro);
-  letter-spacing: 0;
-}
-
-:root[data-product='achbit-gui'] .ws-open-dialog__btn:hover:not(:disabled) {
-  background: var(--ac-surface-hover);
-}
-
-:root[data-product='achbit-gui'] .ws-open-dialog__btn--primary {
-  border-color: var(--ac-border-strong);
-  background: transparent;
-  color: var(--ac-foreground);
-}
-
-:root[data-product='achbit-gui'] .ws-open-dialog__btn--primary:hover:not(:disabled) {
-  background: var(--ac-surface-hover);
-}
-
 :root[data-product='achbit-gui'] .ws-open-dialog__toggle,
 :root[data-product='achbit-gui'] .ws-open-dialog__footer-info {
   color: var(--ac-faint);
@@ -401,12 +350,41 @@
   padding: 10px 13px;
 }
 
-.ws-open-dialog.ws-open-dialog--native,
-:root[data-product='achbit-gui'] .ws-open-dialog.ws-open-dialog--native {
-  width: min(440px, 90vw);
-  height: auto;
-  display: flex;
-  flex-direction: column;
+/* Fallback only. A mounted native picker never renders these nodes. */
+:root[data-product] .ws-open-dialog__backdrop .ws-open-dialog {
+  width:min(692px,94vw);height:min(470px,calc(100dvh - 76px));grid-template-rows:auto auto minmax(0,1fr) auto;
+  background:var(--ac-surface-raised);border:1px solid var(--ac-border);border-radius:15px;
 }
-.ws-open-dialog--native .ws-open-dialog__error { padding: 16px 20px; margin: 0; overflow-wrap: anywhere; }
-.ws-open-dialog--native .ws-open-dialog__footer { justify-content: flex-end; }
+:root[data-product] .ws-open-dialog :is(.ws-open-dialog__header,.ws-open-dialog__footer) {background:transparent;padding:12px 16px}
+:root[data-product] .ws-open-dialog .ws-open-dialog__header {border:0;padding-bottom:4px;gap:8px}
+:root[data-product] .ws-open-dialog .ws-open-dialog__header small {font-size:var(--ac-font-caption);color:var(--ac-muted);line-height:1.45}
+:root[data-product] .ws-open-dialog .ws-open-dialog__addressbar {gap:6px;padding:8px 12px 10px;flex-wrap:wrap}
+:root[data-product] .ws-open-dialog .ws-open-dialog__address {min-width:84px;font-family:var(--ac-font-ui);font-size:var(--ac-font-label);background:var(--ac-surface-subtle)}
+:root[data-product] .ws-open-dialog .ws-open-dialog__address:focus-visible {border-color:var(--ac-muted)}
+:root[data-product] .ws-open-dialog .ws-open-dialog__toggle {font-size:var(--ac-font-caption);color:var(--ac-muted)}
+:root[data-product] .ws-open-dialog input[type="checkbox"] {accent-color:var(--ac-foreground);width:14px;height:14px}
+:root[data-product] .ws-open-dialog .ws-open-dialog__body {grid-template-columns:minmax(120px,23%) minmax(0,1fr)}
+:root[data-product] .ws-open-dialog :is(.ws-open-dialog__sidebar-item,.ws-open-dialog__entry-action) {
+  justify-content:flex-start;border:0;box-shadow:none;background:transparent;min-height:29px;padding:4px 7px;gap:7px;font-size:var(--ac-font-label);color:var(--ac-foreground);
+}
+:root[data-product] .ws-open-dialog :is(.ws-open-dialog__sidebar-item[aria-current],.ws-open-dialog__entry--selected) {
+  background:color-mix(in srgb,var(--ac-foreground) 8%,transparent);color:var(--ac-foreground-strong)
+}
+:root[data-product] .ws-open-dialog :is(.ws-open-dialog__entry-icon,.ws-open-dialog__sidebar-icon) {display:flex;width:18px;color:var(--ac-muted)}
+:root[data-product] .ws-open-dialog .ws-open-dialog__entry {padding:2px 6px;gap:1px;min-height:30px}
+:root[data-product] .ws-open-dialog .ws-open-dialog__footer {position:relative;gap:6px}
+:root[data-product] .ws-open-dialog .ws-open-dialog__footer-info {color:var(--ac-muted);font-size:var(--ac-font-caption)}
+.ws-open-dialog__selection-help {display:flex;gap:8px;align-items:center;padding:6px 8px 10px;color:var(--ac-muted);font-size:var(--ac-font-caption);line-height:1.48}
+.ws-open-dialog__selection-help .ac-button {flex:none;white-space:nowrap}
+.ws-open-dialog__selection-list {min-width:0;flex:1;font-size:var(--ac-font-caption)}
+.ws-open-dialog__selection-list summary {cursor:pointer}
+.ws-open-dialog__selection-list ul {position:absolute;inset:auto 10px 100%;max-height:25dvh;overflow:auto;overflow-wrap:anywhere;margin:0;padding:10px 26px;line-height:1.7;background:var(--ac-surface-raised);border-radius:9px;border:1px solid var(--ac-border);box-shadow:var(--ac-shadow-panel)}
+@media(max-width:550px) {
+  :root[data-product] .ws-open-dialog .ws-open-dialog__body {grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+  :root[data-product] .ws-open-dialog .ws-open-dialog__sidebar {display:flex;overflow:auto;padding:3px 8px}
+  :root[data-product] .ws-open-dialog .ws-open-dialog__sidebar-title {display:none}
+  :root[data-product] .ws-open-dialog .ws-open-dialog__sidebar-item {width:auto;flex:none}
+  :root[data-product] .ws-open-dialog .ws-open-dialog__footer {flex-wrap:wrap;padding:8px 10px}
+  :root[data-product] .ws-open-dialog .ws-open-dialog__footer-actions {margin-inline-start:auto;flex-wrap:wrap;max-width:100%}
+  .ws-open-dialog__selection-help {flex-wrap:wrap}
+}

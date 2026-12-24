@@ -112,17 +112,8 @@ fn managed_shell_reuses_admission_and_can_be_waited_then_cancelled() {
 
 #[test]
 fn network_review_uses_its_own_policy_without_executing_the_request() {
-    struct Workspace;
-    impl WorkspaceResolverPort for Workspace {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: WorkspaceAccess::Project,
-            })
-        }
-    }
     let (kernel, request, _) = kernel_with_request(
-        Arc::new(Workspace),
+        Arc::new(CurrentWorkspace(WorkspaceAccess::Project)),
         "web.fetch",
         json!({"url":"https://example.com/"}),
     );
@@ -154,17 +145,8 @@ fn network_review_uses_its_own_policy_without_executing_the_request() {
 
 #[test]
 fn command_rules_precede_shell_permissions_without_spawning() {
-    struct Workspace;
-    impl WorkspaceResolverPort for Workspace {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: WorkspaceAccess::Project,
-            })
-        }
-    }
     let (kernel, request, _) = kernel_with_request(
-        Arc::new(Workspace),
+        Arc::new(CurrentWorkspace(WorkspaceAccess::Project)),
         SHELL_TOOL,
         json!({"workspaceId":"workspace:test", "command":"rm -rf /"}),
     );
@@ -206,17 +188,10 @@ fn command_rules_precede_shell_permissions_without_spawning() {
 
 #[test]
 fn shell_approval_binds_actual_request_and_revocation_precedes_reuse() {
-    struct Workspace;
-    impl WorkspaceResolverPort for Workspace {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: WorkspaceAccess::SessionWorkdir("session:reject".into()),
-            })
-        }
-    }
     let (kernel, mut request, _) = kernel_with_request(
-        Arc::new(Workspace),
+        Arc::new(CurrentWorkspace(WorkspaceAccess::SessionWorkdir(
+            "session:reject".into(),
+        ))),
         SHELL_TOOL,
         json!({"workspaceId":"workspace:test","command":"printf approved","requestHostPermission":"Use the selected environment"}),
     );
@@ -320,15 +295,6 @@ fn shell_approval_binds_actual_request_and_revocation_precedes_reuse() {
 
 #[test]
 fn host_network_approval_uses_one_binding_for_user_model_and_managed_calls() {
-    struct Workspace;
-    impl WorkspaceResolverPort for Workspace {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: WorkspaceAccess::SessionWorkdir("session:reject".into()),
-            })
-        }
-    }
     for (tool, source) in [
         (SHELL_TOOL, "user"),
         (SHELL_TOOL, "agent"),
@@ -345,8 +311,14 @@ fn host_network_approval_uses_one_binding_for_user_model_and_managed_calls() {
         let product = Arc::try_unwrap(crate::local_agent_product_tools::test_product_tools())
             .ok()
             .unwrap();
-        let (kernel, mut request, _) =
-            kernel_with_product_tools(Arc::new(Workspace), tool, input, Arc::new(product));
+        let (kernel, mut request, _) = kernel_with_product_tools(
+            Arc::new(CurrentWorkspace(WorkspaceAccess::SessionWorkdir(
+                "session:reject".into(),
+            ))),
+            tool,
+            input,
+            Arc::new(product),
+        );
         kernel
             .journal
             .append(
@@ -430,18 +402,9 @@ fn host_network_approval_uses_one_binding_for_user_model_and_managed_calls() {
 
 #[test]
 fn network_grants_reuse_the_environment_and_expire_at_the_requested_boundary() {
-    struct Project;
-    impl WorkspaceResolverPort for Project {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: WorkspaceAccess::Project,
-            })
-        }
-    }
     for (scope, across_tasks) in [("runNetwork", false), ("sessionNetwork", true)] {
         let (kernel, mut request, _) = kernel_with_request(
-            Arc::new(Project),
+            Arc::new(CurrentWorkspace(WorkspaceAccess::Project)),
             SHELL_TOOL,
             json!({"workspaceId":"workspace:test","command":"curl https://example.test","requestNetworkPermission":"Fetch test dependencies"}),
         );
@@ -487,17 +450,10 @@ fn network_grants_reuse_the_environment_and_expire_at_the_requested_boundary() {
 
 #[test]
 fn input_snapshot_read_shell_is_allowed_and_mutation_is_a_call_rejection() {
-    struct Snapshot;
-    impl WorkspaceResolverPort for Snapshot {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: WorkspaceAccess::SessionInput("session:reject".into()),
-            })
-        }
-    }
     let (kernel, mut request, _) = kernel_with_request(
-        Arc::new(Snapshot),
+        Arc::new(CurrentWorkspace(WorkspaceAccess::SessionInput(
+            "session:reject".into(),
+        ))),
         SHELL_TOOL,
         json!({"workspaceId":"workspace:test", "command":"pwd; ls -l Cargo.toml"}),
     );

@@ -55,10 +55,11 @@ export function ContentImageSave({ createImage, disabled, withLabel = false, ico
     finally { pending.current = null; if (mounted.current) setBusy(false); }
   };
   const label = t(language, busy ? 'content.image.saving' : 'content.image.save');
+  const glyph = busy ? 'spinner' : icon;
   const action = { ...props, disabled: disabled || busy, 'aria-busy': busy, 'aria-label': label, onClick: () => { void save(); } };
   return <span ref={control} className="content-image-action" data-image-export-exclude="">
-    {withLabel ? <Button {...action} size="compact"><UiIcon name={icon} size={14} />{label}</Button>
-      : <IconButton {...action} icon={icon} size="compact" />}
+    {withLabel ? <Button {...action} size="compact"><UiIcon name={glyph} size={14} />{label}</Button>
+      : <IconButton {...action} icon={glyph} size="compact" />}
     {error && <small className="content-image-error" role="alert">{t(language, 'content.image.saveError', { error })}</small>}
   </span>;
 }

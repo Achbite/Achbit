@@ -1,13 +1,27 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Achbit · SSH</title><style>
-:root{color-scheme:light dark;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:13px}
-body{margin:0;padding:24px;background:Canvas;color:CanvasText}h1{font-size:18px;margin:0 0 8px;font-weight:600}
-#endpoint{opacity:.7;overflow-wrap:anywhere}pre{font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto;margin:20px 0}
-input[type=password]{box-sizing:border-box;width:100%;height:34px;padding:6px 10px;border:1px solid GrayText;border-radius:6px;background:Field;color:FieldText}
-#saveLabel{display:flex;align-items:center;gap:6px;margin:14px 0}#error{color:#d34545;white-space:pre-wrap;font-size:12px}
-footer{display:flex;justify-content:flex-end;gap:8px;margin-top:22px}button{font:inherit;padding:6px 14px;border:1px solid GrayText;border-radius:6px;background:ButtonFace;color:ButtonText;cursor:pointer}
-button[type=submit]{background:#2677e8;color:white;border-color:transparent}small{opacity:.65;display:block;margin-top:8px;line-height:1.5}[hidden]{display:none!important}
+:root { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; color-scheme: light dark }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--surface, Canvas); color: var(--foreground, CanvasText) }
+form { padding: 18px 20px 16px }
+h1 { margin: 0 0 4px; color: var(--foreground-strong); font-size: 15px; font-weight: 550; line-height: 22px }
+#endpoint, small { color: var(--muted); overflow-wrap: anywhere }
+/* Reserve space for the password, privacy reminder and rejection message. */
+pre { margin: 14px 0; padding: 10px 12px; max-height: max(56px, calc(100vh - 312px)); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, monospace; border-radius: 10px; background: var(--surface-subtle) }
+input[type=password] { margin-top: 5px; width: 100%; height: 34px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); color: inherit; font: inherit }
+#saveLabel { display: flex; align-items: center; gap: 6px; margin-top: 12px }
+input[type=checkbox] { margin: 0; accent-color: var(--foreground-strong) }
+small { font-size: 12px; display: block; margin-top: 6px }
+#error { margin: 8px 0 0; color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px }
+footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px }
+button { font: inherit; min-height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; cursor: pointer }
+button[type=submit] { background: color-mix(in srgb, var(--surface) 92%, var(--foreground-strong)); color: var(--foreground-strong); font-weight: 500 }
+button:hover:enabled { background: var(--surface-hover) }
+button:active:enabled { background: var(--surface-active) }
+button:disabled { color: var(--muted); cursor: default }
+:focus-visible { outline: 2px solid var(--accent, Highlight); outline-offset: 2px }
+#error:empty, [hidden] { display: none !important }
 </style></head><body>
 <form id="form"><h1 id="title"></h1><div id="endpoint"></div><pre id="prompt"></pre>
 <label id="secretLabel"><span id="secretText"></span><input id="secret" type="password" maxlength="4096" autocomplete="off" spellcheck="false"></label>
@@ -16,8 +30,22 @@ button[type=submit]{background:#2677e8;color:white;border-color:transparent}smal
 <script>
 (async()=>{
  const invoke=window.__TAURI__.core.invoke;
- const {context,labels}=await invoke('achbit_ssh_auth_context');
- const text=labels[navigator.language.toLowerCase().startsWith('zh')?'zh':'en'];
+ const {context,labels,language,theme,accent,tokens,overrides}=await invoke('achbit_ssh_auth_context');
+ const root=document.documentElement;
+ root.lang=language;
+ const text=labels[language==='en-US'?'en':'zh'];
+ const dark=theme==='system'?matchMedia('(prefers-color-scheme: dark)').matches:theme==='dark'||theme==='achbit-gui-dark';
+ const mode=dark?'dark':'light';
+ root.style.colorScheme=mode;
+ const preset=['purple','green'].includes(accent)?accent:'blue';
+ let custom;
+ try {custom=JSON.parse(overrides || '{}')} catch {custom={}}
+ for(const name of ['surface','surface-subtle','surface-hover','surface-active','background','border','foreground','foreground-strong','muted','danger','accent']){
+   const key=name==='accent'?'--ac-custom-'+mode+'-accent':'--ac-theme-'+mode+'-'+name;
+   const fallback=name==='accent'?'--ac-accent-'+preset+'-'+mode:key;
+   const value=custom?.[key];
+   root.style.setProperty('--'+name,/^#[\da-f]{6}([\da-f]{2})?$/i.test(value)?value:tokens[fallback]);
+ }
  const el=id=>document.getElementById(id);
  el('title').textContent=text[context.confirm?'confirmTitle':'title'];
  for(const id of ['endpoint','prompt'])el(id).textContent=context[id];
@@ -26,7 +54,8 @@ button[type=submit]{background:#2677e8;color:white;border-color:transparent}smal
  el('secretLabel').hidden=context.confirm;el('saveLabel').hidden=!context.canSave;el('privacy').hidden=context.confirm;
  el('secret').required=!context.confirm;
  el('error').textContent=context.error==='authentication_rejected'?text.rejected:(context.error??'');
- if(!context.confirm)el('secret').focus();
+ if(context.confirm)el('prompt').style.maxHeight='max(120px, calc(100vh - 160px))';
+ el(context.confirm?'cancel':'secret').focus();
  const respond=async reply=>{
    el('submit').disabled=true;el('cancel').disabled=true;
    try{await invoke('achbit_ssh_auth_respond',{id:context.id,reply});el('secret').value='';}

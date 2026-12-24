@@ -16,7 +16,7 @@ export function AgentReaderBody({ viewKey, active, ready, addressed, language, c
     if (active && ready && !addressed) bodyRef.current?.focus({ preventScroll: true });
   }, [active, ready, addressed, viewKey, bodyRef]);
   return <>
-    <div ref={bodyRef} {...viewport.bodyHandlers} className={`agent-tasks__child-body ${className}`} onClickCapture={event => {
+    <div ref={bodyRef} {...viewport.bodyHandlers} data-viewer-focus="" className={`agent-tasks__child-body ${className}`} onClickCapture={event => {
       const control = (event.target as Element).closest<HTMLElement>('summary, button[aria-expanded]');
       if (!control) return;
       if (!control.dataset.conversationAnchor && !control.dataset.conversationDisclosure) {
