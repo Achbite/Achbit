@@ -467,7 +467,7 @@ pub(super) fn validate_message_filesystem_references(
         let logical_path = reference
             .get("logicalPath")
             .and_then(Value::as_str)
-            .filter(|value| valid_reference_logical_path(value))
+            .filter(|value| valid_logical_path(value))
             .ok_or((
                 "conversation_filesystem_reference_invalid",
                 "Filesystem reference lacks a valid logicalPath.".to_string(),
@@ -568,20 +568,6 @@ pub(super) fn validate_message_filesystem_references(
         }
     }
     Ok(())
-}
-
-pub(super) fn valid_reference_logical_path(value: &str) -> bool {
-    if value.is_empty() || value.len() > 4_096 || value.contains('\0') || value.contains('\\') {
-        return false;
-    }
-    if value == "." {
-        return true;
-    }
-    !value.starts_with('/')
-        && !value.ends_with('/')
-        && value
-            .split('/')
-            .all(|segment| !segment.is_empty() && !matches!(segment, "." | ".."))
 }
 
 fn resolve_catalog_reference_path(

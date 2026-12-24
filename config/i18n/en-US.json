@@ -2307,6 +2307,7 @@
     "agent.composer.expandInput": "Expand input",
     "agent.composer.collapseInput": "Collapse input",
     "agent.attachment.error.maxFiles": "Add up to 8 attachments per message.",
+    "error.message_filesystem_reference_limit": "Each message allows 8 attachments. Long text uses one slot. Remove an attachment and try again.",
     "agent.attachment.error.mixedSelection": "Select files and folders separately. You can add both to the same message.",
     "agent.attachment.error.notText": "“{name}” is not a text attachment.",
     "agent.attachment.error.totalSize": "Attachment text cannot exceed 512 KiB in total.",

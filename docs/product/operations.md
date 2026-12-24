@@ -42,7 +42,7 @@ The Kernel names for basic file, Shell and web operations are `fs.read`, `fs.wri
 
 Choose **Computer Use** for a page in Achbit’s Reader or a native window. Reader tools need the originating GUI; desktop control needs its helper and OS permissions. Inspect the target first. Native coordinate input needs a foreground observation; if input was dispatched but its screenshot failed, observe again rather than repeating it. For a tab already open in the user’s Chrome, choose **Chrome** instead: allow Chrome’s connection prompt if intended, then identify the tab by its returned `pageId`.
 
-Paste PNG, JPEG, GIF or WebP images into the GUI composer to add removable thumbnail attachments (up to 8 MiB each, within the shared eight-attachment limit). Upload occurs when the message is sent, including image-only messages; a failed upload preserves the draft for retry.
+Paste PNG, JPEG, GIF or WebP images into the GUI composer to add removable thumbnails. Each [image attachment](model-services.md#image-attachments) can be up to 8 MiB after preparation. For larger sources up to 32 MiB, pasting sends the original to the connected Host for resizing, including the remote Host over SSH. This step does not archive the image or send it to a model. Sending the message uploads the prepared attachments, even for image-only messages. A failed upload preserves the draft for retry.
 
 User images and GUI observations supply pixels for one successful request. Later requests retain references; `session.read` with `view: images` and exact current-session image IDs reopens them. A live thumbnail, file path or presented artifact is not model visual input.
 
@@ -206,7 +206,7 @@ Summary/tools views include input rejections and permission-review decisions. Us
 
 ## Attachments, file links and notices
 
-In the composer, choose **Files and folders** to attach several folders in one selection. Select files separately if you want both kinds in the same message. Each folder counts as one of the eight attachments; its contents are not uploaded.
+In the composer, choose **Files and folders** to attach several folders in one selection. Select files separately if you want both kinds in the same message. Each folder counts as one of the eight attachments. Its contents are not uploaded. A message body over 32 KiB in UTF-8 uses one of those eight slots, leaving seven for files, folders and pasted attachments.
 
 File and folder attachments have separate open and remove controls. Click a folder to open that directory in the system file manager. Click an image to enlarge it over the current conversation; Escape closes it without opening a Reader tab or editor. Other files, including HTML and PDF, follow **Settings → Files & preview → Open files with** (Achbit Reader or Visual Studio Code). In Reader, ordinary HTML is read-only and PDFs support paging. Previewing a draft attachment does not send it or create a Session.
 

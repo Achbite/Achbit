@@ -2307,6 +2307,7 @@
     "agent.composer.expandInput": "展开输入框",
     "agent.composer.collapseInput": "收起输入框",
     "agent.attachment.error.maxFiles": "每条消息最多添加 8 个附件。",
+    "error.message_filesystem_reference_limit": "每条消息最多添加 8 个附件，超长文本也占一个名额。请移除附件后重试。",
     "agent.attachment.error.mixedSelection": "请分两次选择文件和文件夹，可以添加到同一条消息。",
     "agent.attachment.error.notText": "“{name}”不是可直接附加的文本文件。",
     "agent.attachment.error.totalSize": "附件文本总计不能超过 512 KiB。",

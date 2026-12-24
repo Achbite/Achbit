@@ -29,19 +29,11 @@ pub(crate) async fn conversation_command_submit(
             .collect::<String>()
     });
     if let Some(field) = input_field {
-        if command
-            .get("filesystemReferences")
-            .is_some_and(|value| !value.is_array())
-        {
-            return ApiResponse::error(
-                "filesystem_reference_invalid",
-                "filesystemReferences must be an array.",
-            );
-        }
-        if let Some(content) = command[field]
-            .as_str()
-            .filter(|content| content.len() > INPUT_FILE_THRESHOLD)
-        {
+        let attachment = match achbit_kernel_abi::message_text_attachment(&command, field) {
+            Ok(value) => value,
+            Err((code, message)) => return ApiResponse::error(code, message),
+        };
+        if let Some(content) = attachment {
             let input_id = match command["commandId"].as_str() {
                 Some(id) => id,
                 None => {

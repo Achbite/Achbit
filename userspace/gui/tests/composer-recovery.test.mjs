@@ -41,6 +41,20 @@ test('append confirmation and limits are atomic; undo fingerprint protects newer
   const before = cloneComposerState(full);
   assert.throws(() => restoreUnappliedInputs(full, [{ ...input('overflow', 3), filesystemReferences: [reference('extra')] }], true), /message_filesystem_reference_limit/);
   assert.deepEqual(full, before);
+
+  // Two 16,383-byte inputs plus the paragraph separator exactly fill the inline budget.
+  const text = '文'.repeat(5461);
+  const first = { ...input('first', 1, text), filesystemReferences: full.filesystemReferences.slice(0, 4) };
+  const second = { ...input('second', 2, text), filesystemReferences: full.filesystemReferences.slice(4) };
+  const empty = emptyComposerState();
+  assert.equal(restoreUnappliedInputs(empty, [first, second]).draft, text + '\n\n' + text);
+  const longer = { ...second, text: text + 'x' };
+  const history = structuredClone([first, longer]);
+  assert.throws(() => restoreUnappliedInputs(empty, [first, longer]), /message_filesystem_reference_limit/);
+  assert.deepEqual(empty, emptyComposerState());
+  assert.deepEqual([first, longer], history);
+  const fewer = { ...longer, filesystemReferences: longer.filesystemReferences.slice(1) };
+  assert.equal(restoreUnappliedInputs(empty, [first, fewer]).filesystemReferences.length, 7);
 });
 
 test('attachment-only recovered drafts are sendable data and submission failure retains all accepted resources', async t => {

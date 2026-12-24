@@ -805,7 +805,7 @@ async fn resolve_cli_filesystem_references(
     files: &[String],
     directories: &[String],
 ) -> Result<Vec<FilesystemReference>, String> {
-    if files.len() + directories.len() > 8 {
+    if files.len() + directories.len() > achbit_kernel_abi::MAX_MESSAGE_FILESYSTEM_REFERENCES {
         return Err(crate::language().text("cli.attachmentLimit").to_string());
     }
     let references = files

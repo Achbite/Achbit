@@ -429,17 +429,8 @@ impl HttpKernelClient {
                     command["guidanceReferences"] = json!(guidance);
                 }
             }
-            if command
-                .get("filesystemReferences")
-                .is_some_and(|value| !value.is_array())
-            {
-                return Err(KernelClientError::Api(
-                    "filesystemReferences must be an array.".into(),
-                ));
-            }
-            if let Some(text) = command[field]
-                .as_str()
-                .filter(|text| text.len() > 32 * 1024)
+            if let Some(text) = achbit_kernel_abi::message_text_attachment(&command, field)
+                .map_err(|(_, message)| KernelClientError::Api(message.into()))?
             {
                 let id = command["commandId"]
                     .as_str()
@@ -787,6 +778,23 @@ fn decode_api_data<T: DeserializeOwned>(value: Value) -> KernelClientResult<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn implicit_text_upload_checks_attachment_capacity_before_upload() {
+        let config = KernelClientConfig::new("invalid:fixture")
+            .with_host_shell_token(format!("achost_{}", "a".repeat(64)));
+        let client = HttpKernelClient::new(config).unwrap();
+        for (kind, field) in [("message.submit", "text"), ("context.focus", "task")] {
+            let command = json!({"type": kind, "commandId":"command:input", "sessionId":"session:test",
+                (field): "文".repeat(11000), "filesystemReferences": vec![json!({}); 8]});
+            let result = client
+                .submit_conversation_command("session:test", &command)
+                .await;
+            assert!(
+                matches!(result, Err(KernelClientError::Api(message)) if message.contains("eight"))
+            );
+        }
+    }
 
     #[test]
     fn daemon_error_retains_code_and_original_message() {

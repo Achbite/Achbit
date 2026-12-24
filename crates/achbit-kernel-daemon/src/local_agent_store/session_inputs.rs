@@ -184,7 +184,7 @@ pub(super) fn validate_filesystem_references(
     let references = value.as_array().ok_or_else(|| {
         LocalAgentStoreError::new(error_code, "filesystemReferences must be an array.")
     })?;
-    if references.len() > 8 {
+    if references.len() > achbit_kernel_abi::MAX_MESSAGE_FILESYSTEM_REFERENCES {
         return Err(LocalAgentStoreError::new(
             error_code,
             "A message can include at most eight filesystem references.",

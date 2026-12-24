@@ -1,4 +1,5 @@
 import type { QueuedInputProjection } from '@achbit/protocol';
+import { shouldUploadMessageText } from '../../services/pastedText';
 import { cloneComposerState, composerStateIsEmpty, type ComposerState } from './composerSubmission';
 
 export function composerContentKey(state: ComposerState): string {
@@ -50,9 +51,8 @@ export function restoreUnappliedInputs(current: ComposerState, inputs: readonly 
     for (const item of input.guidanceReferences ?? []) guidance.set(item.referenceId, structuredClone(item));
     restored.add(input.commandId);
   }
-  if (references.size + next.filesystemPaths.length + next.pastedImages.length + next.pastedTexts.length > 8)
-    throw new Error('message_filesystem_reference_limit');
   next.draft = text.filter(Boolean).join('\n\n');
+  shouldUploadMessageText(next.draft, references.size + next.filesystemPaths.length + next.pastedImages.length + next.pastedTexts.length);
   next.filesystemReferences = [...references.values()];
   next.pluginSelections = [...plugins.values()];
   next.guidanceReferences = [...guidance.values()];
