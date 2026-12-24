@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ContextCompositionProjection, ContextUsageProjection } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
 import { useSettingsHelp } from '../settings-center/SettingsHelp';
@@ -59,7 +59,6 @@ export function ContextUsageControl({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const interaction = useInteractionFocus();
   useDismissibleLayer({ open: contextOpen, roots: [rootRef], trigger: triggerRef, onDismiss: () => setContextOpen(false) });
-  useViewportBounds(panelRef, contextOpen);
   const [hoverContextKey, setHoverContextKey] = useState<ContextFocusKey | null>(null);
   const retained = contextUsage ? null : retainedReading;
   const displayedUsage = contextUsage ?? retained?.usage ?? null;
@@ -118,6 +117,32 @@ export function ContextUsageControl({
     ?? capacityMetrics[0];
   const cache = lastCallInputCacheMetric(displayedUsage);
   const hasContextFacts = Boolean(displayedUsage || contextReceipt);
+
+  // The conversation clips its own overlays, including in split Reader. Measure
+  // the anchor, not the animated panel or the height of the scrolling transcript.
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const anchor = rootRef.current;
+    const pane = anchor?.closest('.local-agent');
+    if (!panel || !anchor || !pane) return;
+    const chat = anchor.closest('.local-agent__chat-surface');
+    const fit = () => {
+      const clip = chat?.classList.contains('local-agent__chat-surface--floating') ? chat : pane;
+      const bounds = clip.getBoundingClientRect();
+      const button = anchor.getBoundingClientRect();
+      panel.style.setProperty('--context-left-room', `${button.right - bounds.left - 8}px`);
+      panel.style.setProperty('--context-top-room', `${button.top - bounds.top - 8}px`);
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(pane);
+    if (chat) observer.observe(chat);
+    observer.observe(anchor);
+    const composer = anchor.closest('.local-agent__composer-shell');
+    if (composer) observer.observe(composer);
+    return () => observer.disconnect();
+  }, [contextOpen, hasContextFacts, rootRef]);
+  useViewportBounds(panelRef, contextOpen);
 
   useEffect(() => {
     if (contextOpen && panelRef.current) focusOpenedPanel(panelRef.current, panelRef.current.querySelector('button'), interaction);
