@@ -16,6 +16,7 @@ function questionLayout() {
     return { x: x + width / 2, y: y + height / 2, height, top: element.scrollTop, overflow: element.scrollHeight - element.clientHeight };
   };
   return { prompt: area(prompt), options: area(options), listTop: list.scrollTop, formTop: form.top,
+    reachableChoices: [...options.querySelectorAll('.local-agent__question-choice')].filter(reachable).length,
     visible: form.bottom <= box.bottom + 1 && form.bottom <= card.getBoundingClientRect().bottom + 1
       && reachable(card.querySelector('textarea')) && reachable(card.querySelector('button[type=submit]'))
       && options.getBoundingClientRect().bottom <= form.top && options.clientHeight >= options.firstElementChild.offsetHeight };
@@ -57,6 +58,11 @@ export async function checkProjectQuestions({navigate,evaluate,click,key,type,fr
   assert.ok(await evaluate(`document.activeElement.matches('.project-questions .local-agent__question-choice:first-child')`));
   try {
     await viewport(420, 680); await frame();
+    const fitted = await layout();
+    await record('project-question-fitted', fitted, fitted.visible && fitted.prompt.overflow > 0
+      && fitted.options.overflow === 0 && fitted.reachableChoices === 3);
+    // At this width the labels wrap, exercising independent option scrolling.
+    await viewport(390, 680); await frame();
     const narrow = await layout();
     await record('project-question-narrow', narrow, narrow.visible && narrow.prompt.height > 0 && narrow.options.overflow > 0);
     await wheel(narrow.options, '.local-agent__question-options');

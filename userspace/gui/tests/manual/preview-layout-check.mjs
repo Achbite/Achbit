@@ -1,6 +1,6 @@
 // Assertions are specific to the interactive preview's two documented placements.
 import assert from 'node:assert/strict';
-import { checkPreviewDesign } from './preview-design-check.mjs';
+import { checkPreviewDesign, previewToolbarState } from './preview-design-check.mjs';
 import { checkPlayingPreview, checkPreviewBoundaries } from './preview-boundary-check.mjs';
 
 const surface = '.interactive-preview__surface';
@@ -20,10 +20,11 @@ function observe(selector) {
     return { left, top, right, bottom, width, height };
   };
   const toolbar = el.querySelector('.interactive-preview__controls');
+  const style = toolbar && getComputedStyle(toolbar);
   return {
     pane: box(el.closest('.local-agent__body') ?? el.querySelector('.interactive-preview__body')),
     body: box(el.querySelector('.interactive-preview__body')), frame: box(el.querySelector('iframe')),
-    controls: toolbar && box(toolbar), visible: toolbar && getComputedStyle(toolbar).visibility === 'visible',
+    controls: toolbar && box(toolbar), idle: style && style.opacity === '0' && style.pointerEvents === 'none',
   };
 }
 export async function checkPreviewLayout(driver) {
@@ -34,7 +35,7 @@ export async function checkPreviewLayout(driver) {
     await cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
     await evaluate(`window.previewLayout.configure(${pane},${font},${zoom})`); await frame();
   };
-  const visible = id => `(getComputedStyle(document.querySelector('${card(id)} ${controls}')).visibility==="visible")`;
+  const toolbarState = (id, shown) => previewToolbarState(card(id), shown);
   const scroll = async id => { await evaluate(`document.querySelector('${card(id)}').scrollIntoView({block:'start'})`); await frame(); };
   const count = n => until(`window.previewLayout.activations()===${n}`);
   const waitSized = async id => {
@@ -54,7 +55,7 @@ export async function checkPreviewLayout(driver) {
       const m = measured[id] = await metrics(id);
       pass &&= close(m.body.left + m.body.width / 2, m.pane.left + m.pane.width / 2)
         && m.body.left >= m.pane.left - 1 && m.body.right <= m.pane.right + 1
-        && m.controls.bottom <= m.frame.top + 1 && m.visible === false;
+        && m.controls.bottom <= m.frame.top + 1 && m.idle;
     }
     const { small, fixed, application } = measured;
     pass &&= close(small.frame.width, 48 * size.zoom, 2) && close(small.frame.height, 36 * size.zoom, 2)
@@ -70,30 +71,33 @@ export async function checkPreviewLayout(driver) {
   const wide = await metrics('application');
   const { left: x, top: y, width, height } = wide.controls;
   const toolbarImage = async () => (await cmd('Page.captureScreenshot', { format: 'png', clip: { x, y, width, height, scale: 1 } })).data;
+  await until(toolbarState('application', false));
   const idle = await toolbarImage();
   await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: wide.frame.left + 32, y: wide.frame.top + 32 });
   await frame();
+  await until(toolbarState('application', true));
   assert.ok(await toolbarImage() !== idle, 'wide preview actions did not paint on hover');
   await moveOutside(); await scroll('small');
   const small = (await metrics('small')).frame;
   const point = { x: small.left + small.width / 2, y: small.top + small.height / 2 };
   await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point }); await frame();
-  assert.ok(await evaluate(visible('small')), 'hovering the iframe should reveal the toolbar without a click');
+  await until(toolbarState('small', true));
   const trigger = `${card('small')} [data-ui-part="more"]`;
   const button = await evaluate(`document.querySelector('${trigger}').getBoundingClientRect().toJSON()`);
   await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: button.x + button.width / 2, y: button.y + button.height / 2 });
   await frame();
   const hovered = await metrics('small');
-  assert.ok(hovered.visible && await evaluate(`document.querySelector('${trigger}').matches(':hover')`));
+  assert.ok(!hovered.idle && await evaluate(`document.querySelector('${trigger}').matches(':hover')`));
   assert.deepEqual(hovered.frame, small, 'revealing actions must not move the document');
   assert.deepEqual(hovered.body, small, 'plain previews must not add a border around the document');
   assert.equal(await evaluate(`document.querySelector('${card('small')}').contains(document.activeElement)`), false);
   await count(0);
-  await moveOutside(); await until('!' + visible('small'));
-  await click(card('small') + ' iframe'); await count(1); await moveOutside(); await until(visible('small'));
-  await click('#outside'); await until('!' + visible('small'));
+  await moveOutside(); await until(toolbarState('small', false));
+  await click(card('small') + ' iframe'); await count(1); await moveOutside(); await until(toolbarState('small', true));
+  await click('#outside'); await until(toolbarState('small', false));
   for (let i = 0; i < 4 && !await evaluate(`document.activeElement.matches('${card('small')}')`); i++) await key('Tab');
-  assert.ok(await evaluate(visible('small')), 'keyboard focus did not reveal the inline actions');
+  assert.ok(await evaluate(`document.activeElement.matches('${card('small')}')`));
+  await until(toolbarState('small', true));
   await key('Tab');
   assert.ok(await evaluate(`document.activeElement.matches('${card('small')} [data-ui-part="more"]')`), 'More is not the first toolbar action');
   await key('Enter');
@@ -112,7 +116,7 @@ export async function checkPreviewLayout(driver) {
   for (const type of ['mousePressed', 'mouseReleased']) await cmd('Input.dispatchMouseEvent', { type, ...target, button: 'left', clickCount: 1 });
   await count(2);
   await until(`document.querySelector('${card('application')} [data-ui-part="more"]').getAttribute('aria-expanded')==='false'`);
-  await click('#outside'); await until('!' + visible('application'));
+  await click('#outside'); await until(toolbarState('application', false));
   await configure(sizes[2]); await scroll('small');
   await cmd('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
   const touch = async (x, y) => {
@@ -121,10 +125,11 @@ export async function checkPreviewLayout(driver) {
   };
   const touchFrame = (await metrics('small')).frame;
   await touch(touchFrame.left + touchFrame.width / 2, touchFrame.top + touchFrame.height / 2);
-  await count(3); await until(visible('small'));
+  await count(3); await until(toolbarState('small', true));
   const outside = await evaluate('document.querySelector("#outside").getBoundingClientRect().toJSON()');
   await touch(outside.left + outside.width / 2, outside.top + outside.height / 2);
-  await until('!' + visible('small'));
+  await until(`!document.querySelector('${card('small')}').contains(document.activeElement)`);
+  await until(toolbarState('small', true)); // Touch-only devices have no hover gesture.
   await cmd('Emulation.setTouchEmulationEnabled', { enabled: false });
   for (const id of ids) {
     await navigate('preview-layout', { reader: id }); await waitSized(id);
