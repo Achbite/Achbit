@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import tempfile
 import threading
@@ -182,21 +183,21 @@ export async function createSessionService(input) {{
             daemon.close()
 
 
-def disconnected_quit(*, via_update, cancel_active_runs):
+def disconnected_quit(*, via_update, cancel_active_runs, retry=False):
     # Desktop quit has a shorter deadline than Session shutdown. Close the HTTP
     # client after Session receives shutdown, before it can acknowledge cleanup.
     with tempfile.TemporaryDirectory(prefix='achbit-host-disconnect-') as directory:
         root = Path(directory)
         started, finish = root / 'started', root / 'finish'
         module = root / 'service.mjs'
-        module.write_text(f"""import {{ existsSync, writeFileSync }} from 'node:fs';
+        module.write_text(f"""import {{ appendFileSync, existsSync }} from 'node:fs';
 import {{ setTimeout as delay }} from 'node:timers/promises';
 import {{ createSessionService as real }} from {json.dumps((fixture.SESSION_BRIDGE.parent / 'local-agent/service.js').as_uri())};
 export async function createSessionService(input) {{
   const service = await real(input);
   const dispose = service.dispose.bind(service);
   service.dispose = async cancel => {{
-    writeFileSync({json.dumps(str(started))}, String(cancel));
+    appendFileSync({json.dumps(str(started))}, String(cancel));
     while (!existsSync({json.dumps(str(finish))})) await delay(10);
     await dispose(cancel);
   }};
@@ -221,17 +222,27 @@ export async function createSessionService(input) {{
                 body.update(action='commit', token=prepared['token'])
             elif cancel_active_runs:
                 path += '?cancelActiveRuns=true'
+            headers = {fixture.HOST_TOKEN_HEADER: daemon.token, 'Content-Type': 'application/json', 'Connection': 'close'}
             with closing(http.client.HTTPConnection('127.0.0.1', daemon.port, timeout=5)) as client:
-                client.request('POST', path, json.dumps(body), headers={
-                    fixture.HOST_TOKEN_HEADER: daemon.token, 'Content-Type': 'application/json', 'Connection': 'close',
-                })
+                client.request('POST', path, json.dumps(body), headers=headers)
                 fixture.wait_until(started.exists, 8, 'Session did not receive shutdown')
             # Give the HTTP server a turn to observe EOF while disposal is still blocked.
             time.sleep(0.25)
             if via_update:
                 blocked = fixture.api_envelope(daemon.base_url, '/api/host/readiness', token=daemon.token)
                 require(blocked.get('error') == 'host_updating', 'Disconnect released update admission during cleanup')
-            finish.touch()
+            if retry:
+                # Retry the same shutdown while the first request still owns disposal.
+                with closing(http.client.HTTPConnection('127.0.0.1', daemon.port, timeout=5)) as client:
+                    client.request('POST', path, json.dumps(body), headers=headers)
+                    readable, _, _ = select.select([client.sock], [], [], 0.25)
+                    require(not readable, 'Shutdown retry completed before Session cleanup')
+                    finish.touch()
+                    receipt = json.load(client.getresponse())['data']
+                    require(receipt['identity'] == daemon.identity and receipt['accepted'] and receipt['cleanupComplete'],
+                            'Shutdown retry did not receive the original cleanup result')
+            else:
+                finish.touch()
             require(started.read_text() == json.dumps(cancel_active_runs), 'Shutdown changed cancellation mode')
             require(daemon.process.wait(timeout=10) == 0, 'Disconnected quit did not exit cleanly')
             require(not (daemon.config_root / 'data/agent-runtime/host-connection.json').exists(),
@@ -247,7 +258,7 @@ export async function createSessionService(input) {{
                                              headers={fixture.HOST_TOKEN_HEADER: replacement.token})
             with fixture.URL_OPENER.open(request, timeout=3) as stream:
                 require(stream.readline().strip() == b'attached', 'Replacement Host rejected desktop registration')
-            print(f'[host-quit] PASS: {path} (cancel={cancel_active_runs}) completed after client disconnect and desktop reattached')
+            print(f'[host-quit] PASS: {path} (cancel={cancel_active_runs}, retry={retry}) completed after client disconnect and desktop reattached')
         finally:
             replacement.close()
 
@@ -260,3 +271,5 @@ if __name__ == '__main__':
     for via_update in [False, True]:
         for cancel in [False, True]:
             disconnected_quit(via_update=via_update, cancel_active_runs=cancel)
+    for cancel in [False, True]:
+        disconnected_quit(via_update=False, cancel_active_runs=cancel, retry=True)

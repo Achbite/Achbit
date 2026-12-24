@@ -6,10 +6,11 @@ use achbit_kernel_abi::{
     HOST_INSTANCE_ID_ENV, HOST_SHUTDOWN_IDENTITY_CONFLICT, HOST_SHUTDOWN_OWNER,
     KERNEL_DAEMON_SERVICE,
 };
+use std::future::Future;
 use std::sync::OnceLock;
 use tokio::sync::{watch, OwnedRwLockWriteGuard};
 
-static HOST_SHUTDOWN_REQUESTED: OnceLock<watch::Sender<bool>> = OnceLock::new();
+static HOST_SHUTDOWN_RESULT: OnceLock<watch::Sender<Option<bool>>> = OnceLock::new();
 static HOST_PROCESS_IDENTITY: OnceLock<HostProcessIdentity> = OnceLock::new();
 
 fn daemon_identity_from_environment(
@@ -88,15 +89,19 @@ pub(crate) async fn commit_host_shutdown(
     cancel_active_runs: bool,
     update_guard: Option<OwnedRwLockWriteGuard<()>>,
 ) -> Result<Value, String> {
-    stop_admission(&host);
-    let cleanup_complete = tokio::spawn(async move {
-        let complete = cleanup_owned_resources(&host, cancel_active_runs).await;
-        request_host_shutdown();
-        drop(update_guard);
-        complete
-    })
-    .await
-    .map_err(|error| format!("Host shutdown task failed: {error}"))?;
+    let cleanup_complete = if crate::host_lifecycle::begin_host_shutdown() {
+        let cleanup = finish_host_shutdown(host, cancel_active_runs);
+        tokio::spawn(async move {
+            let complete = cleanup.await;
+            drop(update_guard);
+            complete
+        })
+        .await
+        .map_err(|error| format!("Host shutdown task failed: {error}"))?
+    } else {
+        // A disconnected caller can retry while the original owner is still disposing.
+        wait_for_shutdown(host_shutdown_signal().subscribe()).await
+    };
     serde_json::to_value(HostShutdownReceipt {
         accepted: true,
         owner: HOST_SHUTDOWN_OWNER.to_string(),
@@ -106,13 +111,9 @@ pub(crate) async fn commit_host_shutdown(
     .map_err(|error| error.to_string())
 }
 
-fn stop_admission(host: &HostState) {
-    host.execution.stop_admission();
-    crate::host_lifecycle::begin_host_shutdown();
-}
-
 pub(crate) async fn shutdown_owned_host_resources(host: &HostState) -> bool {
-    stop_admission(host);
+    crate::host_lifecycle::begin_host_shutdown();
+    host.execution.stop_admission();
     cleanup_owned_resources(host, false).await
 }
 
@@ -156,11 +157,7 @@ async fn cleanup_owned_resources(host: &HostState, cancel_active_runs: bool) -> 
     crate::conversation_api::shutdown_conversation_titles(state).await;
     let session_service = state.session_service.clone();
     let session_cleanup_ok = match tokio::task::spawn_blocking(move || {
-        if cancel_active_runs {
-            session_service.shutdown_for_update(true)
-        } else {
-            session_service.shutdown()
-        }
+        session_service.shutdown_for_update(cancel_active_runs)
     })
     .await
     {
@@ -190,23 +187,51 @@ async fn cleanup_owned_resources(host: &HostState, cancel_active_runs: bool) -> 
     service_cleanup_ok && session_cleanup_ok && plugin_cleanup_ok
 }
 
-fn host_shutdown_signal() -> &'static watch::Sender<bool> {
-    HOST_SHUTDOWN_REQUESTED.get_or_init(|| watch::channel(false).0)
+fn host_shutdown_signal() -> &'static watch::Sender<Option<bool>> {
+    HOST_SHUTDOWN_RESULT.get_or_init(|| watch::channel(None).0)
 }
 
-pub(crate) fn request_host_shutdown() {
-    // Retain the terminal fact even when no waiter has subscribed yet.
-    host_shutdown_signal().send_replace(true);
+// Only the owner of the lifetime transition publishes a result. A task that
+// unwinds or is dropped must also release observers and disconnected retries.
+struct ShutdownResult<'a> {
+    signal: &'a watch::Sender<Option<bool>>,
+    complete: bool,
+}
+
+impl Drop for ShutdownResult<'_> {
+    fn drop(&mut self) {
+        self.signal.send_replace(Some(self.complete));
+    }
+}
+
+pub(crate) fn finish_host_shutdown(
+    host: HostState,
+    cancel_active_runs: bool,
+) -> impl Future<Output = bool> {
+    // Stop admission synchronously, before handing cleanup to the detached task.
+    host.execution.stop_admission();
+    ShutdownResult {
+        signal: host_shutdown_signal(),
+        complete: false,
+    }
+    .run(async move { cleanup_owned_resources(&host, cancel_active_runs).await })
+}
+
+impl ShutdownResult<'_> {
+    async fn run(mut self, cleanup: impl Future<Output = bool>) -> bool {
+        self.complete = cleanup.await;
+        self.complete
+    }
 }
 
 pub(crate) async fn wait_for_host_shutdown() {
     wait_for_shutdown(host_shutdown_signal().subscribe()).await;
 }
 
-async fn wait_for_shutdown(mut requested: watch::Receiver<bool>) {
+async fn wait_for_shutdown(mut requested: watch::Receiver<Option<bool>>) -> bool {
     loop {
-        if *requested.borrow_and_update() {
-            return;
+        if let Some(complete) = *requested.borrow_and_update() {
+            return complete;
         }
         requested
             .changed()
@@ -222,18 +247,42 @@ mod tests {
     #[tokio::test]
     async fn shutdown_notifies_existing_and_later_waiters() {
         // A local signal avoids changing the irreversible process-global latch.
-        let (requested, first) = watch::channel(false);
+        for complete in [true, false] {
+            check_shutdown_waiters(complete).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_result_follows_the_cleanup_future() {
+        let (signal, waiter) = watch::channel(None);
+        let result = || ShutdownResult {
+            signal: &signal,
+            complete: false,
+        };
+        let interrupted = result().run(std::future::pending());
+        assert_eq!(*waiter.borrow(), None);
+        drop(interrupted);
+        assert_eq!(*waiter.borrow(), Some(false));
+
+        let success = result().run(std::future::ready(true));
+        assert_eq!(*waiter.borrow(), Some(false));
+        assert!(success.await);
+        assert_eq!(*waiter.borrow(), Some(true));
+    }
+
+    async fn check_shutdown_waiters(complete: bool) {
+        let (requested, first) = watch::channel(None);
         let first = tokio::spawn(wait_for_shutdown(first));
         let second = tokio::spawn(wait_for_shutdown(requested.subscribe()));
         tokio::task::yield_now().await;
         assert!(!first.is_finished());
         assert!(!second.is_finished());
 
-        requested.send_replace(true);
+        requested.send_replace(Some(complete));
         tokio::time::timeout(Duration::from_secs(1), async {
-            first.await.unwrap();
-            second.await.unwrap();
-            wait_for_shutdown(requested.subscribe()).await;
+            assert_eq!(first.await.unwrap(), complete);
+            assert_eq!(second.await.unwrap(), complete);
+            assert_eq!(wait_for_shutdown(requested.subscribe()).await, complete);
         })
         .await
         .expect("every shutdown waiter must finish without another notification");

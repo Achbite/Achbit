@@ -176,8 +176,9 @@ async fn handle(host: &HostState, request: UpdateRequest) -> Result<Value, Strin
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 if let Err(error) = watched.updates.abort(token) {
                     eprintln!("update preparation recovery failed: {error}");
-                    shutdown_owned_host_resources(&watched).await;
-                    request_host_shutdown();
+                    if crate::host_lifecycle::begin_host_shutdown() {
+                        finish_host_shutdown(watched, false).await;
+                    }
                 }
             });
             Ok(json!({"prepared":true,"token":token}))
