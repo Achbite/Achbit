@@ -1,21 +1,29 @@
 #!/usr/bin/env python3
 """Replace the single GUI resource directory with a complete current build."""
 import argparse
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 
+from gui_assets import DIAGNOSTIC_HOOK, copy_gui_assets
 from macos_signing import require_same_identity, sign_app, signing_identity, staged_app_update
 
 
-def replace_ui(source, target, app=None):
+def replace_ui(source, target, app=None, *, preserve_diagnostics=False):
     source, target = source.resolve(), target.resolve()
     if not (source / 'index.html').is_file():
         raise ValueError(f'GUI index.html is missing: {source}')
     if source == target or source in target.parents or target in source.parents:
         raise ValueError('UI source and destination must be separate directories.')
+    entry = target / 'index.html'
+    diagnostics = None
+    if preserve_diagnostics and entry.is_file() and DIAGNOSTIC_HOOK in entry.read_text(encoding='utf-8'):
+        diagnostics = target / 'debug'
+    elif preserve_diagnostics and DIAGNOSTIC_HOOK in (source / 'index.html').read_text(encoding='utf-8'):
+        raise ValueError('Debug GUI assets require a Debug installation.')
     if app:
         app = app.resolve()
         identity = signing_identity()
@@ -24,7 +32,7 @@ def replace_ui(source, target, app=None):
             staged_ui = staged / target.relative_to(app)
             if staged_ui.exists():
                 shutil.rmtree(staged_ui)
-            shutil.copytree(source, staged_ui)
+            copy_gui_assets(source, staged_ui, diagnostics)
             sign_app(staged, identity)
         print(f'GUI resources published: {target}')
         return
@@ -33,7 +41,7 @@ def replace_ui(source, target, app=None):
     next_ui, previous = scratch / 'next', scratch / 'previous'
     installed = False
     try:
-        shutil.copytree(source, next_ui)
+        copy_gui_assets(source, next_ui, diagnostics)
         if target.exists():
             target.rename(previous)
         next_ui.rename(target)
@@ -56,7 +64,8 @@ def replace_ui(source, target, app=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--assets', type=Path, default=Path(__file__).resolve().parents[1] / 'bin/ui/web-achbit-gui')
+    output = Path(__file__).resolve().parents[1] / (os.environ.get('ACHBIT_OUTPUT_DIR') or 'bin')
+    parser.add_argument('--assets', type=Path, default=output / 'ui/web-achbit-gui')
     destination = parser.add_mutually_exclusive_group(required=True)
     destination.add_argument('--package', type=Path, help='Existing platform directory or Achbit.app')
     destination.add_argument('--output', type=Path, help='Publish a standalone built UI directory')
@@ -65,6 +74,8 @@ def main():
     if args.package:
         package = args.package.resolve()
         app = package if package.suffix == '.app' else package / 'Achbit.app'
+        if package.suffix != '.app' and not app.is_dir():
+            app = package / 'Achbit-Debug.app'
         if app.is_dir():
             target = app / 'Contents/Resources/web-achbit-gui'
         else:
@@ -75,7 +86,7 @@ def main():
     else:
         target = args.output
     try:
-        replace_ui(args.assets, target, app)
+        replace_ui(args.assets, target, app, preserve_diagnostics=args.package is not None)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f'UI update failed: {error}', file=sys.stderr)
         return 1

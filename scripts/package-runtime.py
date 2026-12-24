@@ -14,8 +14,12 @@ import tarfile
 import tempfile
 import zipfile
 
+if sys.flags.isolated and __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import windows_signing
 
+from gui_assets import copy_gui_assets
 from version import build_version
 from macos_signing import app_update_lock, require_same_identity, retain_live_app, sign_app, signing_identity
 from computer_use_package import assemble as assemble_computer_use, APP_NAME as COMPUTER_USE_APP
@@ -42,21 +46,11 @@ def copy_js_package(source, target, debug=False):
 
 def copy_gui(root, destination, debug=False):
     """Both packages use identical business assets; only Debug attaches diagnostics."""
-    shutil.copytree(root / 'userspace/gui/dist-achbit-gui', destination)
-    if debug:
-        shutil.copytree(root / '.build-cache/gui-diagnostics', destination / 'debug')
-        entry = destination / 'index.html'
-        html = entry.read_text()
-        if html.count('</head>') != 1:
-            raise ValueError('GUI entry must have one head for diagnostic assembly')
-        entry.write_text(html.replace('</head>', '<script src="./debug/ui.js"></script>\n</head>'))
+    diagnostics = root / '.build-cache/gui-diagnostics' if debug else None
+    copy_gui_assets(root / 'userspace/gui/dist-achbit-gui', destination, diagnostics)
 
 
-def shared(root, destination, dependency_list):
-    debug = os.environ.get('ACHBIT_BUILD_KIND', 'normal') == 'debug'
-    copy_js_package(root / 'userspace/session-core', destination / 'session-core', debug)
-    copy_js_package(root / 'userspace/protocol', destination / 'node_modules/@achbit/protocol')
-    copy_gui(root, destination / 'web-achbit-gui', debug)
+def copy_guides(root, destination):
     shutil.copytree(root / 'docs/product', destination / 'docs/product')
     shutil.copytree(root / 'docs/plugins', destination / 'docs/plugins')
     # Only ship declared resources. Local references and review drafts stay in the checkout.
@@ -67,10 +61,22 @@ def shared(root, destination, dependency_list):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(root / 'skills' / name / relative, target)
     shutil.copy2(root / 'docs/distribution.md', destination / 'docs/distribution.md')
+
+
+def copy_session_runtime(root, destination, debug=False):
+    copy_js_package(root / 'userspace/session-core', destination / 'session-core', debug)
+    copy_js_package(root / 'userspace/protocol', destination / 'node_modules/@achbit/protocol')
+    copy_guides(root, destination)
     shutil.copy2(root / 'LICENSE', destination / 'LICENSE')
     document_notices = root / 'skills/achbit-documents'
     shutil.copytree(document_notices / 'licenses', destination / 'licenses/documents/licenses')
     shutil.copy2(document_notices / 'THIRD_PARTY_NOTICES.md', destination / 'licenses/documents/THIRD_PARTY_NOTICES.md')
+
+
+def shared(root, destination, dependency_list):
+    debug = os.environ.get('ACHBIT_BUILD_KIND', 'normal') == 'debug'
+    copy_session_runtime(root, destination, debug)
+    copy_gui(root, destination / 'web-achbit-gui', debug)
     # The upstream package bundles its runtime dependencies. Keep its public
     # entrypoint and licenses intact; no host npm installation or downloads.
     chrome = (root / 'plugins/chrome-devtools/node_modules/chrome-devtools-mcp').resolve()
@@ -361,10 +367,12 @@ def publish_entries(stage, destination, archive, installer):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
-    common = sub.add_parser('shared')
-    common.add_argument('root', type=Path)
-    common.add_argument('destination', type=Path)
-    common.add_argument('dependency_list', type=Path)
+    for action in ('guides', 'shared'):
+        resources = sub.add_parser(action)
+        resources.add_argument('root', type=Path)
+        resources.add_argument('destination', type=Path)
+        if action == 'shared':
+            resources.add_argument('dependency_list', type=Path)
     assembly = sub.add_parser('assemble')
     for name in ('root', 'stage', 'shared', 'native', 'node', 'node-license'):
         assembly.add_argument('--' + name, type=Path, required=True)
@@ -381,7 +389,9 @@ def main():
     publication.add_argument('archive', type=Path, nargs='?')
     publication.add_argument('--installer', type=Path)
     args = parser.parse_args()
-    if args.action == 'shared':
+    if args.action == 'guides':
+        copy_guides(args.root, args.destination)
+    elif args.action == 'shared':
         shared(args.root, args.destination, args.dependency_list)
     elif args.action == 'assemble':
         if args.platform == 'win64' and not args.workspace_git:

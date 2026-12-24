@@ -283,7 +283,7 @@ class ProgramCleanupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='achbit-clean-dry-run-') as directory:
             root = Path(directory)
             (root / 'scripts').mkdir()
-            for name in ('clean-caches.sh', 'package-runtime.py', 'macos_signing.py', 'computer_use_package.py',
+            for name in ('clean-caches.sh', 'package-runtime.py', 'gui_assets.py', 'macos_signing.py', 'computer_use_package.py',
                          'windows_signing.py', 'version.py'):
                 shutil.copy2(ROOT / 'scripts' / name, root / 'scripts' / name)
             write(root, 'bin/macos-arm64/achbit-cli', b'program')
@@ -347,6 +347,10 @@ class SharedResourcesTests(unittest.TestCase):
 
             public.update({f'plugins/{name}': body for name, body in guidance.items()})
             self.assertEqual(files(destination / 'docs'), public)
+            development = Path(directory) / 'development'
+            subprocess.run([sys.executable, '-I', '-S', '-B', ROOT / 'scripts/package-runtime.py', 'guides',
+                            root, development], check=True)
+            self.assertEqual(files(development), {f'docs/{name}': body for name, body in public.items()})
             guide = (destination / 'docs/distribution.md').read_text().splitlines()
             for heading in ('## English', '## 简体中文'):
                 self.assertIn(heading, guide)
