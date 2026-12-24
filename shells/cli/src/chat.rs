@@ -78,8 +78,6 @@ pub(super) async fn run_chat(
         println!("{}", language().text("cli.navigationHelp"));
         println!("{}", language().text("cli.chatHelp"));
         println!("{}", language().text("cli.chatManagement"));
-        render_action_required_if_any(&mut io::stdout().lock(), &projection)
-            .map_err(|error| error.to_string())?;
     }
     render_pending_agent_decisions(client, &projection).await?;
     let mut editor = chat_editor::ChatEditor::default();
