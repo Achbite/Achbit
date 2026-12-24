@@ -49,7 +49,8 @@ pub(crate) fn local_agent_provider_stream_response(
             .record(
                 "request.started",
                 json!({
-                    "method": "POST", "url": provider_request_url(&profile, kind),
+                    "method": "POST",
+                    "url": crate::provider_transport::safe_url(&provider_request_url(&profile, kind), profile.api_key.as_deref()),
                     "model": profile.model, "apiSurface": profile.kind,
                     "codexTurnStateSent": prepared.codex.as_ref().map(|context| context.turn_state.get().is_some()),
                 }),
@@ -104,7 +105,7 @@ pub(crate) fn local_agent_provider_stream_response(
         };
         if let Err(error) = archive.record("response.headers", json!({
                 "statusCode": response.status().as_u16(),
-                "url": crate::provider_transport::safe_detail(response.url().as_str(), profile.api_key.as_deref()),
+                "url": crate::provider_transport::safe_url(response.url().as_str(), profile.api_key.as_deref()),
                 "contentType": response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
                 "codexTurnStateReceived": prepared.codex.as_ref().map(|_| response.headers().contains_key("x-codex-turn-state")),
             })) {
