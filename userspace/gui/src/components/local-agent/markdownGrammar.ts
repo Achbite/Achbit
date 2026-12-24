@@ -3,17 +3,28 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly';
 import remarkMath from 'remark-math';
-import type { Nodes as MarkdownNode } from 'mdast';
+import type { Nodes as MarkdownNode, Root } from 'mdast';
 
 export const markdownGrammar = unified().use(remarkParse).use(remarkGfm).use(remarkMath).use(remarkCjkFriendly);
 
-/** Block math may put TeX beside its dollar fences; keep those delimiters on their own lines for remark-math. */
-export function displayMathFences(text: string): string {
-  if (!text.includes('$$')) return text;
+declare module 'mdast' { interface RootData { insertedMathBreaks?: number[] } }
+
+/** Undo insertions in reverse order, including those made during later repair passes. */
+export function sourceOffset(root: Root, offset: number): number {
+  const inserted = root.data?.insertedMathBreaks;
+  if (inserted) for (let i = inserted.length - 1; i >= 0; i--) if (inserted[i] < offset) offset--;
+  return offset;
+}
+
+/** Use the parsed document directly unless compact TeX needs separate fence lines. */
+export function parseMarkdown(text: string) {
+  const inserted: number[] = [];
   for (;;) {
+    const root = markdownGrammar.parse(text);
+    if (!text.includes('$$')) return { root, source: text };
     const breaks: number[] = [];
     // Let Markdown identify blocks so code fences and inline code remain literal.
-    for (const node of markdownGrammar.parse(text).children) {
+    for (const node of root.children) {
       if (node.type !== 'math' || !node.position) continue;
       const start = node.position.start.offset!;
       const source = text.slice(start, node.position.end.offset!);
@@ -29,8 +40,14 @@ export function displayMathFences(text: string): string {
         break;
       }
     }
-    if (!breaks.length) return text;
-    for (const offset of breaks.reverse()) text = text.slice(0, offset) + '\n' + text.slice(offset);
+    if (!breaks.length) {
+      if (inserted.length) root.data = { ...root.data, insertedMathBreaks: inserted };
+      return { root, source: text };
+    }
+    for (const offset of breaks.reverse()) {
+      inserted.push(offset);
+      text = text.slice(0, offset) + '\n' + text.slice(offset);
+    }
     // A formerly unterminated block may have hidden later formulas from the parser.
   }
 }

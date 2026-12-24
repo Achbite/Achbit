@@ -32,7 +32,7 @@ function useFootnoteScope(text: string) {
   return text.includes('[^') ? `achbit-md-${id}-` : undefined;
 }
 
-const MarkdownBlockScope = createContext<{ key: string; start: number | undefined; streaming: boolean; copyPending: boolean } | null>(null);
+const MarkdownBlockScope = createContext<{ key: string; start: number | undefined; streaming: boolean; copyPending: boolean; previewPending?: boolean } | null>(null);
 
 /** Nested tables/fences share a parsed block, but have distinct source positions within it. */
 function MarkdownNodeScope({ node, children }: { node?: Element; children: React.ReactNode }) {
@@ -52,7 +52,7 @@ const COMPONENTS = {
     const language = /language-([^\s]+)/.exec(child.props.className ?? '')?.[1] ?? '';
     const code = String(child.props.children ?? '');
     return <MarkdownNodeScope node={node}>{language === 'achbit-preview'
-      ? <InlineInteractivePreview source={code} pending={streaming} />
+      ? <InlineInteractivePreview source={code} pending={streaming || !!block?.previewPending} />
       : language === 'mermaid' && !streaming
         ? <MermaidContent source={code} /> : <CodeContent code={code} language={language} streaming={streaming} copyPending={block?.copyPending} />}</MarkdownNodeScope>;
   },
@@ -140,11 +140,23 @@ function StreamingParagraph({ children, node: _node, ...attributes }: React.Comp
 }
 const STREAMING_COMPONENTS = { ...COMPONENTS, p: StreamingParagraph };
 
+// Cached documents can be reopened or shown twice. Reuse each immutable block's
+// path layout, but assign footnote IDs and action owners separately on each mount.
+const readingTrees = new WeakMap<Root, Root>();
+function readingTree(tree: Root, scope?: string) {
+  let reading = readingTrees.get(tree);
+  if (!reading) {
+    reading = readableResourceLinks(tree);
+    readingTrees.set(tree, reading);
+  }
+  return scopeFootnotes(reading, scope);
+}
+
 const RenderedBlock = memo(function RenderedBlock({ block, provisional }: { block: MarkdownBlock; provisional: boolean }) {
   const scope = useContext(FootnoteScope);
-  const tree = useMemo(() => readableResourceLinks(scopeFootnotes(block.tree, scope)), [block.tree, scope]);
+  const tree = useMemo(() => readingTree(block.tree, scope), [block.tree, scope]);
   return <MarkdownBlockScope.Provider value={{ key: block.key, start: block.tree.children[0]?.position?.start.offset,
-    streaming: block.streaming, copyPending: provisional && block.streaming }}>
+    streaming: block.streaming, copyPending: provisional && block.streaming, previewPending: block.previewPending }}>
     {toJsxRuntime(tree, { Fragment, jsx, jsxs, components: block.streaming ? STREAMING_COMPONENTS : COMPONENTS, passNode: true })}
   </MarkdownBlockScope.Provider>;
 });
@@ -280,7 +292,7 @@ export const ReadingMarkdown = memo(function ReadingMarkdown({ text }: { text: s
   return <div className="conversation-markdown">{blocks.map(block =>
     <MarkdownBlockScope.Provider key={block.key} value={{key:block.key,start:block.tree.children[0]?.position?.start.offset,
       streaming:false,copyPending:false}}>
-      {toJsxRuntime(open ? readableResourceLinks(scopeFootnotes(block.tree, scope)) : scopeFootnotes(block.tree, scope), { Fragment, jsx, jsxs, passNode:true, components: {
+      {toJsxRuntime(open ? readingTree(block.tree, scope) : scopeFootnotes(block.tree, scope), { Fragment, jsx, jsxs, passNode:true, components: {
         ...READER_COMPONENTS, a: open ? ScopedMarkdownLink : ({ children }) => <span>{children}</span>,
       } })}
     </MarkdownBlockScope.Provider>)}</div>;

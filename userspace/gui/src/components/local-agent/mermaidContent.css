@@ -1,3 +1,9 @@
+/* Mermaid measures this temporary SVG before returning the image. Even the
+   reduced-motion transition duration interpolates node transforms at measurement. */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-product='achbit-gui'] svg[id^='diagram-'] * { transition: none !important; }
+}
+
 .conversation-markdown .conversation-diagram { position: relative; min-width: 0; max-width: 100%; margin-inline: 0; overflow: visible; }
 .conversation-diagram__actions { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: flex-end; gap: 3px; width: fit-content; margin-left: auto; background: var(--ac-surface); border-radius: 18px; }
 .conversation-diagram__actions svg { width: 16px; height: 16px; }

@@ -1,13 +1,14 @@
 import { unified } from 'unified';
-import { markdownGrammar as parser, displayMathFences } from './markdownGrammar';
+import { parseMarkdown, sourceOffset } from './markdownGrammar';
+import { appendCode, openCodeFence, type OpenCodeFence } from './streamingCode';
 import remarkRehype from 'remark-rehype';
 import rehypeKatex from 'rehype-katex';
 import { defaultUrlTransform } from 'react-markdown';
 import { artifactLinkId, parseLocalTarget } from './resourceLinks';
-import type { Root as MarkdownRoot } from 'mdast';
+import type { Nodes as MarkdownNode, Root as MarkdownRoot } from 'mdast';
 import type { Element, Root, RootContent } from 'hast';
 
-declare module 'hast' { interface ElementData { formulaSource?: string; formulaError?: string } }
+declare module 'hast' { interface ElementData { formulaSource?: string; formulaError?: string; rawStart?: number } }
 
 export { formatDecisionProse } from './markdownGrammar';
 
@@ -23,7 +24,7 @@ const typesetter = unified().use(rehypeKatex).use(() => (_tree, file) => {
     element.data = { ...element.data, formulaError: diagnostic.cause instanceof Error ? diagnostic.cause.message : diagnostic.reason };
   }
 });
-export interface MarkdownBlock { key: string; tree: Root; streaming: boolean }
+export interface MarkdownBlock { key: string; tree: Root; streaming: boolean; previewPending?: boolean }
 
 // The Markdown parser determines the math scope (including quoted/list items and math code fences).
 // At EOF it also accepts an implicit close: while streaming this is not yet a finished equation.
@@ -68,9 +69,16 @@ function typesetMath(tree: Root, liveSource?: string) {
   }
 }
 
-function renderTree(root: MarkdownRoot, liveSource?: string) {
+function renderTree(root: MarkdownRoot, liveSource?: string, rawOffset = 0) {
   let nodes = 0;
   const tree = converter.runSync(root) as Root;
+  // Reader alerts match their original marker in both the first page and the
+  // complete document, even after compact TeX inserted its own line breaks.
+  for (const node of tree.children) {
+    if (node.type === 'element' && node.tagName === 'blockquote' && node.position) {
+      node.data = { ...node.data, rawStart: rawOffset + sourceOffset(root, node.position.start.offset!) };
+    }
+  }
   typesetMath(tree, liveSource);
   // Preserve react-markdown's literal HTML and URL policy with the same grammar.
   const clean = (node: Root | RootContent): void => {
@@ -139,53 +147,110 @@ export function completeMarkdown(root: MarkdownRoot, cacheKey?: string): Markdow
   return blocks;
 }
 
-function fullBlocks(text: string, cache = true): MarkdownBlock[] {
-  if (cache) {
-    const existing = cachedMarkdown(text);
-    if (existing) return existing;
-  }
-  return completeMarkdown(parser.parse(text), cache ? text : undefined);
+const liveTailBlocks = 2;
+
+function containsDefinition(node: MarkdownNode): boolean {
+  return node.type === 'definition' || node.type === 'footnoteDefinition'
+    || ('children' in node && node.children.some(containsDefinition));
+}
+
+function containsDisplayCode(node: MarkdownNode): boolean {
+  if (node.type === 'code') return !/^achbit-preview(?:\s|$)/u.test(node.lang ?? '');
+  return 'children' in node && node.children.some(containsDisplayCode);
+}
+
+/** Definitions can change links in an earlier list or quote. Rebuild that content
+ * with the whole document, but keep already settled fences and their live views. */
+function referencedBlocks(root: MarkdownRoot, source: string, previous: MarkdownBlock[]) {
+  const settled = new Map(previous.filter(block => !block.streaming).map(block => [block.key, block]));
+  const settledCode = new Set(root.children.slice(0, -liveTailBlocks)
+    .filter(containsDisplayCode).map(node => String(node.position!.start.offset!)));
+  return markdownBlocks(root, source).blocks.map(block => {
+    if (!settledCode.has(block.key)) return { ...block, streaming: true };
+    const node = block.tree.children[0];
+    const prior = settled.get(block.key);
+    if (node.type === 'element' && node.tagName === 'pre' && node.position) {
+      // Only strictly appended text reaches this comparison. A matching source
+      // range of a standalone literal cannot depend on a new definition.
+      const old = prior?.tree.children[0];
+      if (prior && old?.type === 'element' && old.tagName === 'pre' && old.position
+        && old.position.end.offset! - old.position.start.offset! === node.position.end.offset! - node.position.start.offset!) return prior;
+      return block;
+    }
+    // A quote or list can contain both a settled diagram and a preview. Keep
+    // reference-bearing previews pending until the whole document settles.
+    return { ...block, previewPending: true };
+  });
 }
 
 /** Only the parser-confirmed prefix freezes. Lists, tables and open fences stay in the tail. */
 export class StreamingMarkdownParser {
   private text = '';
-  private offset = 0;
+  private rawOffset = 0;
+  private normalizedOffset = 0;
+  private openCode?: OpenCodeFence & { index: number };
   private frozen: MarkdownBlock[] = [];
   private blocks: MarkdownBlock[] = [];
   private streaming = true;
   private documentReferences = false;
 
   update(text: string, streaming: boolean): MarkdownBlock[] {
-    text = displayMathFences(text);
     if (this.text === text && this.streaming === streaming) return this.blocks;
+    const appending = this.streaming && streaming && text.startsWith(this.text);
+    if (appending && this.openCode) {
+      const code = appendCode(this.openCode, this.text, text);
+      if (code) {
+        const { index } = this.openCode;
+        this.text = text;
+        this.openCode.node = code;
+        this.blocks = this.blocks.slice();
+        this.blocks[index] = { ...this.blocks[index]!, tree: renderTree({ type: 'root', children: [code] }).tree };
+        return this.blocks;
+      }
+    }
+    this.openCode = undefined;
     // A committed document owns its final tree; the streaming prefix can now be released.
-    if (!streaming || !text.startsWith(this.text)) {
-      this.offset = 0; this.frozen = []; this.documentReferences = false;
+    if (!appending) {
+      this.rawOffset = this.normalizedOffset = 0;
+      this.frozen = []; this.blocks = []; this.documentReferences = false;
     }
     this.text = text; this.streaming = streaming;
-    if (!streaming) { this.blocks = fullBlocks(text); return this.blocks; }
-    const source = text.slice(this.offset);
-    const root = parser.parse(source);
-    // Definitions have document-wide meaning. Reconcile those documents as a whole.
-    if (root.children.some((node) => node.type === 'definition' || node.type === 'footnoteDefinition')) this.documentReferences = true;
-    if (this.documentReferences) {
-      const document = this.offset ? parser.parse(text) : root;
-      this.offset = 0; this.frozen = [];
-      this.blocks = markdownBlocks(document, text).blocks.map((block) => ({ ...block, streaming: true }));
+    if (!streaming) {
+      this.blocks = cachedMarkdown(text) ?? completeMarkdown(parseMarkdown(text).root, text);
       return this.blocks;
     }
-    const base = this.offset;
-    const freezeCount = Math.max(0, root.children.length - 2);
+    const tailDocument = parseMarkdown(text.slice(this.rawOffset));
+    const { root, source } = tailDocument;
+    // Definitions have document-wide meaning. Reconcile those documents as a whole.
+    if (!this.documentReferences && containsDefinition(root)) this.documentReferences = true;
+    if (this.documentReferences) {
+      const document = this.rawOffset ? parseMarkdown(text) : tailDocument;
+      this.rawOffset = this.normalizedOffset = 0;
+      this.frozen = [];
+      this.blocks = referencedBlocks(document.root, document.source, this.blocks);
+      // A generated footnote section can follow the last source block.
+      const fence = openCodeFence(document.root, document.source, text.length);
+      if (fence) {
+        const key = String(fence.node.position!.start.offset!);
+        const index = this.blocks.findIndex(block => block.key === key);
+        if (index >= 0) this.openCode = { ...fence, index };
+      }
+      return this.blocks;
+    }
+    const freezeCount = Math.max(0, root.children.length - liveTailBlocks);
     const tail = root.children.map((node, index): MarkdownBlock => ({
-      key: String(base + node.position!.start.offset!),
-      tree: renderTree({ type: 'root', children: [node] }, index >= freezeCount ? source : undefined).tree,
+      key: String(this.normalizedOffset + node.position!.start.offset!),
+      tree: renderTree({ type: 'root', children: [node], data: root.data }, index >= freezeCount ? source : undefined, this.rawOffset).tree,
       streaming: index >= freezeCount,
     }));
     this.blocks = [...this.frozen, ...tail];
+    const fence = openCodeFence(root, source, text.length);
+    if (fence) this.openCode = { ...fence, index: this.blocks.length - 1 };
     if (freezeCount > 0) {
       this.frozen = [...this.frozen, ...tail.slice(0, freezeCount)];
-      this.offset = base + root.children[freezeCount - 1]!.position!.end.offset!;
+      const end = root.children[freezeCount - 1]!.position!.end.offset!;
+      this.rawOffset += sourceOffset(root, end);
+      this.normalizedOffset += end;
     }
     return this.blocks;
   }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { InMemoryCommandJournal } from '../../../session-core/tests/support/memoryJournal.mjs';
 import { DEFAULT_USER_SETTINGS } from '../../../protocol/dist/index.js';
-import { loadGuiModelStore, loadGuiModule, installGuiFetch } from '../gui-projection-contract.mjs';
+import { loadGuiModelStore, loadGuiModule, loadGuiModules, installGuiFetch } from '../gui-projection-contract.mjs';
 import {
   actorWith,
   fakeRunPreparation,
@@ -63,6 +63,142 @@ test('streaming Markdown retains stable blocks and reconciles GFM and references
   const replacement = parser.update('Replacement\n\n| A | B |\n| - | - |\n| 1 | 2 |', true);
   assert.doesNotMatch(JSON.stringify(replacement), /First paragraph/);
   assert.match(JSON.stringify(replacement), /"tagName":"table"/);
+});
+
+test('late definitions update references without reverting settled code or diagrams to a draft', async t => {
+  const { StreamingMarkdownParser } = await loadGuiModule(t, '/src/components/local-agent/streamingMarkdown.ts');
+  for (const definition of ['[doc]: https://example.org/docs', '> [doc]: https://example.org/docs', '[^note]: 来源']) {
+    const parser = new StreamingMarkdownParser();
+    const start = '~~~mermaid\ngraph LR\nA --> B\n~~~\n\n~~~ts\nlet a = 1;\n~~~\n\n查看[说明][doc]或注释[^note]。\n\n继续。';
+    const first = parser.update(start, true);
+    const cited = start + '\n\n' + definition + '\n\n';
+    for (const source of [cited, cited + '补充。']) {
+      const current = parser.update(source, true);
+      assert.equal(current[0], first[0]);
+      assert.equal(current[1], first[1]);
+      assert.ok(!current[0].streaming && !current[1].streaming);
+      assert.match(JSON.stringify(current), definition.startsWith('[^') ? /来源/ : /https:\/\/example.org\/docs/);
+    }
+    const replaced = parser.update(cited.replace('B', 'C'), true);
+    assert.notEqual(replaced[0], first[0]);
+    assert.match(JSON.stringify(replaced[0]), /A --> C/);
+    assert.ok(parser.update('~~~mermaid\ngraph LR\nA -->', true)[0].streaming);
+    assert.ok(parser.update('[doc]: /test\n\n~~~achbit-preview\nartifact\n~~~\n\na\n\nb', true)[0].streaming);
+  }
+});
+
+test('nested diagrams remain diagrams as links resolve without enabling an interactive preview early', async t => {
+  const self = globalThis.self;
+  globalThis.self = {};
+  t.after(() => { if (self === undefined) delete globalThis.self; else globalThis.self = self; });
+  const [{ MarkdownContent }, { PreviewArtifactsScope }] = await loadGuiModules(t, [
+    '/src/components/local-agent/BufferedMarkdown.tsx', '/src/components/local-agent/InteractivePreview.tsx',
+  ]);
+  const { createElement: h } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const scope = { sessionId: 'session:preview', artifacts: [{ artifactId: 'artifact:sample', label: 'Sample', contentMode: 'fixed', contentType: 'text/html' }] };
+  const contents = '[来源][ref]\n\n~~~mermaid\ngraph LR\nA --> B\n~~~\n\n~~~achbit-preview\nartifact://artifact:sample\n~~~';
+  for (const prefix of ['> ', '  ']) {
+    const quote = (prefix === '  ' ? '- 示例\n\n' : '') + contents.split('\n').map(line => prefix + line).join('\n');
+    const text = quote + '\n\n正文\n\n后续\n\n[ref]: https://example.org/docs';
+    const render = streaming => renderToStaticMarkup(h(PreviewArtifactsScope.Provider, { value: scope }, h(MarkdownContent, { streaming }, text)));
+    const live = render(true);
+    assert.match(live, /class="conversation-diagram"/);
+    assert.match(live, /href="https:\/\/example.org\/docs"/);
+    assert.match(live, /interactive-preview--pending/);
+    assert.doesNotMatch(live, /data-preview-artifact/);
+    assert.match(render(false), /data-preview-artifact="artifact:sample"/);
+  }
+});
+
+test('worker and synchronous parsing retain original quote positions after compact formulas', async t => {
+  const self = globalThis.self;
+  let result;
+  globalThis.self = { postMessage: message => { result = structuredClone(message); } };
+  t.after(() => { if (self === undefined) delete globalThis.self; else globalThis.self = self; });
+  const [{ StreamingMarkdownParser, completeMarkdown }] = await loadGuiModules(t, [
+    '/src/components/local-agent/streamingMarkdown.ts', '/src/components/local-agent/markdownParser.worker.ts',
+  ]);
+  const text = '$$a\r\n+b$$\r\n\r\n$$b\r\n+c$$\r\n\r\n> [!NOTE]\r\n> 内容\r\n\r\n' + '正文'.repeat(12_000);
+  globalThis.self.onmessage({ data: { text, decisionProse: false } });
+  assert.ok(result.root);
+  const worker = completeMarkdown(result.root);
+  assert.deepEqual(new StreamingMarkdownParser().update(text, false), worker);
+  const quote = worker.find(block => block.tree.children[0].tagName === 'blockquote');
+  assert.equal(quote.tree.children[0].position.start.offset, text.indexOf('>') + 4);
+  assert.equal(quote.tree.children[0].data.rawStart, text.indexOf('>'));
+  const first = new StreamingMarkdownParser().update(text.slice(0, text.indexOf('正文')), true);
+  assert.equal(first.find(block => block.tree.children[0].tagName === 'blockquote').tree.children[0].data.rawStart, text.indexOf('>'));
+});
+
+test('settled dollar fences and literals leave the live parser input with their source offsets intact', async t => {
+  const [{ StreamingMarkdownParser }, { markdownGrammar }] = await loadGuiModules(t, [
+    '/src/components/local-agent/streamingMarkdown.ts', '/src/components/local-agent/markdownGrammar.ts',
+  ]);
+  const calls = t.mock.method(markdownGrammar, 'parse');
+  for (const head of ['~~~sh\necho $$\n~~~', '$$\nx=1\n$$', '$$x=1$$', '$$x=1\n+2$$', '`echo $$`', '\\$$']) {
+    const parser = new StreamingMarkdownParser();
+    const initial = head + '\n\n中文。\n\n下一段。\n\n';
+    parser.update(initial, true);
+    calls.mock.resetCalls();
+    const text = initial + '$$y=2$$\n\n~~~ts\nconst a = 1;\n~~~\n\n末段。';
+    const live = parser.update(text, true);
+    assert.ok(calls.mock.calls.length > 0);
+    assert.ok(calls.mock.calls.every(({ arguments: [input] }) => !input.startsWith(head)));
+    const final = parser.update(text, false);
+    assert.deepEqual(live.map(block => block.key), final.map(block => block.key));
+    const html = JSON.stringify(live);
+    assert.match(html, /y=2/);
+    assert.match(html, /const a = 1;/);
+  }
+});
+
+test('open code fences append literal lines and defer possible closers to Markdown', async t => {
+  const [{ StreamingMarkdownParser }, { markdownGrammar }] = await loadGuiModules(t, [
+    '/src/components/local-agent/streamingMarkdown.ts', '/src/components/local-agent/markdownGrammar.ts',
+  ]);
+  const calls = t.mock.method(markdownGrammar, 'parse');
+  for (const fence of ['~~~', '````']) {
+    const parser = new StreamingMarkdownParser();
+    let source = fence + 'ts\r\n' + 'const x = 1;\r\n'.repeat(180);
+    parser.update(source, true);
+    for (const chunk of ['中文\r', '\n', 'x = "$$";\r\n\r\n', '🔎\t\n', '    ' + fence + '\n', fence.slice(1), 'x\n  ', fence, '\r\n\r\n**结束**']) {
+      source += chunk;
+      calls.mock.resetCalls();
+      const live = parser.update(source, true);
+      if (!chunk.includes(fence[0]) && live.length === 1) {
+        assert.ok(calls.mock.calls.every(({ arguments: [input] }) => !input.includes('const x = 1;')));
+      }
+      assert.deepEqual(live, new StreamingMarkdownParser().update(source, true));
+    }
+    assert.deepEqual(parser.update(source, false), new StreamingMarkdownParser().update(source, false));
+    for (const nested of ['> ', '- ', '  ']) {
+      const prefix = nested + fence + 'js\n';
+      parser.update(prefix, true);
+      const text = prefix + nested + 'const a = 1;\n' + nested + fence;
+      assert.deepEqual(parser.update(text, true), new StreamingMarkdownParser().update(text, true));
+    }
+  }
+});
+
+test('open fences after references grow without reparsing or replacing generated footnotes', async t => {
+  const [{ StreamingMarkdownParser, completeMarkdown }, { markdownGrammar, parseMarkdown }] = await loadGuiModules(t, [
+    '/src/components/local-agent/streamingMarkdown.ts', '/src/components/local-agent/markdownGrammar.ts',
+  ]);
+  const calls = t.mock.method(markdownGrammar, 'parse');
+  for (const prefix of ['[link][ref]\n\n[ref]: guide.md', 'note[^1]\n\n[^1]: source']) {
+    const parser = new StreamingMarkdownParser();
+    const source = prefix + '\n\n$$x=1$$\n\n~~~ts\n' + 'const line = 1;\n'.repeat(180);
+    parser.update(source, true);
+    calls.mock.resetCalls();
+    const next = source + 'console.log(line);\n';
+    const live = parser.update(next, true);
+    assert.equal(calls.mock.callCount(), 0);
+    assert.deepEqual(live, new StreamingMarkdownParser().update(next, true));
+    const closed = next + '~~~\n\n[more]: file.md';
+    assert.deepEqual(parser.update(closed, true), new StreamingMarkdownParser().update(closed, true));
+    assert.deepEqual(parser.update(closed, false), completeMarkdown(parseMarkdown(closed).root));
+  }
 });
 
 test('Markdown table reading preserves streaming cells, source links and GFM alignment', async (t) => {
