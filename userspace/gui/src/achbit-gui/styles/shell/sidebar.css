@@ -2,6 +2,7 @@
   --sidebar-ink: color-mix(in srgb, var(--ac-foreground) 83%, var(--ac-sidebar));
   --sidebar-secondary: var(--ac-muted);
   --sidebar-inset: 9px;
+  --sidebar-end-padding: 6px;
   --sidebar-indent: 24px;
   display: flex;
   min-width: 0;
@@ -10,7 +11,7 @@
   gap: 12px;
   overflow: hidden;
   box-sizing: border-box;
-  padding: 5px 6px 4px 8px;
+  padding: 5px var(--sidebar-end-padding) 4px 8px;
 }
 
 :root[data-product='achbit-gui']:not([data-theme$='dark']) .achbit-gui-left-rail {
@@ -109,8 +110,8 @@
   min-height: 0;
   min-width: 0;
   /* Keep the vertical scrollbar on the rail edge while preserving the content inset. */
-  margin-inline-end: -7px;
-  padding-inline-end: 7px;
+  margin-inline-end: calc(-1 * var(--sidebar-end-padding));
+  padding-inline-end: var(--sidebar-end-padding);
   align-content: start;
   /* Rows truncate their labels, so this directory never scrolls sideways. */
   overflow-x: hidden;
