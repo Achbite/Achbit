@@ -248,23 +248,29 @@ pub(super) fn retain_tail_lines(bytes: &mut Vec<u8>, keep: usize) -> bool {
     true
 }
 
-pub(super) fn trim_utf8_prefix(bytes: &mut Vec<u8>) {
-    let count = bytes
+fn trim_utf8_prefix(output: &mut CapturedOutput) {
+    // Only a byte limit can split a code point. Keep malformed input visible
+    // to the lossy preview and archive diagnostics on an intact stream.
+    if !output.truncated {
+        return;
+    }
+    let count = output
+        .bytes
         .iter()
         .take_while(|byte| **byte & 0xc0 == 0x80)
         .count();
-    bytes.drain(..count);
+    output.bytes.drain(..count);
 }
 
 pub(super) fn bound_output_lines(stdout: &mut CapturedOutput, stderr: &mut CapturedOutput) {
+    trim_utf8_prefix(stdout);
+    trim_utf8_prefix(stderr);
     let stdout_lines = line_count(&stdout.bytes);
     let stderr_lines = line_count(&stderr.bytes);
     let stderr_keep = stderr_lines.min(BASH_OUTPUT_LIMIT_LINES / 2);
     let stdout_keep = stdout_lines.min(BASH_OUTPUT_LIMIT_LINES - stderr_keep);
     stdout.truncated |= retain_tail_lines(&mut stdout.bytes, stdout_keep);
     stderr.truncated |= retain_tail_lines(&mut stderr.bytes, BASH_OUTPUT_LIMIT_LINES - stdout_keep);
-    trim_utf8_prefix(&mut stdout.bytes);
-    trim_utf8_prefix(&mut stderr.bytes);
 }
 
 pub(super) fn join_output_reader(
@@ -366,4 +372,47 @@ pub(super) fn complete_shell_output(
             shell_exit_message(tool_name, exit_code),
         ))
     }
+}
+
+#[test]
+fn invalid_leading_bytes_survive_untruncated_shell_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = ShellOutputArchive {
+        directory: dir.path().to_owned(),
+        retained: false,
+    };
+    let capture = |stream, bytes: &[u8]| {
+        archive.open(stream).unwrap().write_all(bytes).unwrap();
+        CapturedOutput {
+            bytes: bytes.to_vec(),
+            truncated: false,
+        }
+    };
+    let raw = [0x80, 0x81];
+    let stdout = capture("stdout", &raw);
+    let stderr = capture("stderr", b"ok");
+    let result = complete_shell_output(
+        "attempt".into(),
+        "bash",
+        None,
+        Instant::now(),
+        Some(0),
+        false,
+        false,
+        archive,
+        stdout,
+        stderr,
+    )
+    .unwrap()
+    .output;
+    assert_eq!(result["stdout"], String::from_utf8_lossy(&raw).as_ref());
+    assert_eq!(result["stderr"], "ok");
+    assert_eq!(result["capturedBytes"], 4);
+    assert_eq!(result["truncated"], false);
+    assert_eq!(result["fullOutput"]["stdout"]["bytes"], 2);
+    assert!(result["fullOutput"]["stdout"]["textReadError"].is_string());
+    assert!(result["fullOutput"]["stderr"]
+        .get("textReadError")
+        .is_none());
+    assert_eq!(fs::read(dir.path().join("stdout.log")).unwrap(), raw);
 }
