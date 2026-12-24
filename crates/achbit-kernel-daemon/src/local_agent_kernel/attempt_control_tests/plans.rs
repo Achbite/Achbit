@@ -263,15 +263,6 @@ fn file_requests_cannot_replace_bound_project_write_authority() {
 
 #[test]
 fn shell_uses_existing_workspace_authority_without_asking_for_write_access() {
-    struct Workspace(WorkspaceAccess);
-    impl WorkspaceResolverPort for Workspace {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: self.0.clone(),
-            })
-        }
-    }
     for (access, expected_mode) in [
         (WorkspaceAccess::Project, "read"),
         (
@@ -280,7 +271,7 @@ fn shell_uses_existing_workspace_authority_without_asking_for_write_access() {
         ),
     ] {
         let (kernel, request, _) = kernel_with_request(
-            Arc::new(Workspace(access)),
+            Arc::new(CurrentWorkspace(access)),
             SHELL_TOOL,
             json!({"workspaceId":"workspace:test", "command":"pwd"}),
         );
@@ -299,17 +290,8 @@ fn shell_uses_existing_workspace_authority_without_asking_for_write_access() {
 
 #[test]
 fn uncovered_project_effects_require_plan_scope_even_with_a_call_approval() {
-    struct Workspace;
-    impl WorkspaceResolverPort for Workspace {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: WorkspaceAccess::Project,
-            })
-        }
-    }
     let (kernel, mut request, _) = kernel_with_request(
-        Arc::new(Workspace),
+        Arc::new(CurrentWorkspace(WorkspaceAccess::Project)),
         "fs.write",
         json!({"workspaceId":"workspace:test", "path":"outside-plan.txt", "content":"new content"}),
     );
@@ -397,17 +379,8 @@ fn uncovered_project_effects_require_plan_scope_even_with_a_call_approval() {
 
 #[test]
 fn added_directory_is_a_plan_target_without_implicitly_granting_write_authority() {
-    struct Workspace;
-    impl WorkspaceResolverPort for Workspace {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: WorkspaceAccess::Project,
-            })
-        }
-    }
     let (kernel, request, _) = kernel_with_request(
-        Arc::new(Workspace),
+        Arc::new(CurrentWorkspace(WorkspaceAccess::Project)),
         "fs.write",
         json!({"workspaceId":"workspace:test","path":"result.txt","content":"result"}),
     );
@@ -446,17 +419,8 @@ fn added_directory_is_a_plan_target_without_implicitly_granting_write_authority(
 
 #[test]
 fn plan_admission_uses_current_task_and_original_confirmation() {
-    struct Workspace;
-    impl WorkspaceResolverPort for Workspace {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: WorkspaceAccess::Project,
-            })
-        }
-    }
     let (kernel, request, _) = kernel_with_request(
-        Arc::new(Workspace),
+        Arc::new(CurrentWorkspace(WorkspaceAccess::Project)),
         "fs.write",
         json!({"workspaceId":"workspace:test","path":"src/result.txt","content":"result"}),
     );
@@ -696,17 +660,8 @@ fn delegated_plan_manifest_can_narrow_but_not_extend_confirmed_paths() {
 
 #[test]
 fn file_edit_permission_does_not_grant_shell_project_writes() {
-    struct Project;
-    impl WorkspaceResolverPort for Project {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: WorkspaceAccess::Project,
-            })
-        }
-    }
     let (kernel, request, _) = kernel_with_request(
-        Arc::new(Project),
+        Arc::new(CurrentWorkspace(WorkspaceAccess::Project)),
         SHELL_TOOL,
         json!({"workspaceId":"workspace:test","command":"printf x > source.cpp"}),
     );
@@ -729,17 +684,8 @@ fn file_edit_permission_does_not_grant_shell_project_writes() {
 
 #[test]
 fn confirmed_shell_plan_bounds_workspace_execution_without_host_approval() {
-    struct Workspace;
-    impl WorkspaceResolverPort for Workspace {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: WorkspaceAccess::Project,
-            })
-        }
-    }
     let (kernel, mut request, _) = kernel_with_request(
-        Arc::new(Workspace),
+        Arc::new(CurrentWorkspace(WorkspaceAccess::Project)),
         SHELL_TOOL,
         json!({"workspaceId":"workspace:test", "command":"printf result > build/result.txt"}),
     );
@@ -834,17 +780,8 @@ fn confirmed_shell_plan_bounds_workspace_execution_without_host_approval() {
 
 #[test]
 fn host_shell_grant_is_explicit_and_bound_to_run_workspace_and_environment() {
-    struct Workspace;
-    impl WorkspaceResolverPort for Workspace {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: WorkspaceAccess::Project,
-            })
-        }
-    }
     let (kernel, mut request, _) = kernel_with_request(
-        Arc::new(Workspace),
+        Arc::new(CurrentWorkspace(WorkspaceAccess::Project)),
         SHELL_TOOL,
         json!({"workspaceId":"workspace:test","command":"pwd", "requestHostPermission":"Read an explicitly requested Host resource"}),
     );
@@ -1066,15 +1003,6 @@ fn workspace_shell_cancel_receipt_preserves_output_and_cleanup_failures() {
         native_backend_id, SandboxBackend, SandboxBackendRegistry, SandboxProcessRequest,
         SandboxStatus,
     };
-    struct Workspace;
-    impl WorkspaceResolverPort for Workspace {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: WorkspaceAccess::Project,
-            })
-        }
-    }
     // Exercise the real Kernel execution/record/cancel path at the trusted
     // backend boundary; physical process reaping has executor and GUI tests.
     struct CancelBackend(bool);
@@ -1129,7 +1057,7 @@ fn workspace_shell_cancel_receipt_preserves_output_and_cleanup_failures() {
             ..Default::default()
         };
         let (kernel, request, _) = kernel_with_executor(
-            Arc::new(Workspace),
+            Arc::new(CurrentWorkspace(WorkspaceAccess::Project)),
             SHELL_TOOL,
             json!({"workspaceId":"workspace:test", "command":"printf started; sleep 30"}),
             crate::local_agent_product_tools::test_product_tools(),
@@ -1191,17 +1119,8 @@ fn workspace_shell_cancel_receipt_preserves_output_and_cleanup_failures() {
 
 #[test]
 fn confirmed_cancellation_is_limited_to_foreground_workspace_shells() {
-    struct Workspace;
-    impl WorkspaceResolverPort for Workspace {
-        fn resolve(&self, _: &str) -> Result<ResolvedWorkspace, LocalAgentKernelError> {
-            Ok(ResolvedWorkspace {
-                root: std::env::current_dir().unwrap().to_string_lossy().into(),
-                access: WorkspaceAccess::Project,
-            })
-        }
-    }
     let (kernel, request, _) = kernel_with_request(
-        Arc::new(Workspace),
+        Arc::new(CurrentWorkspace(WorkspaceAccess::Project)),
         SHELL_TOOL,
         json!({"workspaceId":"workspace:test", "command":"pwd"}),
     );
