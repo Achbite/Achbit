@@ -457,6 +457,9 @@ fn host_proxy_path_allowed(method: &str, path: &str) -> bool {
     if method == Method::OPTIONS.as_str() {
         return true;
     }
+    if method == "POST" && path == "/api/conversation/storage/maintenance" {
+        return true;
+    }
     let segments = path
         .trim_matches('/')
         .split('/')
@@ -558,6 +561,22 @@ fn host_proxy_path_allowed(method: &str, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_maintenance_accepts_only_the_reviewed_post_route() {
+        let path = "/api/conversation/storage/maintenance";
+        assert!(host_proxy_path_allowed("POST", path));
+        for method in ["GET", "PATCH", "PUT", "DELETE"] {
+            assert!(!host_proxy_path_allowed(method, path));
+        }
+        for other in [
+            format!("{path}/extra"),
+            format!("{path}/"),
+            path.replace("/storage", "//storage"),
+        ] {
+            assert!(!host_proxy_path_allowed("POST", &other));
+        }
+    }
 
     #[test]
     fn inactive_cleanup_has_its_own_delete_route() {
