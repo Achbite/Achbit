@@ -3,8 +3,7 @@
   --ac-rail-width: 46px;
   --ac-drawer-width: min(var(--ac-navigation-width), calc(100vw - 54px));
   --ac-sidebar-width: var(--ac-navigation-width);
-  --ac-conversation-shadow: 0 1px 3px color-mix(in srgb, var(--ac-shadow-color) 2.5%, transparent),
-    0 6px 24px -6px color-mix(in srgb, var(--ac-shadow-color) 7%, transparent);
+  --ac-conversation-shadow: 0 1px 2px color-mix(in srgb, var(--ac-shadow-color) 2%, transparent);
   --ac-pane-line: var(--ac-border);
   --ac-navigation-leading: calc(var(--ac-navigation-inset) + 3 * var(--ac-control-size) + 2 * var(--ac-navigation-control-gap) + var(--ac-navigation-title-gap));
   --ac-title-inset: max(8px, calc(var(--ac-navigation-leading) - var(--ac-sidebar-width)));
@@ -30,6 +29,12 @@
 }
 
 .achbit-gui-workbench:has([data-navigation-density='compact']) { --ac-navigation-row: 26px; }
+.achbit-gui-workbench > .local-agent__ui-events {
+  position: absolute;
+  z-index: var(--ac-workbench-layer-feedback);
+  inset: auto auto 8px 12px;
+  max-width: calc(100% - 24px);
+}
 .achbit-gui-notification-error {
   position: absolute;
   z-index: var(--ac-workbench-layer-feedback);
@@ -360,7 +365,6 @@
 :root[data-product='achbit-gui'] .local-agent__empty--welcome strong{font-size:clamp(21px,2.1vw,28px);font-weight:450;letter-spacing:-.025em}
 :root[data-product='achbit-gui'] .local-agent--workbench .local-agent__composer {
   border-radius: 20px;
-  --ac-pane-line: light-dark(color-mix(in srgb, var(--ac-border) 64%, var(--ac-surface)), var(--ac-border));
 }
 :root[data-product='achbit-gui'] .local-agent__composer-footer{padding:5px 10px 9px 13px}
 :root[data-product='achbit-gui'] .local-agent__composer-tools{gap:4px}

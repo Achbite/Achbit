@@ -1,4 +1,5 @@
 import { uiEvents } from '../../state/uiEvents';
+import { UiEventStack } from '../../components/local-agent/UiEventStack';
 import { TeamGraphRegion } from '../../components/collaboration/TeamGraphRegion';
 import { onConversationNavigation, type Destination } from '../openConversationMessage';
 import { findArchivedSession } from '../../services/storageManagement';
@@ -448,6 +449,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
       onKeyDown={(event) => {
         if (settingsOpen && event.key !== 'Escape') event.stopPropagation();
       }}>
+      <UiEventStack language={language} />
       <UiRegion slot="workbench.layout" regions={{
         titlebar: <><AchbitTitlebar sessionHeaderRef={setSessionHeader} language={language} settings={settingsOpen ?
         <Button ref={settingsClose} className="achbit-local-agent-settings__close" aria-keyshortcuts="Escape" onClick={() => void leaveSettings()}>
