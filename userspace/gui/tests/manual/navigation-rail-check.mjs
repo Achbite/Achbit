@@ -37,7 +37,37 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
     }
     return before;
   };
-  await metrics(1420); await navigate('send-echo',{scene:'navigation'}); await until(q(input));
+  await metrics(1420);
+  await navigate('send-echo', {scene:'opening'});
+  await until(q('.achbit-gui-conversation-opening[role="status"]'));
+  await frame();
+  assert.equal(await evaluate('window.echoFixture.readMarker()'), null, 'opening is not a visible reply');
+  await evaluate("window.echoFixture.profilePhase('error')");
+  await until(q('.achbit-gui-conversation-opening[role="alert"]'));
+  assert.equal(await evaluate('window.echoFixture.readMarker()'), null, 'an opening error is not a visible reply');
+  await evaluate("window.echoFixture.profilePhase('ready')");
+  await until(q(input) + " && window.echoFixture.readMarker() === 'run:fixture:completed'");
+  await click(gear); await until(q('.settings-nav-item'));
+  await evaluate("window.echoFixture.finishRun('run:settings')"); await frame();
+  assert.equal(await evaluate('window.echoFixture.readMarker()'), 'run:fixture:completed', 'settings cover the conversation');
+  await key('Escape'); await until("window.echoFixture.readMarker() === 'run:settings:completed'");
+  const expandReader = '[data-ui-action="reader.controls.toggle-expanded"]';
+  await click(read); await until(q(expandReader));
+  const floating = '.local-agent--expanded .local-agent__chat-surface--floating';
+  await click(expandReader); await until(q(floating + ':not([inert]) .local-agent__chat-heading button'));
+  await evaluate("window.echoFixture.finishRun('run:floating')");
+  await until("window.echoFixture.readMarker() === 'run:floating:completed'");
+  await click(floating + ' .local-agent__chat-heading button');
+  await until(q(floating) + '.inert && getComputedStyle(' + q(floating + ' .local-agent__viewport') + ').visibility === "hidden"');
+  await evaluate("window.echoFixture.finishRun('run:reader')"); await frame();
+  assert.equal(await evaluate('window.echoFixture.readMarker()'), 'run:floating:completed', 'minimized chat hides the reply');
+  await click('.local-agent__chat-launcher'); await until("window.echoFixture.readMarker() === 'run:reader:completed'");
+  await click(expandReader); await until('!' + q(floating));
+  await evaluate("window.echoFixture.finishRun('run:split')");
+  await until("window.echoFixture.readMarker() === 'run:split:completed'");
+  await click(read); await until('!' + q('.local-agent--reading'));
+
+  await navigate('send-echo',{scene:'navigation'}); await until(q(input));
   await evaluate(`void(window.gearNode=${q(gear)})`);
   assert.equal(await evaluate(q(project)+`.getAttribute('aria-expanded')`),'true');
   const directory = '#achbit-navigation-content';

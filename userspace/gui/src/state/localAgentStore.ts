@@ -18,7 +18,7 @@ import { createDecisionActions } from './local-agent/decisionActions';
 import { uiEvents } from './uiEvents';
 import { ChildDeliveryIndex } from '../components/local-agent/childDeliveryIndex';
 import { writePosition } from './readingPosition';
-import { readStoredRuns, retainReadRuns, storeReadRuns } from './readRunMarkers';
+import { readStoredRuns, retainReadRuns, runReadMarker, storeReadRuns } from './readRunMarkers';
 import { stillLocal } from './localInputs';
 import {
   getConversationCatalog,
@@ -258,8 +258,11 @@ export function createLocalAgentStore() {
     sessionStatuses: {},
     readRunMarkers: readStoredRuns(),
     markRunRead: (id, marker) => set(state => {
-      if (state.projection?.sessionId !== id || state.readRunMarkers[id] === marker) return state;
-      return { readRunMarkers: { ...state.readRunMarkers, [id]: marker } };
+      const { projection, readRunMarkers, sessionStatuses } = state;
+      if (projection?.sessionId !== id || readRunMarkers[id] === marker || runReadMarker(projection.run) !== marker) return state;
+      const status = sessionStatuses[id];
+      if (status?.run && status.revision > projection.revision && status.run.runId !== projection.run?.runId) return state;
+      return { readRunMarkers: { ...readRunMarkers, [id]: marker } };
     }),
     statusError: null,
     pluginCatalog: EMPTY_PLUGIN_CATALOG,
@@ -589,9 +592,8 @@ export function createLocalAgentStore() {
 
       const openingAtStart = openingFlight;
       const promise = (async () => {
-        const statuses = observeStatuses(set, refreshGeneration, signal);
         try {
-          const items = await statuses;
+          const items = await observeStatuses(set, refreshGeneration, signal);
           // A cold open owns its first read; refreshing sidebar status must not wait for that transport.
           if (!sessionId || generation !== refreshGeneration || (get().loading && !get().projection)) return;
           const opening = openingAtStart ?? openingFlight;
@@ -605,7 +607,7 @@ export function createLocalAgentStore() {
           const cached = cachedView?.projection;
           const status = items?.find((item) => item.sessionId === sessionId);
           if (cached && !needsRevalidation.has(cached) && !cached.agentContext && !cached.agentChildren?.length && get().errorSource !== 'projection' && status?.revision === cached.revision && !cached.assistantDraft
-            && !['running', 'waiting', 'releasing'].includes(status.run?.status ?? '')) {
+            && !isLiveRun(status.run)) {
             return;
           }
           const view = await readSessionView(sessionId, signal);
@@ -625,8 +627,6 @@ export function createLocalAgentStore() {
           if (generation === refreshGeneration && get().sessionId === sessionId) {
             set({ error: errorMessage(error), errorSource: 'projection' });
           }
-        } finally {
-          await statuses;
         }
       })();
       projectionRefreshFlight = { sessionId, generation: refreshGeneration, promise };

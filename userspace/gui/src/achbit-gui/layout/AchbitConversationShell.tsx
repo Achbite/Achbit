@@ -7,9 +7,10 @@ const AchbitConversationShell: React.FC<{
   inspectedAttempt?: string;
   onReaderLayoutChange?: (layout: ConversationReaderLayout) => void;
   readerNavigation?: ReaderNavigation;
-}> = ({ headerTarget, onReaderLayoutChange, readerNavigation, inspectedAttempt }) => (
+  whenChatVisible?: React.ReactNode;
+}> = props => (
   <main className="achbit-gui-session-main">
-    <LocalAgentPanel mode="workbench" headerTarget={headerTarget} inspectedAttempt={inspectedAttempt} onReaderLayoutChange={onReaderLayoutChange} readerNavigation={readerNavigation} />
+    <LocalAgentPanel mode="workbench" {...props} />
   </main>
 );
 

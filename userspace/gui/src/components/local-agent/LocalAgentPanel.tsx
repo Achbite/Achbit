@@ -49,10 +49,11 @@ interface LocalAgentPanelProps {
   headerTarget?: HTMLElement | null;
   onReaderLayoutChange?: (layout: ConversationReaderLayout) => void;
   readerNavigation?: ReaderNavigation;
+  whenChatVisible?: React.ReactNode;
   inspectedAttempt?: string;
 }
 
-const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', headerTarget, onReaderLayoutChange, readerNavigation, inspectedAttempt }) => {
+const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', headerTarget, onReaderLayoutChange, readerNavigation, inspectedAttempt, whenChatVisible }) => {
   const effectiveSettings = useSettingsStore((state) => state.effectiveSettings);
   const showReasoning = effectiveSettings['gui.showReasoning'] === true;
   const language = normalizeUiLanguage(effectiveSettings['workbench.language']);
@@ -202,6 +203,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
       {review.layer}
       {headerTarget ? createPortal(header, headerTarget) : header}
       <ConversationSurface floatingFor={floatingFor} title={title || t(language, 'agent.conversation.main')} language={language}
+        whenVisible={!graphOpen && whenChatVisible}
         input={composer.textareaRef} leaveMember={memberView ? leaveMember : undefined}
         nativePage={activeReader?.kind === 'browser' && hasNativeBrowser()}
         hasDraft={Boolean(composer.draft || composer.editingMessage)}

@@ -12,7 +12,7 @@ import { UiIcon as AchbitShellIcon, Button, IconButton } from '../../ui-componen
 import { ProductUpdateNotice } from '../../components/shared/ProductUpdateNotice';
 import { PluginTip } from './PluginTip';
 import { SessionRunStatus } from '../../components/local-agent/SessionRunStatus';
-import { runReadMarker } from './useReadRunMarkers';
+import { runReadMarker } from '../../state/readRunMarkers';
 import { canDropSidebarItem, type SidebarDragItem, type SidebarDropEdge } from './sidebarOrder';
 
 // Only measure the row being used, after its trailing controls have appeared.

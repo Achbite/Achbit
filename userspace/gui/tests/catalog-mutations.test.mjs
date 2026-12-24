@@ -127,6 +127,7 @@ test('archived deletion does not reset a draft opened while waiting for the repl
 });
 
 test('a late deletion cannot discard a replacement with the same id seen in a newer catalog', async t => {
+  const markers = markerStorage(t);
   const store = await openStore(t, other, [parent, other]);
   const replacement = catalog(parent, other);
   replacement.sessions[0].createdAt = '2';
@@ -135,12 +136,14 @@ test('a late deletion cannot discard a replacement with the same id seen in a ne
   const removal = store.getState().deleteSession(parent);
   await store.getState().refreshCatalog();
   const replacementInput = { ...input(parent), commandId: 'send:replacement' };
+  readTurn(store, parent, 0);
   store.setState({ sessionId: parent, localInputs: [replacementInput, input(other)] });
   delayed.resolve(okFixture(catalog(other)));
   await removal;
   assert.deepEqual(store.getState().catalog, replacement);
   assert.equal(store.getState().sessionId, parent);
   assert.deepEqual(store.getState().localInputs, [replacementInput, input(other)]);
+  assert.equal(markers()[parent], 'run:0:completed');
 });
 
 test('a burst of deletes and a rename performs one final read regardless of reply order', { timeout: 15000 }, async t => {
@@ -440,9 +443,8 @@ test('only sidebar deletion and explicit cleanup retries opt in to background ac
   ]);
 });
 
-test('read markers follow confirmed deletions and complete status reads, including archived chats', async t => {
+function markerStorage(t, initial = {}) {
   const key = 'achbit.gui.read-run-markers';
-  const initial = { [parent]: 'run:1:completed', [other]: 'run:2:failed', [child]: 'run:3:cancelled' };
   const saved = new Map([[key, JSON.stringify(initial)]]);
   const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
@@ -453,7 +455,56 @@ test('read markers follow confirmed deletions and complete status reads, includi
     if (original) Object.defineProperty(globalThis, 'localStorage', original);
     else delete globalThis.localStorage;
   });
-  const markers = () => JSON.parse(saved.get(key) ?? '{}');
+  return () => JSON.parse(saved.get(key) ?? '{}');
+}
+
+function readTurn(store, id, turn) {
+  store.setState({ sessionId: id, projection: history(id, turn + 1) });
+  store.getState().markRunRead(id, `run:${turn}:completed`);
+}
+
+test('replacement resets the read marker while renames and archive visibility preserve it', async t => {
+  const saved = markerStorage(t);
+  const store = await openStore(t, other, [parent, other]);
+  store.setState({ catalog: catalog(parent, other) });
+  readTurn(store, parent, 2);
+  readTurn(store, other, 1);
+  const renamed = catalog(parent);
+  renamed.sessions[0].title = 'New title';
+  store.setState({ catalog: renamed });
+  assert.deepEqual(saved(), { [parent]: 'run:2:completed', [other]: 'run:1:completed' });
+  const replacement = catalog(parent);
+  replacement.sessions[0].createdAt = '2';
+  store.setState({ catalog: replacement });
+  assert.deepEqual(saved(), { [other]: 'run:1:completed' });
+  readTurn(store, parent, 0);
+  assert.equal(saved()[parent], 'run:0:completed');
+});
+
+test('restoring a visible projection only blocks a read when a newer revision has a different run', async t => {
+  const markers = markerStorage(t, { [parent]: 'run:1:completed' });
+  const [{ createLocalAgentStore }] = await loadGuiModules(t, ['/src/state/localAgentStore.ts']);
+  const store = createLocalAgentStore();
+  const status = (turn, revision) => store.setState({ sessionStatuses: {
+    [parent]: { sessionId: parent, revision, run: history(parent, turn + 1).run },
+  } });
+  status(1, history(parent, 2).revision);
+  readTurn(store, parent, 0);
+  assert.equal(store.getState().readRunMarkers[parent], 'run:1:completed');
+  assert.equal(markers()[parent], 'run:1:completed');
+  status(2, history(parent, 3).revision + 1);
+  readTurn(store, parent, 2);
+  assert.equal(markers()[parent], 'run:2:completed', 'a later revision of the same run can still be read');
+  readTurn(store, parent, 3);
+  assert.equal(markers()[parent], 'run:3:completed', 'a stale status cannot block a later read');
+  status(3, history(parent, 4).revision);
+  store.getState().markRunRead(parent, 'run:2:completed');
+  assert.equal(markers()[parent], 'run:3:completed', 'a delayed visibility event cannot restore an old run');
+});
+
+test('read markers follow confirmed deletions and complete status reads, including archived chats', async t => {
+  const initial = { [parent]: 'run:1:completed', [other]: 'run:2:failed', [child]: 'run:3:cancelled' };
+  const markers = markerStorage(t, initial);
   const store = await openStore(t, null, [parent]);
   let statuses = null, rejectDelete = true;
   installGuiFetch(t, (url, init) => {
@@ -481,7 +532,9 @@ test('read markers follow confirmed deletions and complete status reads, includi
   store.setState({ catalog: catalog() });
   await store.getState().refresh();
   assert.deepEqual(markers(), {});
-  store.setState({ projection: history(other, 1), sessionId: other });
+  const projection = history(other, 3);
+  projection.run.status = 'failed';
+  store.setState({ projection, sessionId: other });
   store.getState().markRunRead(other, initial[other]);
   assert.deepEqual(markers(), { [other]: initial[other] });
   await store.getState().deleteSession(other, 'archived');

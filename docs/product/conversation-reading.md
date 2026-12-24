@@ -6,7 +6,7 @@ The six most recently visited Sessions retain their desktop reading views in mem
 
 While preparing a cold conversation, the desktop shows loading until it has the selected projection and model information. Image attachments already occupy their ordered slots. Visible thumbnails and file details load separately. Child outputs with information still outstanding show a loading status in the output panel. Actual read failures retain their source error.
 
-A green dot beside a chat means its latest run finished successfully and this desktop has no matching read marker. Open the chat in a visible window to clear the dot. Local and SSH connections keep separate markers. The dot can reappear if local storage is unavailable, cleared or overwritten by another window.
+A green dot beside a chat means its latest run finished successfully and this desktop has no matching read marker. Open the chat in a visible window to clear the dot. The floating chat in a full-screen preview counts while open. A minimized chat or one covered by Settings or the collaboration panel in a narrow window stays unread. Local and SSH connections keep separate markers. The dot can reappear if local storage is unavailable or cleared.
 
 ## Search, branch and annotate
 

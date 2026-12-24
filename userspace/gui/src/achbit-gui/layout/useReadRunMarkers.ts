@@ -1,30 +1,41 @@
 import { useEffect } from 'react';
-import type { ConversationSessionStatus, SessionProjection } from '@achbit/protocol';
+import type { SessionProjection } from '@achbit/protocol';
 import { useLocalAgentStore } from '../../state/localAgentStore';
-
-export function runReadMarker(run: ConversationSessionStatus['run']): string | null {
-  return run && ['completed', 'cancelled', 'failed', 'releaseFailed', 'indeterminate'].includes(run.status)
-    ? `${run.runId}:${run.status}`
-    : null;
-}
+import { runReadMarker } from '../../state/readRunMarkers';
 
 /** Local reading state only; the Session run and its terminal status stay intact. */
-export function useReadRunMarkers(projection: Pick<SessionProjection, 'sessionId' | 'run'> | null, visible: boolean) {
-  const readRuns = useLocalAgentStore(state => state.readRunMarkers);
+export function ReadRunMarker({ projection, bounds }: {
+  projection: Pick<SessionProjection, 'sessionId' | 'run'>;
+  bounds: HTMLElement | null;
+}) {
   const markRunRead = useLocalAgentStore(state => state.markRunRead);
-  const sessionId = projection?.sessionId;
-  const marker = runReadMarker(projection?.run ?? null);
+  const sessionId = projection.sessionId;
+  const marker = runReadMarker(projection.run);
 
   useEffect(() => {
-    if (!visible || !sessionId || !marker) return;
+    if (!marker || !bounds) return;
+    let resize: ResizeObserver | undefined;
     const markRead = () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState !== 'visible' || !bounds.isConnected) return;
+      // The narrow project workspace covers the chat. Closing it or widening the window restores the chat area.
+      if (getComputedStyle(bounds).visibility !== 'visible') {
+        if (!resize) {
+          resize = new ResizeObserver(markRead);
+          resize.observe(bounds);
+        }
+        return;
+      }
+      resize?.disconnect();
+      resize = undefined;
       markRunRead(sessionId, marker);
     };
     markRead();
     document.addEventListener('visibilitychange', markRead);
-    return () => document.removeEventListener('visibilitychange', markRead);
-  }, [sessionId, marker, visible, markRunRead]);
+    return () => {
+      resize?.disconnect();
+      document.removeEventListener('visibilitychange', markRead);
+    };
+  }, [sessionId, marker, markRunRead, bounds]);
 
-  return readRuns;
+  return null;
 }

@@ -41,7 +41,7 @@ import SidebarMenu from './SidebarMenu';
 import { InlineSidebarTitle } from './InlineSidebarTitle';
 import { SessionMoveMenu } from './SessionMoveMenu';
 import { SessionDeleteImpact, SessionMoveDialog } from './SessionMoveDialog';
-import { useReadRunMarkers } from './useReadRunMarkers';
+import { ReadRunMarker } from './useReadRunMarkers';
 import { useCompletionNotifications } from './useCompletionNotifications';
 import { onCompletionOpen } from '../../services/runtimeAdapter';
 import { CleanupFailures } from './CleanupFailures';
@@ -206,7 +206,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [settingsOpen]);
   const [sessionHeader, setSessionHeader] = useState<HTMLDivElement | null>(null);
-  const readRunMarkers = useReadRunMarkers(projection, !loading && !settingsOpen);
+  const readRunMarkers = useLocalAgentStore(state => state.readRunMarkers);
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<string[]>([]);
   const [projectCreateMenu, setProjectCreateMenu] = useState<{ x: number; y: number } | null>(null);
   const [projectMenu, setProjectMenu] = useState<PositionedMenu<ConversationProject> | null>(null);
@@ -521,7 +521,11 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
         ) : <Suspense fallback={openingStatus}>
           {preparing && openingStatus}
           <TeamGraphRegion><div className="achbit-gui-main-surfaces" inert={settingsOpen || preparing} aria-hidden={settingsOpen || preparing || undefined}>
-            <AchbitConversationShell headerTarget={sessionHeader} inspectedAttempt={inspectedAttempt} onReaderLayoutChange={setReaderLayout} readerNavigation={{
+            <AchbitConversationShell headerTarget={sessionHeader} inspectedAttempt={inspectedAttempt} onReaderLayoutChange={setReaderLayout}
+              whenChatVisible={!preparing && !loading && !navigationPending && !settingsOpen && !rail.drawer
+                && projection && projection.sessionId === activeSessionId
+                && <ReadRunMarker projection={projection} bounds={readerLayout.conversationBounds} />}
+              readerNavigation={{
               request: readerRequest, onChange: setReaderLocation,
               onTabClosed: (sessionId, tabId) => setHistory(current => forgetClosedBrowser(current, sessionId, tabId)),
             }} />
