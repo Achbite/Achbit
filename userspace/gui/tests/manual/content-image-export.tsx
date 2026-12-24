@@ -147,7 +147,9 @@ async function save(selector: string) {
   bitmap.close();
   return { filename: file.filename, size: file.blob.size, type: file.blob.type, ...dimensions };
 }
-Object.assign(window, { imageExportFixture: { saved, sourceImage, async run() {
+Object.assign(window, { imageExportFixture: { saved, sourceImage,
+  waitForTableExport: () => until(() => saved.length > 0 || !!document.querySelector('#table [role=alert]')),
+  async run() {
   if (!capture) throw new Error('Use capture mode for automated assertions; ordinary mode uses the actual save dialog.');
   const table = await until(() => document.querySelector<HTMLTableElement>('#table table'));
   const viewport = table.parentElement!;

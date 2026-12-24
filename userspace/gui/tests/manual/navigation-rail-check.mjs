@@ -255,7 +255,9 @@ export async function checkSidebarMode({ navigate, cmd, evaluate, until, click, 
   const setOpen = async open => {
     if (await isOpen() !== open) await click(toggle);
     await frame();
-    await evaluate("Promise.all(document.querySelector('.achbit-gui-workbench').getAnimations().map(animation => animation.finished)).then(() => true)");
+    // Desktop animates the grid. On narrow windows the drawer itself changes width.
+    await evaluate(`Promise.all(Array.from(document.querySelectorAll('.achbit-gui-workbench, .achbit-gui-navigation-body'))
+      .flatMap(el => el.getAnimations().map(animation => animation.finished))).then(() => true)`);
   };
   const geometry = () => evaluate(`(${sidebarModeLayout.toString()})()`);
   for (const language of ['zh-CN','en-US']) {

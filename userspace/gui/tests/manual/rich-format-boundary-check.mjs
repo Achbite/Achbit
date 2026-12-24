@@ -36,7 +36,10 @@ export async function checkRichFormatBoundaries({ navigate, evaluate, cmd, until
     document.querySelector('#table .content-image-action button').click();
     return viewport.scrollLeft;
   })()`);
-  await until('window.imageExportFixture.saved.length || !!document.querySelector("#table [role=alert]")');
+  // Keep the normal interaction deadline for starting the export. Wait for the fixture's
+  // save event or rendered error while the browser rasterizes the full 128-column table.
+  await until('document.querySelector("#table .content-image-action button")?.getAttribute("aria-busy")==="true" || window.imageExportFixture.saved.length || document.querySelector("#table [role=alert]")');
+  await evaluate('window.imageExportFixture.waitForTableExport()');
   const png = await evaluate(`(async () => {
     const viewport = document.querySelector('#table .conversation-table-scroll'), table = viewport.querySelector('table');
     const file = window.imageExportFixture.saved.at(-1);
