@@ -182,7 +182,7 @@ export async function createSessionService(input) {{
             daemon.close()
 
 
-def disconnected_quit(via_update):
+def disconnected_quit(*, via_update, cancel_active_runs):
     # Desktop quit has a shorter deadline than Session shutdown. Close the HTTP
     # client after Session receives shutdown, before it can acknowledge cleanup.
     with tempfile.TemporaryDirectory(prefix='achbit-host-disconnect-') as directory:
@@ -205,16 +205,22 @@ export async function createSessionService(input) {{
 """)
         daemon = fixture.OwnedDaemon(root / 'state')
         try:
-            with patch.dict(os.environ, {'ACHBIT_SESSION_SERVICE_MODULE': str(module)}):
+            environment = {'ACHBIT_SESSION_SERVICE_MODULE': str(module)}
+            if via_update and not cancel_active_runs:
+                # A persistent Host rejects automatic updates before preparation.
+                environment['ACHBIT_HOST_LIFETIME'] = 'automatic'
+            with patch.dict(os.environ, environment):
                 daemon.start()
             path = '/api/host/shutdown'
             body = {'expectedIdentity': daemon.identity}
             if via_update:
                 path = '/api/host/update'
                 prepared = fixture.api_json(daemon.base_url, path, token=daemon.token, method='POST',
-                                            body=dict(body, action='prepare', manual=True))
-                require(prepared['prepared'], 'Idle Host refused manual preparation')
+                                            body=dict(body, action='prepare', manual=cancel_active_runs))
+                require(prepared['prepared'], f'Idle Host refused preparation: {prepared.get("reason")}')
                 body.update(action='commit', token=prepared['token'])
+            elif cancel_active_runs:
+                path += '?cancelActiveRuns=true'
             with closing(http.client.HTTPConnection('127.0.0.1', daemon.port, timeout=5)) as client:
                 client.request('POST', path, json.dumps(body), headers={
                     fixture.HOST_TOKEN_HEADER: daemon.token, 'Content-Type': 'application/json', 'Connection': 'close',
@@ -226,7 +232,7 @@ export async function createSessionService(input) {{
                 blocked = fixture.api_envelope(daemon.base_url, '/api/host/readiness', token=daemon.token)
                 require(blocked.get('error') == 'host_updating', 'Disconnect released update admission during cleanup')
             finish.touch()
-            require(started.read_text() == ('true' if via_update else 'false'), 'Shutdown changed cancellation mode')
+            require(started.read_text() == json.dumps(cancel_active_runs), 'Shutdown changed cancellation mode')
             require(daemon.process.wait(timeout=10) == 0, 'Disconnected quit did not exit cleanly')
             require(not (daemon.config_root / 'data/agent-runtime/host-connection.json').exists(),
                     'Disconnected quit retained the Host publication')
@@ -241,7 +247,7 @@ export async function createSessionService(input) {{
                                              headers={fixture.HOST_TOKEN_HEADER: replacement.token})
             with fixture.URL_OPENER.open(request, timeout=3) as stream:
                 require(stream.readline().strip() == b'attached', 'Replacement Host rejected desktop registration')
-            print(f'[host-quit] PASS: {path} completed after client disconnect and desktop reattached')
+            print(f'[host-quit] PASS: {path} (cancel={cancel_active_runs}) completed after client disconnect and desktop reattached')
         finally:
             replacement.close()
 
@@ -252,4 +258,5 @@ if __name__ == '__main__':
         failed_start_quit(cli_stop)
     unknown_quit_activity()
     for via_update in [False, True]:
-        disconnected_quit(via_update)
+        for cancel in [False, True]:
+            disconnected_quit(via_update=via_update, cancel_active_runs=cancel)
