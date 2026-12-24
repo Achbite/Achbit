@@ -146,6 +146,19 @@ fn cleanup_accepts_an_exited_group_without_resignalling_a_reaped_child() {
     assert_eq!(result.unwrap().code(), Some(7));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_pipe_drains_final_bytes_without_waiting_for_an_unrelated_writer() {
+    use std::os::fd::AsRawFd;
+
+    // Start with blocking descriptors like a child's stdio, not Tokio's nonblocking defaults.
+    let (sender, receiver) = tokio::net::unix::pipe::pipe().unwrap();
+    let reader = fs::File::from(receiver.into_blocking_fd().unwrap());
+    let writer = fs::File::from(sender.into_blocking_fd().unwrap());
+    set_raw_fd_nonblocking(reader.as_raw_fd(), "stdout").unwrap();
+    assert_pipe_drains_before_eof(reader, writer);
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_pipe_drains_final_bytes_without_waiting_for_an_unrelated_writer() {
@@ -157,13 +170,18 @@ fn windows_pipe_drains_final_bytes_without_waiting_for_an_unrelated_writer() {
     // Use the same synchronous, anonymous pipe as the workspace launcher.
     assert_ne!(unsafe { CreatePipe(&mut read, &mut write, null(), 0) }, 0);
     let reader = unsafe { fs::File::from_raw_handle(read) };
-    let mut writer = unsafe { fs::File::from_raw_handle(write) };
+    let writer = unsafe { fs::File::from_raw_handle(write) };
+    assert_pipe_drains_before_eof(output::WindowsPipe(reader), writer);
+}
+
+#[cfg(any(unix, windows))]
+fn assert_pipe_drains_before_eof(reader: impl Read + Send + 'static, mut writer: fs::File) {
     let extra_writer = writer.try_clone().unwrap();
     let archive = tempfile::NamedTempFile::new().unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let (started, first_output) = std::sync::mpsc::channel();
     let task = spawn_output_reader(
-        output::WindowsPipe(reader),
+        reader,
         archive.reopen().unwrap(),
         BASH_OUTPUT_LIMIT_BYTES,
         stop.clone(),
