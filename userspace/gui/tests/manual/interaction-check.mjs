@@ -83,17 +83,17 @@ try {
       if (task) { pending.delete(value.id); clearTimeout(task.timer); value.error ? task.reject(Error(JSON.stringify(value.error))) : task.resolve(value.result); }
     } else listeners.get(value.sessionId + ':' + value.method)?.(value.params);
   });
-  const call = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
-    const requestId = ++id, timer = setTimeout(() => { pending.delete(requestId); reject(Error(method + ' deadline')); }, 20_000);
+  const call = (method, params = {}, sessionId, timeout = 20_000) => new Promise((resolve, reject) => {
+    const requestId = ++id, timer = setTimeout(() => { pending.delete(requestId); reject(Error(method + ' deadline')); }, timeout);
     pending.set(requestId, { resolve, reject, timer }); ws.send(JSON.stringify({ id: requestId, method, params, sessionId }));
   });
   const { targetId } = await call('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
-  const cmd = (method, params) => call(method, params, sessionId);
+  const cmd = (method, params, timeout) => call(method, params, sessionId, timeout);
   await cmd('Page.enable'); await cmd('Runtime.enable');
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false });
-  const evaluate = async expression => {
-    const value = await cmd('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  const evaluate = async (expression, timeout) => {
+    const value = await cmd('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, timeout);
     if (value.exceptionDetails) throw Error(value.exceptionDetails.exception?.description ?? value.exceptionDetails.text);
     return value.result.value;
   };
@@ -119,7 +119,13 @@ try {
     await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key, code, modifiers, text, windowsVirtualKeyCode: keyCodes[key] ?? 0 });
     await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key, code, modifiers }); await frame();
   };
-  const type = async (selector, text) => { await click(selector); await key('a', 'KeyA', 2); await cmd('Input.insertText', { text }); await frame(); };
+  const selectAll = async () => {
+    if (process.platform !== 'darwin') return key('a', 'KeyA', 2);
+    // CDP bypasses AppKit's key bindings. Deliver the native editing command too.
+    await cmd('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: 4, commands: ['selectAll'] });
+    await cmd('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA' });
+  };
+  const type = async (selector, text) => { await click(selector); await selectAll(); await cmd('Input.insertText', { text }); await frame(); };
   const record = async (name, actual, pass) => {
     results.push({ name, actual, pass }); await writeFile(join(out, 'results.json'), JSON.stringify(results, null, 2));
     const image = await cmd('Page.captureScreenshot', { format: 'png' }); await writeFile(join(out, name + '.png'), Buffer.from(image.data, 'base64'));
@@ -149,7 +155,7 @@ try {
     listeners.set(event, listener);
     return () => listeners.delete(event);
   };
-  const controls = { navigate, evaluate, cmd, until, frame, frameContent, click, key, record, onFileChooser };
+  const controls = { navigate, evaluate, cmd, until, frame, frameContent, click, key, selectAll, record, onFileChooser };
   async function checkReasoningSliderReopen() {
     const trigger = '.achbit-session-model__selector';
     for (const control of ['default', 'segments']) {
@@ -447,7 +453,9 @@ try {
   const pasted = await evaluate(`(()=>{const input=document.querySelector('.local-agent__pasted-text textarea');const draft=JSON.parse(sessionStorage.getItem('achbit:composer:session:composer-preview')).pastedTexts[0];return {sameNode:input===window.__oldTextarea,oldConnected:window.__oldTextarea.isConnected,focusRetained:document.activeElement===input,edited:input.value.includes('XY'),inputId:draft.inputId,viewId:draft.viewId}})()`);
   await record('pasted-text-identity', pasted, pasted.sameNode && pasted.oldConnected && pasted.focusRetained && pasted.edited && pasted.inputId !== draftId && pasted.viewId === draftId);
   await click('[data-ui-action="composer.controls.attachments"]');
+  await until(`document.querySelector('[data-ui-action="composer.controls.attachments"][aria-expanded=true]') && document.querySelector(".local-agent__attachment-menu[role=menu]")?.getBoundingClientRect().width`);
   await key('Escape');
+  await until('!document.querySelector(".local-agent__attachment-menu[role=menu]")');
   const menu = await evaluate(`(()=>{const trigger=document.querySelector('[data-ui-action="composer.controls.attachments"]');return {expanded:trigger.getAttribute('aria-expanded'),focusReturned:document.activeElement===trigger,focusVisible:trigger.matches(':focus-visible')}})()`);
   await record('attachment-menu-escape', menu, menu.expanded === 'false' && !menu.focusVisible);
   await navigate('approval-model');
@@ -482,16 +490,23 @@ try {
     const cancel=actions.find(b=>b.getClientRects().length && ['取消','Cancel'].includes(b.textContent.trim()));
     if (!cancel) throw Error('Visible Cancel action missing from the model editor'); cancel.focus(); })()`);
   await key('Tab', 'Tab', 8);
-  const staticHelp = await evaluate(`(() => {
+  const draftActions = await evaluate(`(() => {
     const actions = document.querySelector('dialog[open] .model-editor .model-actions');
-    const description = actions.querySelector('.settings-field__description');
     return { focusRetained: document.activeElement === actions.querySelector('[role=switch]'),
-      visible: !!description?.getClientRects().length, text: description?.innerText };
+      hasTestHint: !!actions.querySelector('.settings-field__description') };
   })()`);
-  await record('model-picker-static-help', staticHelp, staticHelp.focusRetained && staticHelp.visible
-    && ['发送一次测试请求，计入用量', 'Send one test request that counts towards usage'].includes(staticHelp.text));
   await key('Escape');
   await until('!document.querySelector("dialog[open]")');
+  // Only saved models can send a billable probe. Verify its description beside that action.
+  const staticHelp = await evaluate(`(() => {
+    const description = document.querySelector('.model-editor[open] .model-actions .settings-field__description');
+    return { visible: !!description?.getClientRects().length, text: description?.innerText,
+      besideTest: description?.previousElementSibling?.matches('button:enabled') &&
+        ['探测', 'Test'].includes(description.previousElementSibling.textContent.trim()) };
+  })()`);
+  await record('model-picker-static-help', { ...draftActions, ...staticHelp }, draftActions.focusRetained &&
+    !draftActions.hasTestHint && staticHelp.visible && staticHelp.besideTest &&
+    ['发送一次测试请求，计入用量', 'Send one test request that counts towards usage'].includes(staticHelp.text));
   await navigate('approval-model', { dialogHelp: 1 });
   await click('#open-help');
   const hintSelector = 'dialog[open] #dialog-help';
@@ -534,16 +549,22 @@ try {
   const open = async mode => { await navigate('path-picker'); await click('#open-' + mode); await until('window.__sharedControlsAudit.observe().address==="/audit/A" && !window.__sharedControlsAudit.snapshot().requests.some(x=>x.status==="pending")'); await frame(); };
   const go = async path => { await type('.ws-open-dialog__address', path); await key('Enter'); await frame(); };
   await open('directory'); await go('/audit/missing/child'); await until('Boolean(window.__sharedControlsAudit.observe().error)');
-  const failed = await evaluate('window.__sharedControlsAudit.check()'); await click('.ws-open-dialog__btn--primary');
+  const failed = await evaluate('window.__sharedControlsAudit.check()'); await click('.ws-open-dialog__footer-actions button[data-variant="primary"]');
   const failedAfter = await evaluate('window.__sharedControlsAudit.snapshot()');
   await record('failed-navigation', { before: failed, after: failedAfter }, failed.dom.confirmDisabled && failedAfter.confirmations.length === 0);
   await open('directory'); await go('/audit/slow-B');
-  const waiting = await evaluate('window.__sharedControlsAudit.check()'); await click('.ws-open-dialog__btn--primary');
+  const waiting = await evaluate('window.__sharedControlsAudit.check()'); await click('.ws-open-dialog__footer-actions button[data-variant="primary"]');
   const waitingAfter = await evaluate('window.__sharedControlsAudit.snapshot()');
   await record('pending-navigation', { before: waiting, after: waitingAfter }, waiting.dom.confirmDisabled && waitingAfter.confirmations.length === 0);
   await go('/audit/C'); await until('!window.__sharedControlsAudit.snapshot().requests.some(x=>x.path==="/audit/C"&&x.status==="pending")');
   await evaluate(`(()=>{const row=window.__sharedControlsAudit.snapshot().requests.find(x=>x.path==='/audit/slow-B'&&x.status==='pending');window.__sharedControlsAudit.release(row.id)})()`); await frame();
   const race = await evaluate('window.__sharedControlsAudit.check()'); await record('latest-navigation-wins', race, race.dom.address === '/audit/C');
+  await open('directory'); await go('/audit/slow-B');
+  await type('.ws-open-dialog__address', '/audit/draft');
+  await evaluate("window.__sharedControlsAudit.release(window.__sharedControlsAudit.snapshot().requests.find(x => x.status === 'pending').id)");
+  await until('document.querySelector(".ws-open-dialog__entry")');
+  const draft = await evaluate('window.__sharedControlsAudit.observe()');
+  await record('preserve-unsubmitted-address', draft, draft.address === '/audit/draft' && draft.confirmDisabled);
   await open('file'); const focus = [];
   for (let index = 0; index < 18; index++) {
     await key('Tab'); const item = await evaluate('window.__sharedControlsAudit.observe().activeElement'); focus.push(item);

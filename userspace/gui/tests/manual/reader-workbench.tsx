@@ -176,7 +176,6 @@ if (fixtureLanguage === 'en-US' || fixtureLanguage === 'zh-CN') {
   useSettingsStore.setState({ userSettings: settings, effectiveSettings: settings });
 }
 const paneMotion = new URLSearchParams(location.search).get('paneMotion');
-const InputPolicy = overlayCase || cards || artifactCase || paneMotion ? InteractionPreview : React.Fragment;
 if (overlayCase === 'split') saveViewState('panel-width', 62);
 // Delivery scenarios start with an unopened Reader; document/layout fixtures start with Agent.md.
 saveViewState(sessionId + ':selection', artifactCase ? null : file('Agent.md'));
@@ -246,8 +245,8 @@ const container = document.getElementById('root')!;
 if (new URLSearchParams(location.search).has('treeReplay')) mountReaderTreeReplay(container, host);
 else createRoot(container).render(toolsFixture
   ? <InteractionPreview><PageToolsFixture viewport={toolsFixture === 'fixed' ? { mode:'fixed',width:1440,height:900 } : { mode:'adaptive' }} /></InteractionPreview>
-  : <InputPolicy><UiPluginsProvider><ConversationDisplayProvider>
+  : <InteractionPreview><UiPluginsProvider><ConversationDisplayProvider>
     <AchbitWorkbenchLayout apiStatus="checking" />
     {artifactCase === 'scope-zip' && <div data-unscoped-artifact hidden><MarkdownContent>{'[无来源](artifact://artifact:Neighbour)'}</MarkdownContent></div>}
-  </ConversationDisplayProvider></UiPluginsProvider></InputPolicy>,
+  </ConversationDisplayProvider></UiPluginsProvider></InteractionPreview>,
 );

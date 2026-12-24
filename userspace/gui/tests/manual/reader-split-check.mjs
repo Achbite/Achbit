@@ -368,12 +368,16 @@ export async function checkReaderSplit({ navigate, evaluate, cmd, until, frame, 
   await press('ArrowUp', 38); await until(`${activeTitle} === 'large-04999.md'`);
   await press('ArrowDown', 40); await until(`${activeTitle} === 'large-05000.md'`);
   await press('F10', 121, 8); await until("document.querySelector('.resource-tree-menu [role=menuitem], .resource-tree-menu button')");
+  await until("document.activeElement === document.querySelector('.resource-tree-menu button:enabled')");
   await press('ArrowDown', 40);
   const treeMenuFocus = await evaluate(`(() => {
     const item = document.querySelector('.resource-tree-menu button:focus-visible');
-    return { enabled: item?.matches(':enabled'), keyboard: item && getComputedStyle(item).textDecorationLine };
+    const style = item && getComputedStyle(item);
+    return { enabled: item?.matches(':enabled'), moved: item === document.querySelectorAll('.resource-tree-menu button:enabled')[1],
+      outline: style?.outlineStyle, width: style?.outlineWidth, color: style?.outlineColor };
   })()`);
-  await record('reader-tree-menu-keyboard', treeMenuFocus, treeMenuFocus.enabled && treeMenuFocus.keyboard === 'underline');
+  await record('reader-tree-menu-keyboard', treeMenuFocus, treeMenuFocus.enabled && treeMenuFocus.moved &&
+    treeMenuFocus.outline === 'solid' && treeMenuFocus.width === '2px' && treeMenuFocus.color !== 'rgba(0, 0, 0, 0)');
   await press('Escape', 27); await until(`${activeTitle} === 'large-05000.md'`);
   await press('Home', 36); await until(`${activeTitle} === '' && document.activeElement.getAttribute('aria-level') === '1'`);
   const input = '.resource-tree__filter input';
