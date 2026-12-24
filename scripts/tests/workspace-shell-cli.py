@@ -402,13 +402,13 @@ def main():
                             continue
                         require(original['recordId'] == record['recordId'] and original['output']['details']['sandbox'] == diag, record['callId'])
                         require(original['outcome'] == record['outcome'] and original['output']['exitCode'] == out['exitCode'], record['callId'])
-                        view = views[record['callId']]['tool']
                         require(record['attemptId'] and view['recordId'] == record['recordId'] and view['shell']['sandbox'] == diag, record['callId'])
                         require(view['shell']['result']['exitCode'] == out['exitCode'] and not Path(out['paths']['scratch']).exists(), record['callId'])
                         require(view['shell']['executionScope'] == 'workspace' and diag['networkGranted'] is False, diag)
                     if MACOS:
-                        homes = {Path(record['output']['paths']['home']) for record in stored}
-                        scratches = {Path(record['output']['paths']['scratch']) for record in stored}
+                        paths = [final_shell(record['output'])['paths'] for record in stored]
+                        homes = {Path(p['home']) for p in paths}
+                        scratches = {Path(p['scratch']) for p in paths}
                         require(len(homes) == 1 and len(scratches) == len(stored) and homes.isdisjoint(scratches), 'Shell TMP and session HOME ownership mixed')
                         require((next(iter(homes)) / 't051-session-proof').read_text() == 'retained', 'Call cleanup removed a session file')
                     print(f"[workspace-shell-cli] compared {len(stored)} Kernel/journal and reloaded user summaries; partial write survived exit 7")

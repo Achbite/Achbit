@@ -372,7 +372,9 @@ def check_resource_tree(daemon, session, workspace):
     def event(stream):
         name, data = '', ''
         while True:
-            line = stream.readline().decode().strip()
+            raw = stream.readline()
+            require(raw != b'', 'Resource watch closed before a complete event')
+            line = raw.decode().strip()
             if not line and data: return name, json.loads(data)
             if line.startswith('event:'): name = line[6:].strip()
             if line.startswith('data:'): data = line[5:].strip()
@@ -410,6 +412,7 @@ def main():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         daemon = fixture.OwnedDaemon(root / 'config')
+        session = None
         try:
             fixture.write_configuration(daemon.config_root, f'http://127.0.0.1:{server.server_port}/v1', {
                 'agent.permissions.workspaceMutation': 'allow',
@@ -474,7 +477,7 @@ def main():
             if state.failure is not None:
                 print('Provider assertion:', state.failure, flush=True)
             print(daemon.log_tail(), flush=True)
-            if daemon.identity is not None and daemon.process.poll() is None:
+            if session is not None and daemon.identity is not None and daemon.process.poll() is None:
                 try:
                     print(json.dumps(fixture.projection(daemon, session), ensure_ascii=False), flush=True)
                 except (OSError, AssertionError) as diagnostic_error:
