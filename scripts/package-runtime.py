@@ -3,6 +3,8 @@
 import argparse
 from contextlib import nullcontext
 import errno
+import hashlib
+import re
 import json
 import os
 from pathlib import Path
@@ -105,6 +107,62 @@ def shared(root, destination, dependency_list):
     (destination / 'THIRD-PARTY.json').write_text(json.dumps(notices, ensure_ascii=False, indent=2) + '\n')
 
 
+HOST_PROGRAMS = {
+    'achbit-kernel-daemon': 'achbit-kernel',
+    'achbit-first-party-provider': 'achbit-first-party-provider',
+    'achbit-host-web': 'achbit-host-web',
+    'achbit-cli': 'achbit-cli',
+}
+
+
+CLI_GLIBC = (2, 28)
+
+
+def check_cli_elf(binary, machine):
+    info = subprocess.check_output(['readelf', '-h', '--version-info', binary], text=True,
+                                   env={**os.environ, 'LC_ALL': 'C'})
+    expected = {'x86_64': 'Advanced Micro Devices X86-64', 'aarch64': 'AArch64'}[machine]
+    if not re.search(r'Machine:\s+' + re.escape(expected) + r'\s*$', info, re.MULTILINE):
+        raise ValueError(f'{binary.name} is not a {machine} executable')
+    versions = [tuple(map(int, v.split('.'))) for v in re.findall(r'GLIBC_([0-9.]+)', info)]
+    if not versions or max(versions) > CLI_GLIBC:
+        raise ValueError(f'{binary.name} requires incompatible glibc symbols, maximum supported is {CLI_GLIBC}')
+
+
+def linux_cli(root, native, output, machine):
+    """Build from the shared compiler outputs, never from a user's installation."""
+    arch = {'x86_64': 'x64', 'aarch64': 'arm64'}[machine]
+    name = f'Achbit-CLI-{build_version(root)}-linux-{arch}-minimal'
+    output.mkdir(exist_ok=True, parents=True)
+    with tempfile.TemporaryDirectory(dir=output) as scratch:
+        stage = Path(scratch) / name
+        copy_session_runtime(root, stage)
+        for entry in ('session-core/dist/sessionServiceBridge.js', 'node_modules/@achbit/protocol/dist/index.js'):
+            if not (stage / entry).is_file():
+                raise ValueError(f'Missing shared runtime entry: {entry}')
+        for source, target in HOST_PROGRAMS.items():
+            binary = stage / ('achbit-cli.bin' if target == 'achbit-cli' else target)
+            if machine == os.uname().machine:
+                subprocess.run(['strip', '--strip-unneeded', '-o', binary, native / source], check=True)
+            else:
+                subprocess.run(['zig', 'objcopy', '-O', 'elf', '--strip-all', native / source, binary], check=True)
+            binary.chmod(0o755)
+            check_cli_elf(binary, machine)
+        glibc = '.'.join(map(str, CLI_GLIBC))
+        for suffix, target in [('sh', 'achbit-cli'), ('md', 'README.md')]:
+            template = (root / f'scripts/installers/linux-cli.{suffix}').read_text(encoding='utf-8')
+            (stage / target).write_text(template.replace('@MACHINE@', machine).replace('@GLIBC@', glibc), encoding='utf-8')
+        (stage / 'achbit-cli').chmod(0o755)
+        archive = Path(scratch) / (name + '.tar.xz')
+        with tarfile.open(archive, 'w:xz') as bundle:
+            bundle.add(stage, arcname=name)
+        checksum = archive.with_suffix('.xz.sha256')
+        checksum.write_text(f'{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n')
+        archive.replace(output / archive.name)
+        checksum.replace(output / checksum.name)
+        print(f'{archive.name} requires glibc {glibc} or newer')
+
+
 def macos_tui_resources(root, resources):
     """Ship the macOS terminal window adapter and native-loadable fonts."""
     target = resources / 'tui'
@@ -146,7 +204,7 @@ def assemble(args, windows_identity=None):
     binaries.mkdir(parents=True, exist_ok=True)
     shutil.copytree(args.shared, resources, dirs_exist_ok=True)
     suffix = '.exe' if windows else ''
-    names = {'achbit-kernel-daemon': 'achbit-kernel', 'achbit-first-party-provider': 'achbit-first-party-provider', 'achbit-host-web': 'achbit-host-web', 'achbit-cli': 'achbit-cli', 'achbit-tui': 'achbit-tui', 'Achbit': 'Achbit'}
+    names = {**HOST_PROGRAMS, 'achbit-tui': 'achbit-tui', 'Achbit': 'Achbit'}
     if windows:
         # macOS ships the executor as a separately signed App; Windows uses a sibling program.
         names['Achbit-Computer-Use'] = WINDOWS_COMPUTER_USE.removesuffix('.exe')
@@ -373,6 +431,10 @@ def main():
         resources.add_argument('destination', type=Path)
         if action == 'shared':
             resources.add_argument('dependency_list', type=Path)
+    minimal = sub.add_parser('linux-cli')
+    minimal.add_argument('machine', choices=('x86_64', 'aarch64'))
+    for name in ('root', 'native', 'output'):
+        minimal.add_argument(name, type=Path)
     assembly = sub.add_parser('assemble')
     for name in ('root', 'stage', 'shared', 'native', 'node', 'node-license'):
         assembly.add_argument('--' + name, type=Path, required=True)
@@ -393,6 +455,8 @@ def main():
         copy_guides(args.root, args.destination)
     elif args.action == 'shared':
         shared(args.root, args.destination, args.dependency_list)
+    elif args.action == 'linux-cli':
+        linux_cli(args.root, args.native, args.output, args.machine)
     elif args.action == 'assemble':
         if args.platform == 'win64' and not args.workspace_git:
             parser.error('Windows runtime assembly requires --workspace-git and its corresponding source.')

@@ -286,6 +286,7 @@ From the checkout on the **host**, run `make shell`. It creates or reuses the de
 | macOS Apple Silicon | `bash ./build.sh --stage package-macos` | `bin/macos-arm64/` |
 | Windows x64 | `bash ./build.sh --stage package-windows` | `bin/win64/` |
 | Linux, matching the container architecture | `bash ./build.sh --stage package-linux` | `bin/linux-x64/` or `bin/linux-arm64/` |
+| [Linux CLI and SSH Host](../distribution.md#linux-cli-and-ssh-host), x64 and ARM64 | Prepare the SDK once with `bash scripts/prepare-linux-cli.sh`, then run `bash ./build.sh --stage package-linux-cli` | Both minimal archives and checksums in `bin/` |
 
 After the build, `exit` the container and open the GUI or terminal launcher on the target OS (for example, `open bin/macos-arm64/Achbit.app` on the Mac). See the [repository build instructions](https://github.com/Achbite/Achbit#build-from-source) for checkout and launch commands. For an isolated Debug package, use [Debug control](debug-control.md).
 

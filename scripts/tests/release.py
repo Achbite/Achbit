@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real disposable Git effects with compiler/Docker/GitHub boundaries replaced, never a live release."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -39,6 +40,8 @@ class Boundaries(release.Workflow):
         super().__init__(*args, **kwargs)
         self.remote = remote
         self.calls = []
+        self.machine = 'x86_64'
+        self.missing_cli_sdk = False
         self.fail_test = False
         self.wrong_mount = False
         self.bad_assets = False
@@ -46,6 +49,12 @@ class Boundaries(release.Workflow):
         self.pr = None
         self.published = None
         self.uploaded = {}
+
+    def minimal(self, arch):
+        name = f'Achbit-CLI-{version.project_version(self.root)}-linux-{arch}-minimal.tar.xz'
+        artifact = write(self.output, 'bin/' + name, 'headless ' + arch)
+        digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+        write(self.output, 'bin/' + name + '.sha256', f'{digest}  {name}\n')
 
     def run(self, command, env=None, pid_file=None):
         command = list(map(str, command))
@@ -60,7 +69,11 @@ class Boundaries(release.Workflow):
             if args[:2] == ['bash', '-c']:
                 return '/usr/local/cargo/bin/cargo\n/usr/local/bin/pnpm\n/usr/local/bin/node\n/usr/bin/python3'
             if args == ['uname', '-m']:
-                return 'x86_64'
+                return self.machine
+            if args == ['bash', 'scripts/build-platforms.sh', '--check-linux-cli']:
+                if self.missing_cli_sdk:
+                    raise release.WorkflowError('Missing Linux CLI SDK')
+                return 'ready'
             if args[:2] == ['python3', 'scripts/version.py']:
                 return super().run([sys.executable, *args[1:]])
             if args == ['bash', './test.sh', 'required']:
@@ -70,8 +83,12 @@ class Boundaries(release.Workflow):
             if args[:2] == ['bash', './build.sh']:
                 self.build_calls = getattr(self, 'build_calls', []) + [args]
                 if any(a.startswith('package-') for a in args):
+                    if 'package-linux-cli' in args:
+                        for arch in ('x64', 'arm64'):
+                            self.minimal(arch)
+                    suffix = 'arm64' if self.machine == 'aarch64' else 'x64'
                     current = version.project_version(self.root)
-                    for name in (f'Achbit-{current}-linux-x64.tar.gz', f'Achbit-{current}-linux-x64.AppImage'):
+                    for name in (f'Achbit-{current}-linux-{suffix}.tar.gz', f'Achbit-{current}-linux-{suffix}.AppImage'):
                         write(self.output, 'bin/' + name, 'compiler fixture asset')
                 return 'fixture compiler completed'
             raise AssertionError(f'Unexpected container command: {args}')
@@ -457,10 +474,51 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(receipt['status'], 'completed')
         self.assertFalse(flow.published['isDraft'])
         self.assertEqual(flow.published['body'], self.data['release']['notes'])
-        self.assertEqual(len(flow.uploaded), 4)
+        headless = {f'Achbit-CLI-0.1.1-linux-{arch}-minimal.tar.xz{suffix}'
+                    for arch in ('x64', 'arm64') for suffix in ('', '.sha256')}
+        desktop = {'latest.json', 'Achbit-0.1.1-linux-x64.tar.gz', 'Achbit-0.1.1-linux-x64.AppImage',
+                   'Achbit-0.1.1-linux-x64.AppImage.sig'}
+        self.assertEqual(set(flow.uploaded), desktop | headless)
+        targets = json.loads(flow.uploaded['latest.json'])['platforms']
+        self.assertEqual(set(targets), {'linux-x86_64'})
+        self.assertTrue(targets['linux-x86_64']['url'].endswith('/Achbit-0.1.1-linux-x64.AppImage'))
         self.assertEqual(json.loads(flow.uploaded['latest.json'])['version'], '0.1.1')
         package_call = next(call for call in flow.calls if 'package-linux' in call)
         self.assertIn('ACHBIT_BUILD_COMMIT=' + head, package_call)
+
+    def test_missing_cli_sdk_stops_release_before_committing(self):
+        flow = self.workflow('release')
+        flow.missing_cli_sdk = True
+        before = git(self.root, 'status', '--porcelain')
+        with self.assertRaisesRegex(release.WorkflowError, 'Missing Linux CLI SDK'):
+            flow.execute()
+        self.assertEqual(git(self.root, 'rev-parse', 'HEAD'), self.initial)
+        self.assertEqual(git(self.root, 'status', '--porcelain'), before)
+        self.assertFalse(any(call[0] == 'gh' for call in flow.calls))
+
+    def test_arm_builder_publishes_both_cli_targets_and_only_the_arm_desktop_update(self):
+        flow = self.workflow('release')
+        flow.machine = 'aarch64'
+        flow.execute()
+        self.assertEqual(set(json.loads(flow.uploaded['latest.json'])['platforms']), {'linux-aarch64'})
+        for arch in ('x64', 'arm64'):
+            name = f'Achbit-CLI-0.1.1-linux-{arch}-minimal.tar.xz'
+            self.assertIn(name, flow.uploaded)
+            self.assertIn(name + '.sha256', flow.uploaded)
+
+    def test_mismatched_cli_digest_stops_before_tagging(self):
+        flow = self.workflow('release')
+        build = flow.minimal
+
+        def corrupt(arch):
+            build(arch)
+            if arch == 'arm64':
+                write(flow.output, 'bin/Achbit-CLI-0.1.1-linux-arm64-minimal.tar.xz', 'truncated')
+
+        with patch.object(flow, 'minimal', side_effect=corrupt), self.assertRaisesRegex(release.WorkflowError, 'checksum'):
+            flow.execute()
+        self.assertEqual(git(self.remote, 'tag', '--list'), '')
+        self.assertEqual(flow.uploaded, {})
 
     def test_changed_merge_tree_stops_before_package_or_tag(self):
         flow = self.workflow('release')

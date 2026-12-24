@@ -6,7 +6,7 @@
 
 Bundled plugins start enabled. Open **Settings → Plugins** to turn off those you do not use or turn them back on later. Enabling a plugin makes it available for selection. Each operation still follows its permissions. Search for **Frontend Design**, **Backend Design**, **Code Simplification** or **Skill Creator** to find the bundled guides.
 
-Achbit provides a GUI, CLI, and TUI. All three share model settings, conversation history, and the background service. Packages include Node and the required application resources. You can run Achbit without installing a development toolchain.
+Desktop packages include the GUI, CLI, TUI and Node.js. All three interfaces share model settings, conversation history and the background service. For a Linux server, see [Linux CLI and SSH Host](#linux-cli-and-ssh-host). You can run Achbit without installing a development toolchain.
 
 ### macOS
 
@@ -42,6 +42,22 @@ The Windows TUI opens a dedicated console and uses the GUI's terminal font and c
 
 For automatic updates, download the `.AppImage` for your architecture, place it in a directory writable by your user, make it executable, and run it. Add `--cli` or `--tui` for terminal entrypoints. The tar.gz archive provides `Achbit`, `achbit-cli`, and `achbit-tui` and is updated by manual replacement. The desktop environment still needs GTK, WebKitGTK, and ALSA (`libasound2`, for completion sounds). AppImage contains the application update unit, not a complete set of system desktop libraries. See [Execution environments](product/execution-environments.md) for workspace shell requirements.
 
+### Linux CLI and SSH Host
+
+For a server without a desktop, use the minimal archive. It includes the CLI and Host. Supply Node.js separately. For the GUI or full-screen TUI, choose a [desktop package](#linux).
+
+1. Run `uname -m` on the server. On [GitHub Releases](https://github.com/Achbite/Achbit/releases), choose `Achbit-CLI-<version>-linux-x64-minimal.tar.xz` for `x86_64` or `Achbit-CLI-<version>-linux-arm64-minimal.tar.xz` for `aarch64`. Download the matching `.tar.xz.sha256` file alongside it.
+2. In the download directory, run `sha256sum -c` followed by the name of the `.sha256` file. Once it reports `OK`, extract the entire archive and keep its contents together.
+3. As the SSH user, run `./achbit-cli --check-env` in the extracted directory. You need glibc 2.28+ with libm and ldd, `libgcc_s.so.1`, `libdbus-1.so.3`, `/bin/sh`, coreutils and Node.js 20+ with JSON import attributes (20.10+ on the 20.x line, 22 recommended). If a non-interactive SSH shell cannot find Node.js, set `ACHBIT_NODE` to its absolute path in that environment. Workspace sandbox commands also need Bubblewrap and user namespaces.
+4. Allow local TCP forwarding to the server's loopback interface. From the computer with the desktop package, substitute your SSH host and remote launcher path in these commands.
+
+```sh
+ssh devbox /opt/achbit/achbit-cli --check-env
+achbit-cli ssh connect --host devbox --remote-cli /opt/achbit/achbit-cli --wait
+```
+
+[Optional PATH registration](#terminal-command-registration) adds `achbit` and `achbit-cli` for this package. Upgrade manually. Finish tasks, close connected clients, stop any persistent Host with `./achbit-cli stop-host`, then replace the complete program directory. Keep user data separate.
+
 ### Start or resume a conversation
 
 1. Open **Settings → Models & services** and add an API connection or supported subscription.
@@ -67,7 +83,7 @@ Achbit is available as a built-in runner. For Codex CLI, DeepSeek Harness, or Pi
 - **macOS and Linux:** Registration is opt-in and applies to the selected shell. On Linux, start with `./achbit-cli path install --shell bash` from the archive or `./Achbit.AppImage --cli path install --shell bash` (substitute the actual AppImage filename). `achbit path status --shell bash` distinguishes the entry saved in that shell's profile from the PATH inherited by this process. `achbit path remove --shell bash` removes only Achbit's marked entry; open a new terminal after install or remove. Use `zsh` or `fish` for those shells instead. Wrappers in `~/.local/share/achbit/commands` may serve multiple shells and are retained on removal. Unrelated launchers and symlinked profiles are not overwritten.
 - **Windows:** Setup normally registers the commands already. With a portable package, run `.\achbit-cli.bat path install` in its extracted directory. `achbit path status` distinguishes the saved user PATH from the current process PATH. `achbit path remove` undoes an entry owned by that installation, not an unrelated manual registration. Reopen the terminal to pick up changes.
 
-Once the commands are available, try `achbit --minimal -C .` (chat), `achbit-tui --minimal -C .` (full-screen), or `achbit --minimal ask "Explain this project" -C .` (one answer). No system-wide PATH or global runtime variables are required.
+Once the commands are available, try `achbit --minimal -C .` (chat) or `achbit --minimal ask "Explain this project" -C .` (one answer). Desktop packages also provide `achbit-tui --minimal -C .` (full-screen). No system-wide PATH change is required.
 
 ### User directories
 
@@ -121,7 +137,7 @@ From 0.6.61, user directories, Debug data directories, environment variables, co
 
 随包插件默认启用。在**设置 → 插件**中可以按需停用或重新启用。启用后可供选择，执行操作时仍需满足相应权限。搜索**前端设计**、**后端设计**、**代码简化**或**技能创建**即可找到随包指引。
 
-Achbit 提供图形界面（GUI）、命令行（CLI）和终端界面（TUI）。三者共享模型设置、会话历史和后台服务。安装包已包含 Node 和所需资源，使用时无需安装开发工具链。
+桌面包包含图形界面（GUI）、命令行（CLI）、终端界面（TUI）和 Node.js。三个界面共享模型设置、会话历史和后台服务。Linux 服务器可选用 [Linux CLI 与 SSH Host](#linux-cli-与-ssh-host)。使用时无需安装开发工具链。
 
 ### 在 macOS 上安装
 
@@ -155,6 +171,22 @@ Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体�
 
 需要自动更新时，下载与 CPU 架构匹配的 `.AppImage`，放在当前用户可写的目录，赋予执行权限后运行。加 `--cli` 或 `--tui` 可启动相应的终端界面。`tar.gz` 便携包提供 `Achbit`、`achbit-cli` 和 `achbit-tui`，可通过手动替换整包更新。桌面环境需要提供 GTK、WebKitGTK 和用于完成提示音的 ALSA（`libasound2`）。工作区 Shell 的要求见[执行环境（英文）](product/execution-environments.md)。
 
+### Linux CLI 与 SSH Host
+
+没有桌面环境的服务器可使用精简包，内含 CLI 和 Host，需另备 Node.js。需要图形界面或全屏 TUI 时，请选择[桌面包](#在-linux-上安装)。
+
+1. 在服务器执行 `uname -m`。到 [GitHub Releases](https://github.com/Achbite/Achbit/releases) 下载对应架构的精简包。`x86_64` 选 `Achbit-CLI-<version>-linux-x64-minimal.tar.xz`，`aarch64` 选 `Achbit-CLI-<version>-linux-arm64-minimal.tar.xz`。把同名的 `.tar.xz.sha256` 校验文件下载到同一目录。
+2. 在下载目录中执行 `sha256sum -c`，命令后接 `.sha256` 文件名。校验通过后解压整包，保留目录结构。
+3. 用 SSH 登录账号进入解压目录，运行 `./achbit-cli --check-env`。系统需提供 glibc 2.28+（含 libm 和 ldd）、`libgcc_s.so.1`、`libdbus-1.so.3`、`/bin/sh`、coreutils 和支持 JSON 导入属性的 Node.js 20+（20.x 最低 20.10，推荐 22）。若 SSH 非交互式 Shell 找不到 Node.js，请在该环境中将 `ACHBIT_NODE` 设为其绝对路径。工作区沙箱命令还需要 Bubblewrap 和用户命名空间。
+4. 允许 SSH 本地 TCP 端口转发至服务器回环地址。在安装了桌面包的电脑上执行以下命令，把 `devbox` 和远端启动器路径换成实际值。
+
+```sh
+ssh devbox /opt/achbit/achbit-cli --check-env
+achbit-cli ssh connect --host devbox --remote-cli /opt/achbit/achbit-cli --wait
+```
+
+精简包可按需[注册终端命令](#注册终端命令)，提供 `achbit` 和 `achbit-cli` 两个入口。升级需手动完成。先结束任务并关闭已连接的客户端，如有常驻 Host，用 `./achbit-cli stop-host` 停止，再整体替换程序目录。用户数据单独保存。
+
 ### 开始或继续会话
 
 1. 打开 **设置 → 模型与服务**，添加 API 连接或受支持的订阅。
@@ -180,7 +212,7 @@ Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体�
 - **macOS 与 Linux**　按所用 Shell 自行注册。在 Linux 便携包目录中执行 `./achbit-cli path install --shell bash`，或执行 `./Achbit.AppImage --cli path install --shell bash`，并将 AppImage 文件名换成实际名称。`achbit path status --shell bash` 分别显示 Shell 配置中保存的入口和当前进程收到的 PATH。`achbit path remove --shell bash` 只移除带 Achbit 标记的条目。安装或移除后请重新打开终端。使用 Zsh 或 Fish 时将 `bash` 换成 `zsh` 或 `fish`。多个 Shell 可以共用 `~/.local/share/achbit/commands` 下的启动脚本，移除注册后这些脚本仍保留。无关启动器和符号链接指向的 Shell 配置不会被覆盖。
 - **Windows**　安装版通常已注册命令。便携包可在解压目录运行 `.\achbit-cli.bat path install`。`achbit path status` 分别显示已保存的用户 PATH 和当前进程 PATH。`achbit path remove` 移除由本次安装管理的条目，手工添加的其他路径会保留。重新打开终端即可应用更改。
 
-命令可用后，在项目目录试用 `achbit --minimal -C .`（对话）、`achbit-tui --minimal -C .`（全屏）或 `achbit --minimal ask "解释这个项目" -C .`（一次回答）。这些命令无需系统级 PATH 设置或全局运行时变量。
+命令可用后，在项目目录试用 `achbit --minimal -C .`（对话）或 `achbit --minimal ask "解释这个项目" -C .`（一次回答）。桌面包还提供 `achbit-tui --minimal -C .`（全屏）。无需修改系统级 PATH。
 
 ### 用户目录
 

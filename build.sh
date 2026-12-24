@@ -19,8 +19,9 @@ usage() {
   runtime（默认）        编译并更新 bin/ 中适合开发宿主的运行目录。
   runtime-macos | runtime-windows | runtime-linux 仅更新所选平台的运行目录。
   code                  在 Docker 中编译共享 TypeScript、GUI 资源和 Linux Rust 代码。
-  package               打包所有可用平台；若无可用平台则失败。
-  package-linux         为容器架构生成 Linux 运行目录。
+  package               打包所有可用的桌面平台。若无可用平台则失败。
+  package-linux         为容器架构生成 Linux 桌面包。
+  package-linux-cli     单独生成 x64 和 ARM64 的 Linux CLI 与 SSH Host 精简包。
   package-windows       使用 GNU 交叉工具链和 NSIS 生成 Windows x64 运行目录、ZIP 和安装器。
   package-macos         经 Mac 宿主生成 macOS arm64 运行目录、压缩包及 PKG。
   ui                    构建共享 TypeScript 和 GUI 并发布到 bin/ui。
@@ -34,7 +35,7 @@ usage() {
   Windows 使用 make shell 挂载的签名配置；ACHBIT_WINDOWS_TIMESTAMP_URL 可指定 RFC 3161 时间戳服务。
 请预先安装工具。打包使用新的暂存目录，保留 Cargo/pnpm 缓存及现有用户数据。
 运行目录包含原生程序和共享资源，macOS App 会签名。Docker 通过 ACHBIT_BUILD_HOST_OS 选择宿主平台。
-code 阶段只保留编译输出。全平台打包使用 bash build.sh --stage package。
+code 阶段只保留编译输出。桌面全平台打包使用 bash build.sh --stage package。
 在 Mac 上，make shell 会在进入 Docker 前准备宿主构建通道。
 HELP
     return
@@ -45,8 +46,9 @@ Usage: bash build.sh [-debug] [--stage STAGE]...
   runtime (default)    Compile and update the development host's runnable product in bin/.
   runtime-macos | runtime-windows | runtime-linux  Update one runtime without archives/installers.
   code                 Compile only shared TypeScript, GUI resources and Linux Rust code in Docker.
-  package              Build and package every available platform; fail if none built.
-  package-linux       Linux runtime for the container architecture.
+  package              Build all available desktop packages. Fail if none are available.
+  package-linux       Linux desktop for the container architecture.
+  package-linux-cli   Build minimal Linux CLI and SSH Host archives for x64 and ARM64.
   package-windows     Windows x64 runtime, ZIP and Setup (GNU cross toolchain + NSIS).
   package-macos       macOS arm64 runtime, archive and PKG; Docker delegates to its Mac host.
   ui                  Build shared TypeScript + GUI once, publish bin/ui.
@@ -66,7 +68,7 @@ Cargo/pnpm caches are retained. User data in existing output directories is reta
 Runtime builds include current native programs and shared resources; macOS Apps are signed.
 Docker runtime builds require the host platform supplied by make shell (ACHBIT_BUILD_HOST_OS).
 The explicit code stage retains compiler outputs without updating bin/.
-Full packaging: bash build.sh --stage package
+Build all desktop packages with bash build.sh --stage package
 On Mac, make shell prepares the host bridge before entering Docker.
 HELP
 }
@@ -184,6 +186,8 @@ platforms=()
 package_platforms=()
 native_stages=()
 code=0
+built=0
+linux_cli=0
 ui=0
 computer_use=0
 computer_use_windows=0
@@ -225,6 +229,7 @@ for stage in "${STAGES[@]}"; do
       ;;
     runtime-linux|runtime-windows|runtime-macos) add_platform "${stage#runtime-}" runtime ;;
     code) code=1 ;;
+    package-linux-cli) linux_cli=1 ;;
     package)
       all=1
       [ "$ACHBIT_BUILD_KIND" = debug ] || add_platform linux
@@ -277,6 +282,14 @@ elif [ "$code" -eq 1 ]; then
   current_stage=shared
   container_step --compile-shared
 fi
+if [ "$linux_cli" -eq 1 ]; then
+  current_stage=package-linux-cli
+  reuse=""
+  if [ -d "$TRANSACTION/shared" ] || [ "$code" -eq 1 ]; then reuse=--reuse-shared; fi
+  container_step --linux-cli "$CONTAINER_OUTPUT" "$reuse"
+  built=$((built + 2))
+  built_platforms+=(linux-cli-x64 linux-cli-arm64)
+fi
 if [ "$code" -eq 1 ]; then
   current_stage=code
   container_step --native code
@@ -290,7 +303,6 @@ for stage in "${native_stages[@]:-}"; do
   current_stage="$stage"
   [ -z "$stage" ] || container_step --native "$stage"
 done
-built=0
 runtime_built=0
 if [ "$computer_use" -eq 1 ]; then
   current_stage=computer-use
@@ -320,7 +332,7 @@ for platform in "${available[@]:-}"; do
   printf '==[build][platform][DONE]== %s seconds=%s\n' "$platform" "$((SECONDS - phase_start))"
 done
 printf '==[build][DONE]== runtimes=%s packages=%s updated="%s" skipped="%s" seconds=%s' "$runtime_built" "$built" "${built_platforms[*]:-none}" "${skipped_platforms[*]:-none}" "$((SECONDS - started))"
-if [ "$runtime_built" -gt 0 ] || [ "$ui" -eq 1 ] || [ "$computer_use" -eq 1 ] || [ "$computer_use_windows" -eq 1 ]; then
+if [ "$runtime_built" -gt 0 ] || [ "$linux_cli" -eq 1 ] || [ "$ui" -eq 1 ] || [ "$computer_use" -eq 1 ] || [ "$computer_use_windows" -eq 1 ]; then
   printf ' output=%s' "$OUTPUT_DIR"
 fi
 printf '\n'

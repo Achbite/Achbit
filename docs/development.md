@@ -154,7 +154,7 @@ Inside the container:
 ```bash
 # Compile and update the local runnable product:
 bash ./build.sh
-# Explicitly build and package all available targets:
+# Build all available desktop packages (the minimal Linux Host has its own stage):
 bash ./build.sh --stage package
 # Or select a single package:
 bash ./build.sh --stage package-macos
@@ -178,7 +178,7 @@ After building on macOS, open `bin/macos-arm64/Achbit.app` from this checkout. A
 
 For compiler outputs alone, use `bash ./build.sh --stage code`. It compiles shared TypeScript, GUI resources, the Linux Rust workspace and native GUI shell in Docker, without updating `bin/`. Outputs remain in `userspace/*/dist`, `userspace/gui/dist-achbit-gui`, and the container's `CARGO_TARGET_DIR/release` (normally `/workspace/target/release`, backed by a Docker volume).
 
-Package stages compile the selected targets before assembling complete runtime directories and distribution files. Unavailable targets are reported explicitly; a failed build returns an error. Windows builds run in the Docker toolchain, and Linux packages match the container's architecture. Native macOS packaging needs an Apple Silicon Mac and the host requirements described in the README.
+Package stages compile the selected targets before assembling runtime directories and distribution files. Unavailable targets are reported explicitly and a failed build returns an error. Windows builds run in the Docker toolchain. Linux desktop packages match the container's architecture. Native macOS packaging needs an Apple Silicon Mac and the host requirements described in the README.
 
 For macOS local development, including forks, run `bash scripts/setup-macos-signing.sh` once on the Mac before packaging. It prepares a persistent signing identity in your login Keychain. It does not require an Apple Developer account or put the private key in the repository or package. An existing identity can be selected with `ACHBIT_MACOS_SIGN_IDENTITY`. For a dedicated development keychain, configure the Mac-host signing profile described in [macOS signing](product/operations.md#macos-signing); setup then validates that profile, and subsequent native signing unlocks and explicitly selects its keychain.
 
@@ -193,6 +193,19 @@ make ui-update UI_PACKAGE=bin/macos-arm64
 For a separate worktree, also pass its `CONTAINER_NAME`. Select `bin/win64` or the generated Linux directory for those packages. macOS resource replacement runs on the host so signing can access its Keychain. Reload with **Cmd+Shift+R** on macOS or **Ctrl+Shift+R** elsewhere.
 
 A GUI resource update does not replace TUI, Session, Kernel, or native launchers. Changes to those components or bundled product documentation need the corresponding build and a restart. See [update behavior](distribution.md#updates-and-configuration-changes).
+
+### Headless Linux packages
+
+Run these commands in the Debian development container. Prepare the extra Rust target once per container and the CLI SDK once per target cache. The setup script verifies Zig 0.14.1, uses the configured Debian package indexes and extracts the other architecture's D-Bus development files into the build cache.
+
+```sh
+bash scripts/prepare-linux-cli.sh
+bash ./build.sh --stage package-linux-cli
+```
+
+This stage shares the protocol and Session outputs and builds the same four Host programs for x64 and ARM64 with a glibc 2.28 target. It checks each binary's architecture and required glibc versions before writing the archive and SHA-256 file. The desktop compiler, Node.js bundle and AppImage updater are unchanged. A Linux release checks for the SDK before merging and selects both `package-linux` and `package-linux-cli`. Include both minimal archives, their checksums and the [server prerequisites](distribution.md#linux-cli-and-ssh-host) in both languages in the release notes.
+
+For each architecture, verify the checksum and archive contents on a clean glibc 2.28 system. Exercise missing and old Node.js before allowing any session writes. Run the SSH connection in the installation guide, open a remote file, change it on the server and reconnect. Check both the updated preview and the earlier conversation. Record the operating system, CPU, Node.js version and provider used.
 
 ### Windows Authenticode signing
 

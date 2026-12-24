@@ -32,9 +32,10 @@ Recorded with scripted local model replies. Achbit read the source, wrote files,
 
 - **macOS on Apple Silicon** — Install the `.pkg` and open `~/Applications/Achbit.app`, or open `Achbit.app` from the portable archive.
 - **Windows x64** — Run Setup, or open `Achbit.exe` from the extracted portable ZIP.
-- **Linux** — Run the executable `.AppImage` for your architecture, or extract the tar archive and run `./Achbit`.
+- **Linux desktop** — Run the executable `.AppImage` for your architecture, or extract the `.tar.gz` archive and run `./Achbit`.
+- **Linux CLI and SSH Host** — For a server without a desktop, download the [minimal archive](docs/distribution.md#linux-cli-and-ssh-host) for x64 or arm64 and its `.sha256` file. It requires glibc 2.28+ and an external Node.js runtime. Run `./achbit-cli --check-env` after extraction.
 
-Packages include the runtime. See the [installation guide](docs/distribution.md) for system dependencies, updates, and available architectures. Upgrading from before 0.6.61 leaves earlier data and credentials in place without importing them automatically. See [data directories](docs/distribution.md#product-identity-and-data-directories).
+Desktop packages include the runtime. See the [installation guide](docs/distribution.md) for system dependencies, updates, and available architectures. Upgrading from before 0.6.61 leaves earlier data and credentials in place without importing them automatically. See [data directories](docs/distribution.md#product-identity-and-data-directories).
 
 </details>
 

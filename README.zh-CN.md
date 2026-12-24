@@ -32,9 +32,10 @@
 
 - **macOS Apple Silicon**　安装 `.pkg` 后打开 `~/Applications/Achbit.app`，或直接打开解压后的 `Achbit.app`。
 - **Windows x64**　运行 Setup，或从便携 ZIP 解压目录打开 `Achbit.exe`。
-- **Linux**　运行与架构匹配且已授予执行权限的 `.AppImage`，或解压 tar 包后执行 `./Achbit`。
+- **Linux 桌面端**　运行与架构匹配且已授予执行权限的 `.AppImage`，或解压 `.tar.gz` 包后执行 `./Achbit`。
+- **Linux CLI 与 SSH Host**　没有桌面环境的服务器可下载 x64 或 arm64 [精简包](docs/distribution.md#linux-cli-与-ssh-host)及对应的 `.sha256` 文件。系统需提供 glibc 2.28+ 和 Node.js。解压后执行 `./achbit-cli --check-env` 检查环境。
 
-程序自带运行时。系统依赖、更新和可用架构见[安装指南](docs/distribution.md#简体中文)。从 0.6.61 之前的版本升级时，旧数据和凭据保留在原处，默认不会自动导入。详见[数据目录](docs/distribution.md#产品标识与数据目录)。
+桌面包自带运行时。系统依赖、更新和可用架构见[安装指南](docs/distribution.md#简体中文)。从 0.6.61 之前的版本升级时，旧数据和凭据保留在原处，默认不会自动导入。详见[数据目录](docs/distribution.md#产品标识与数据目录)。
 
 </details>
 
