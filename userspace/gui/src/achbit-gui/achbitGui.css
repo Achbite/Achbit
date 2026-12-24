@@ -320,4 +320,5 @@ textarea {
 @container sidebar-brand (max-width: 162px) {
   .achbit-gui-sidebar-brand .ac-segmented-control { grid-column: 1 / -1; justify-self: start; }
 }
-.achbit-gui-left-rail[data-collapsed] .achbit-gui-sidebar-brand { display: none; }
+/* Retain the first action's position without exposing hidden mode controls. */
+.achbit-gui-left-rail[data-collapsed] .achbit-gui-sidebar-brand > * { display: none; }

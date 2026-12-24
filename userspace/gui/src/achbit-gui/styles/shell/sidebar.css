@@ -44,13 +44,14 @@
 /* One hit target for the gear and label. Opening settings leaves this surface; it is never a selected tab. */
 .achbit-gui-sidebar-footer .achbit-gui-sidebar-settings {
   display: inline-grid;
-  grid-template-columns: 28px auto;
+  grid-template-columns: 30px auto;
   align-items: center;
   justify-content: start;
   gap: 2px;
   flex: 1;
   min-width: 32px;
   height: 36px;
+  margin-inline-start: -3px;
   padding: 0 3px;
   color: var(--sidebar-ink);
   font-size: var(--ac-font-body);
@@ -59,7 +60,7 @@
 .achbit-gui-sidebar-settings > svg { justify-self: center; width: 17px; height: 17px; stroke-width: 1.5; }
 .achbit-gui-sidebar-settings > span:not([hidden]) { padding-inline-end: 14px; }
 .achbit-gui-sidebar-settings.ac-button:focus-visible:not(:disabled) { background: transparent; }
-.achbit-gui-sidebar-settings.ac-button:hover:not(:disabled) { background: var(--ac-surface-hover); }
+.achbit-gui-sidebar-settings.ac-button:hover:not(:disabled) { background: var(--ac-selection); }
 .achbit-gui-sidebar-settings.ac-button:active:not(:disabled) { background: var(--ac-surface-active); }
 :root[data-product='achbit-gui'] .achbit-gui-sidebar-settings.ac-button:focus-visible, .achbit-gui-sidebar-settings.ac-button:focus-visible { outline: 2px solid var(--ac-focus-ring); outline-offset: -2px; }
 @media (forced-colors: active) { .achbit-gui-sidebar-footer .achbit-gui-sidebar-settings { border: 1px solid ButtonText; } }
@@ -92,8 +93,8 @@
 .achbit-gui-sidebar-action--primary:active:not(:disabled) { background: var(--ac-surface-active); }
 .achbit-gui-sidebar-action--primary {
   min-height: 33px;
-  padding-inline: var(--sidebar-inset);
-  gap: 7px;
+  padding-inline: 7px;
+  gap: 9px;
   border: 0;
   border-radius: var(--ac-radius-control);
   justify-content: flex-start;
@@ -101,7 +102,7 @@
   font-weight: 450;
 }
 .achbit-gui-sidebar-action--primary > svg { width: 17px; height: 17px; flex-basis: 17px; }
-.achbit-gui-left-rail[data-collapsed] { padding-inline: 6px; --sidebar-inset: 8px; }
+.achbit-gui-left-rail[data-collapsed] { padding-inline-end: 5px; }
 .achbit-gui-left-rail [hidden] { display: none; }
 
 .achbit-gui-sidebar-section {
