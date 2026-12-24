@@ -7,6 +7,7 @@ use rusqlite::{params, Connection};
 
 const CATALOG_SCHEMA: &str = include_str!("../../../contracts/agent-runtime/catalog.sql");
 const CATALOG_VERSION: u32 = 2;
+const TITLE_LIMIT: usize = 120;
 const CONVERSATION_TITLES_SCHEMA: &str =
     include_str!("../../../contracts/agent-runtime/conversation-titles.sql");
 const SESSION_WORKDIR_SCHEMA: &str =
@@ -586,9 +587,10 @@ impl ConversationCatalog {
                 })
                 .map_err(|error| format!("Failed to read workspace catalog: {error}"))?;
             for row in rows {
-                catalog.workspaces.push(
-                    row.map_err(|error| format!("Failed to decode workspace catalog: {error}"))?,
-                );
+                let mut workspace =
+                    row.map_err(|error| format!("Failed to decode workspace catalog: {error}"))?;
+                shorten_folder_label(&workspace.canonical_root, &mut workspace.display_name);
+                catalog.workspaces.push(workspace);
             }
         }
         {
@@ -663,6 +665,16 @@ impl ConversationCatalog {
                     updated_at,
                     title_source,
                 ) = row.map_err(|error| format!("Failed to decode session catalog: {error}"))?;
+                let mut workspace_bindings: Vec<WorkspaceBindingDisplayRecord> =
+                    serde_json::from_str(&bindings)
+                        .map_err(|error| format!("Corrupt session binding display: {error}"))?;
+                for binding in &mut workspace_bindings {
+                    if binding.display_name.len() > TITLE_LIMIT {
+                        if let Some(folder) = catalog.workspace(&binding.workspace_id) {
+                            shorten_folder_label(&folder.canonical_root, &mut binding.display_name);
+                        }
+                    }
+                }
                 catalog.sessions.push(ConversationSessionRecord {
                     id,
                     title,
@@ -671,8 +683,7 @@ impl ConversationCatalog {
                         .map(ConversationTitleSource::decode)
                         .transpose()?,
                     project_id,
-                    workspace_bindings: serde_json::from_str(&bindings)
-                        .map_err(|error| format!("Corrupt session binding display: {error}"))?,
+                    workspace_bindings,
                     profile_id,
                     created_at,
                     updated_at,
@@ -781,13 +792,29 @@ pub(crate) fn canonical_folder_path(path: &str) -> Result<String, String> {
     Ok(canonical.to_string_lossy().to_string())
 }
 
-pub(crate) fn workspace_display_name(canonical_root: &str) -> String {
+fn folder_name(canonical_root: &str) -> &str {
     FsPath::new(canonical_root)
         .file_name()
         .and_then(|value| value.to_str())
         .filter(|value| !value.is_empty())
         .unwrap_or("Workspace")
-        .to_string()
+}
+
+// Older catalogs copied the full folder name into both the workspace and the
+// session snapshot. Never shorten an unrelated label into a matching prefix.
+pub(crate) fn shorten_folder_label(root: &str, label: &mut String) {
+    if label.len() <= TITLE_LIMIT || label != folder_name(root) {
+        return;
+    }
+    if label.chars().count() > TITLE_LIMIT {
+        *label = label.chars().take(TITLE_LIMIT - 1).chain(['…']).collect();
+    }
+}
+
+pub(crate) fn workspace_display_name(canonical_root: &str) -> String {
+    let mut label = folder_name(canonical_root).to_owned();
+    shorten_folder_label(canonical_root, &mut label);
+    label
 }
 
 pub(crate) fn clean_title(value: &str) -> Result<String, String> {
@@ -820,7 +847,10 @@ pub(crate) fn catalog_connection(path: &FsPath) -> Result<Connection, String> {
 }
 
 fn validate_title(value: &str) -> Result<(), String> {
-    if value.is_empty() || value.chars().count() > 120 || value.chars().any(char::is_control) {
+    if value.is_empty()
+        || value.chars().count() > TITLE_LIMIT
+        || value.chars().any(char::is_control)
+    {
         return Err("Name must contain 1 to 120 printable characters.".to_string());
     }
     Ok(())
@@ -883,6 +913,46 @@ mod tests {
             session_workdir: false,
             created_at: "now".into(),
         }
+    }
+
+    #[test]
+    fn long_folder_names_keep_their_paths_and_legacy_session_bindings() {
+        let store = Store::new();
+        let path = store.path();
+        let mut catalog = ConversationCatalog::load(&path).unwrap();
+        let exact = "界".repeat(120);
+        let leaf = format!("{exact}x");
+        let root = store.0.join(&leaf);
+        let mut folder = workspace("workspace:long", &root, None);
+        folder.display_name = leaf.clone();
+        let mut entry = session("session:long");
+        entry
+            .workspace_bindings
+            .push(WorkspaceBindingDisplayRecord {
+                workspace_id: folder.workspace_id.clone(),
+                display_name: leaf.clone(),
+            });
+        catalog
+            .write_rows(&path, vec![folder], None, Some(entry))
+            .unwrap();
+        let reopened = ConversationCatalog::load(&path).unwrap();
+        let ws = reopened.workspace("workspace:long").unwrap();
+        assert_eq!(ws.canonical_root, root.to_str().unwrap());
+        assert_eq!(workspace_display_name(&exact), exact);
+        assert_eq!(ws.display_name, format!("{}…", "界".repeat(119)));
+        assert_eq!(workspace_display_name(&ws.canonical_root), ws.display_name);
+        assert_eq!(
+            reopened.session("session:long").unwrap().workspace_bindings[0].display_name,
+            ws.display_name
+        );
+        assert!(clean_title(&leaf).is_err());
+        let db = catalog_connection(&path).unwrap();
+        let original: String = db
+            .query_row("SELECT display_name FROM workspaces", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(original, leaf);
+        db.execute("UPDATE session_catalog SET workspace_bindings_json=json_set(workspace_bindings_json,'$[0].displayName',?1)", [format!("{exact}y")]).unwrap();
+        assert!(ConversationCatalog::load(&path).is_err());
     }
 
     #[test]
