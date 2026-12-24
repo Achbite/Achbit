@@ -514,6 +514,12 @@ If a registration change can affect active consumers, trace one existing consume
 
 Build the plugin entry with its own dependencies, then import its directory or manifest into an isolated Debug instance using the [plugin interfaces](plugins/README.md). Exercise discovery, the affected invocation or service handshake, and owned-resource cleanup. For service lifecycle changes, check port release and the intended persistent state across restart. Use [Debug control](debug-control.md) for direct tool/UI operations; a plugin using an existing protocol does not require unrelated platform checks.
 
+### macOS desktop checks
+
+When testing a copy of the release GUI, give the child process a temporary `HOME`, set `CFFIXED_USER_HOME` to that same directory and use a fresh `ACHBIT_USER_ROOT`. Verify that WebKit creates its store under the temporary home. Changing only `HOME` and `ACHBIT_USER_ROOT` can leave two copies with the same bundle ID sharing local storage. An empty test workspace can then clear the daily window's read markers.
+
+For the Kernel PID in the connection record, compare the regular file returned by `proc_pidpath` with the packaged executable by device and inode. macOS may return the hard link `shell-owner.image`. Fail if file identity cannot be verified, and check the service name, PID, instance ID and authenticated health before using the connection.
+
 ### Windows desktop checks
 
 Choose the capture, UI Automation or physical-input route affected by the change. Record the initial state, action and resulting state before a reload or another driver changes the target. CDP reads may corroborate desktop input; CDP mutations do not exercise Windows mouse or keyboard input. Check preview feedback or stop/release behavior only when it is part of the change.
