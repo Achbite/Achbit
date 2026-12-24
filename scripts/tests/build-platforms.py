@@ -1833,12 +1833,18 @@ class InstallerTests(unittest.TestCase):
                 guards.append(instruction)
             elif instruction == '${EndIf}':
                 guards.pop()
-            elif instruction.startswith(('ExecWait ', 'System::Call ', 'DeleteRegKey ', 'Delete ', 'RMDir ', '!include ')):
+            elif instruction.startswith(('ExecWait ', 'System::Call ', 'DeleteRegKey ', 'DeleteRegValue ', 'Delete ', 'RMDir ', '!include ')):
                 group = shared if '${If} $R7 == $INSTDIR' in guards else local
                 group.append(instruction)
         self.assertEqual(local, ['!include "${UNINSTALL_FILES}"', 'Delete "$INSTDIR\\Uninstall.exe"', 'RMDir "$INSTDIR"'])
         self.assertTrue(any('--workspace-sandbox-reset' in instruction for instruction in shared))
         self.assertTrue(any('windows-environment.ps1' in instruction for instruction in shared))
+        # A portable package can still own a PATH entry under Software\Achbit\PortableCommandPath.
+        self.assertEqual([line for line in shared if line.startswith('DeleteReg') and r'"Software\Achbit' in line], [
+            r'DeleteRegValue HKCU "Software\Achbit" "InstallDir"',
+            r'DeleteRegValue HKCU "Software\Achbit" "CommandPath"',
+            r'DeleteRegKey /ifempty HKCU "Software\Achbit"',
+        ])
 
     def test_macos_payload_installs_cli_against_the_same_app_resources(self):
         with tempfile.TemporaryDirectory(prefix='achbit-pkg-') as directory:
