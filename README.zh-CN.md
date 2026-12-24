@@ -140,7 +140,7 @@ make shell
 bash ./test.sh required
 ```
 
-要构建本机应用，在容器内运行 `bash ./build.sh`，然后在宿主机打开 `bin/` 下对应平台的程序。首次构建 Apple Silicon 版 macOS 应用前，请在 **Mac 宿主机** 安装 Xcode 命令行工具、仓库指定的 Rust 工具链和 Node.js，再执行一次 `bash scripts/setup-macos-signing.sh`。
+要构建本机应用，在容器内运行 `bash ./build.sh`，然后在宿主机打开 `bin/` 下对应平台的程序。首次构建 Apple Silicon 版 macOS 应用前，请在 **Mac 宿主机** 安装 Xcode 命令行工具、仓库指定的 Rust 工具链以及带许可证的 Node.js（`^20.19.0`、`^22.12.0` 或 `>=23`）。如需自定义路径，请在启动构建桥前，在 Mac 上导出 `ACHBIT_MACOS_NODE_BIN` 和 `ACHBIT_MACOS_NODE_LICENSE`。然后执行一次 `bash scripts/setup-macos-signing.sh`。
 
 制作安装器和压缩包请看[构建目标](docs/development.md#build-and-update)和 [Windows 签名](docs/development.md#windows-authenticode-signing)。镜像源、缓存与多工作树配置见[开发容器指南](docs/development.md#development-container)。
 

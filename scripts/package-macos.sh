@@ -5,7 +5,6 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT_DIR"
 [ "$(uname -s)/$(uname -m)" = Darwin/arm64 ] || { printf 'macOS native packaging requires a Darwin/arm64 executor. Use build.sh to select the host bridge.\n' >&2; exit 1; }
 CARGO="${ACHBIT_MACOS_CARGO:-$(command -v cargo || printf '%s/bin/cargo' "${CARGO_HOME:-$HOME/.cargo}")}"
-NODE="${ACHBIT_MACOS_NODE_BIN:-$(command -v node)}"
 runtime_only=0
 if [ "${1:-}" = --runtime ]; then runtime_only=1; shift; fi
 command -v "$CARGO" >/dev/null || { printf 'Set ACHBIT_MACOS_CARGO to the installed cargo executable.\n' >&2; exit 1; }
@@ -31,7 +30,16 @@ for tool in xcrun codesign strip python3; do command -v "$tool" >/dev/null; done
 if [ "$runtime_only" -eq 0 ] && [ "${ACHBIT_BUILD_KIND:-normal}" != debug ]; then command -v pkgbuild >/dev/null; command -v productbuild >/dev/null; fi
 xcrun --find clang >/dev/null
 xcrun --sdk macosx --show-sdk-path >/dev/null
+NODE="${ACHBIT_MACOS_NODE_BIN:-$(command -v node || true)}"
 [ -x "$NODE" ] || { printf 'Set ACHBIT_MACOS_NODE_BIN to the installed Node runtime.\n' >&2; exit 1; }
+# Match the Node engines of the bundled chrome-devtools-mcp.
+node_version="$("$NODE" --version)"
+if [[ ! "$node_version" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+$ ]] \
+    || ! (( (BASH_REMATCH[1] == 20 && BASH_REMATCH[2] >= 19) \
+         || (BASH_REMATCH[1] == 22 && BASH_REMATCH[2] >= 12) || BASH_REMATCH[1] >= 23 )); then
+  printf 'Unsupported Node version %s. Set ACHBIT_MACOS_NODE_BIN to Node ^20.19.0, ^22.12.0 or >=23.\n' "$node_version" >&2
+  exit 1
+fi
 NODE_LICENSE="${ACHBIT_MACOS_NODE_LICENSE:-$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().parent.parent / "LICENSE")' "$NODE")}"
 [ -f "$NODE_LICENSE" ] || { printf 'Node license missing: %s\n' "$NODE_LICENSE" >&2; exit 1; }
 if [ "${1:-}" = --check ]; then

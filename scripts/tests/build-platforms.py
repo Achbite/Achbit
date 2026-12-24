@@ -991,6 +991,7 @@ name=Path(__file__).name
 with (root/'calls.jsonl').open('a') as log:
     log.write(json.dumps({'name':name,'argv':sys.argv[1:],'tauriConfig':os.environ.get('TAURI_CONFIG')})+'\n')
 if name=='uname': print('Darwin' if sys.argv[1]=='-s' else 'arm64')
+if name=='node' and sys.argv[1:]==['--version']: print(os.environ.get('STUB_NODE_VERSION','v22.12.0'))
 if name=='xcrun' and sys.argv[1]=='clang' and '-o' in sys.argv:
     output=Path(sys.argv[sys.argv.index('-o')+1]); output.write_text('#!/bin/sh\nexit 0\n'); output.chmod(0o755)
 if name=='package-runtime.py' and sys.argv[1]=='assemble':
@@ -1012,6 +1013,17 @@ if name=='package-runtime.py' and sys.argv[1]=='assemble':
                 'ACHBIT_MACOS_CARGO_TARGET_DIR': str(root / 'target'),
             }
             environment.pop('TAURI_CONFIG', None)
+            for version, supported in [('v20.18.9', False), ('v20.19.0', True), ('v21.7.0', False),
+                                       ('v22.11.1', False), ('v22.12.0', True), ('v23.0.0', True), ('?', False)]:
+                with self.subTest(version=version):
+                    preflight = subprocess.run(
+                        ['/bin/bash', str(root / 'scripts/package-macos.sh'), '--check'],
+                        cwd=root, env={**environment, 'STUB_NODE_VERSION': version},
+                        text=True, capture_output=True, timeout=20,
+                    )
+                    self.assertEqual(preflight.returncode == 0, supported, preflight.stderr)
+                    if not supported:
+                        self.assertIn('ACHBIT_MACOS_NODE_BIN', preflight.stderr)
             packages = ['-p', 'achbit-kernel-daemon', '-p', 'achbit-first-party-tools',
                         '-p', 'achbit-host-web', '-p', 'achbit-cli', '-p', 'achbit-tui',
                         '-p', 'achbit-computer-use']

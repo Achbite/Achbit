@@ -174,7 +174,7 @@ ACHBIT_OUTPUT_DIR=.task-artifacts/windows-next bash ./build.sh --stage runtime-w
 
 Debug builds keep their fixed `bin/debug` root. `--stage code` alone is not a Windows runtime build.
 
-After building on macOS, open `bin/macos-arm64/Achbit.app` from this checkout. A copy installed in `~/Applications` is a separate product. Building does not restart a running GUI/Host; quit and reopen the checkout's App to load the new native code and resources.
+After building on macOS, open `bin/macos-arm64/Achbit.app` from this checkout. A copy installed in `~/Applications` is a separate product. To switch a running local Host to this build, finish active work and save drafts and settings. Use **Settings → About → Quit Achbit** to stop the shared Host and disconnect its clients, then reopen the checkout's app. Closing the window alone keeps the previous Host running.
 
 For compiler outputs alone, use `bash ./build.sh --stage code`. It compiles shared TypeScript, GUI resources, the Linux Rust workspace and native GUI shell in Docker, without updating `bin/`. Outputs remain in `userspace/*/dist`, `userspace/gui/dist-achbit-gui`, and the container's `CARGO_TARGET_DIR/release` (normally `/workspace/target/release`, backed by a Docker volume).
 

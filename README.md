@@ -140,7 +140,7 @@ Run the [required checks](docs/development.md#checks) inside the container.
 bash ./test.sh required
 ```
 
-To build the local app, run `bash ./build.sh` in the container and open the result under `bin/` on the host. Before the first native macOS build on Apple Silicon, install Xcode Command Line Tools, the repository's Rust toolchain and Node.js on the Mac, then run `bash scripts/setup-macos-signing.sh` once **on the Mac**.
+To build the local app, run `bash ./build.sh` in the container and open the result under `bin/` on the host. Before the first native macOS build on Apple Silicon, install Xcode Command Line Tools, the repository's Rust toolchain and Node.js (`^20.19.0`, `^22.12.0` or `>=23`) with its license on the Mac. For custom locations, export `ACHBIT_MACOS_NODE_BIN` and `ACHBIT_MACOS_NODE_LICENSE` on the Mac before starting the build bridge. Run `bash scripts/setup-macos-signing.sh` once **on the Mac**.
 
 For installers and archives, see [build targets](docs/development.md#build-and-update) and [Windows signing](docs/development.md#windows-authenticode-signing). The [container guide](docs/development.md#development-container) covers mirrors, caches and multiple checkouts.
 
