@@ -5,7 +5,7 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { emptySessionState, projectSession } from '../../session-core/dist/index.js';
-import { findReactElement, installGuiFetch, loadGuiModelStore, loadGuiModules } from './gui-projection-contract.mjs';
+import { findReactElement, installGuiFetch, loadGuiModules } from './gui-projection-contract.mjs';
 
 // The real Panel, Transcript and store. Rendering is not a WebView timing measurement.
 async function screen(t) {

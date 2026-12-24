@@ -152,6 +152,7 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
   const allowSession = sessionScope && offeredScopes.includes(sessionScope);
   const approvalRef = useRef<HTMLElement>(null);
   const sessionBrowser = pendingApproval?.preview.authorizationScope === 'sessionBrowser';
+  const allowLabel = t(language, sessionBrowser ? 'agent.approval.allowSession' : hostApproval ? 'agent.approval.allowOnce' : primaryScope ? 'agent.approval.allowRun' : 'agent.approval.allow');
   const runCommand = pendingApproval?.preview.authorizationScopes?.includes('runCommand');
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsButton = useRef<HTMLButtonElement>(null);
@@ -208,7 +209,8 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
     try {
       const rules = decodeShellCommandRules(savedRules);
       const context = pendingApproval.preview.authorizationContext;
-      const next = JSON.stringify([...rules.filter(rule => JSON.stringify(rule.context) !== JSON.stringify(context)), { decision: ruleDecision, context }]);
+      const contextKey = JSON.stringify(context);
+      const next = JSON.stringify([...rules.filter(rule => JSON.stringify(rule.context) !== contextKey), { decision: ruleDecision, context }]);
       const saved = await patchSetting('agent.permissions.commandRules', next);
       if (!saved) throw new Error(useSettingsStore.getState().errorMessage ?? t(language, 'settings.common.saveFailed'));
       if (!stillCurrent()) return;
@@ -390,12 +392,12 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
                   {...identity.action('allow', 'click')}
                   type="button"
                   className="local-agent__decision-allow"
-                  aria-label={t(language, sessionBrowser ? 'agent.approval.allowSession' : hostApproval ? 'agent.approval.allowOnce' : primaryScope ? 'agent.approval.allowRun' : 'agent.approval.allow')}
+                  aria-label={allowLabel}
                   title={primaryScope ? t(language, `agent.permission.scope.${primaryScope}`) : undefined}
                   aria-keyshortcuts="Enter"
                   disabled={submitting || reviewing}
                   onClick={() => void answerApproval('allow', primaryScope)}
-                ><span>{t(language, sessionBrowser ? 'agent.approval.allowSession' : hostApproval ? 'agent.approval.allowOnce' : primaryScope ? 'agent.approval.allowRun' : 'agent.approval.allow')}</span><kbd aria-hidden="true">↵</kbd></button>
+                ><span>{allowLabel}</span><kbd aria-hidden="true">↵</kbd></button>
               </div>
             </div>
           </>}

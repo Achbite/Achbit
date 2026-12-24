@@ -343,7 +343,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
         <ProviderStageStatus run={runView.run} language={language}
           reasoning={showReasoning && assistantDraft ? { sessionId: runView.sessionId, requestId: assistantDraft.turnId } : undefined}
           key={`${runView.run.runId}:${assistantDraft?.turnId ?? 'idle'}`}
-          activity={assistantDraft?.runId === runView.run.runId ? assistantDraft.activity : undefined}
+          activity={currentActivity}
           toolPending={toolPending} />
       )}
 </>;
