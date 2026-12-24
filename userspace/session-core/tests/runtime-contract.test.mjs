@@ -3,7 +3,25 @@ import assert from 'node:assert/strict';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
 import { assertRuntimeContract } from './support/runtimeContract.mjs';
 import { actorWith, createSession, fakeRunPreparation, emptyKernel, workspaceBinding,
-  providerEvent, messageCommand, waitForProjection, readEvents } from './local-agent-fixtures.mjs';
+  providerEvent, messageCommand, waitForProjection, readEvents, runtimeSnapshot } from './local-agent-fixtures.mjs';
+
+test('runtime snapshots keep project roles and reviewer outcomes mutually exclusive', () => {
+  const runtime = runtimeSnapshot('run:exclusions');
+  const validate = fields => assertRuntimeContract('RunRuntimeSnapshot', { ...runtime, ...fields });
+  validate({});
+  for (const role of [{ classicWorker: true }, { dutyReadOnly: true }]) {
+    validate({ projectAssignment: true, ...role });
+    assert.throws(() => validate(role), /projectAssignment/u);
+  }
+  const approvalReviewer = runtime.provider;
+  const approvalReviewerError = { code: 'reviewer_unavailable', message: 'Reviewer unavailable' };
+  validate({ approvalReviewer });
+  validate({ approvalReviewerError });
+  validate({ projectAssignment: true, classicWorker: true, approvalReviewer });
+  validate({ projectAssignment: true, dutyReadOnly: true, approvalReviewerError });
+  assert.throws(() => validate({ approvalReviewer, approvalReviewerError }), /must NOT be valid/u);
+  assert.throws(() => validate({ projectAssignment: true, classicWorker: true, dutyReadOnly: true }), /must NOT be valid/u);
+});
 
 test('the public schema validates Session producers and rejects missing execution identities', async t => {
   const journal = new InMemoryCommandJournal(), sessionId = 'session:public-contract';

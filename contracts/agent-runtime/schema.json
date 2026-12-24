@@ -839,7 +839,12 @@
     },
     "RunRuntimeSnapshot": {
       "type": "object",
-      "not": {"required":["classicWorker","dutyReadOnly"]},
+      "not": {
+        "anyOf": [
+          {"required": ["classicWorker", "dutyReadOnly"]},
+          {"required": ["approvalReviewer", "approvalReviewerError"]}
+        ]
+      },
       "dependentRequired": {"classicWorker":["projectAssignment"],"projectOpinion":["dutyReadOnly"],"dutyReadOnly":["projectAssignment"]},
       "additionalProperties": false,
       "required": [
@@ -906,8 +911,7 @@
         "permissions": {"$ref": "#/$defs/PermissionSettings"},
         "environment": {"$ref": "#/$defs/JsonObject"},
         "webSearch": {"$ref": "#/$defs/WebSearchBinding"}
-      },
-      "not": {"required": ["approvalReviewer", "approvalReviewerError"]}
+      }
     },
     "ProviderRequest": {
       "type": "object",
