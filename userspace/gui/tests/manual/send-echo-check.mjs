@@ -27,7 +27,7 @@ export async function checkSendEcho({ navigate, evaluate, until, frame, click, k
     await until('document.querySelector(".ws-open-dialog__entry-action")');
   };
   const box = name => `.ws-open-dialog__entry input[aria-label="${name}"]`;
-  const attach = '.ws-open-dialog__btn--primary';
+  const attach = '.ws-open-dialog__footer-actions button[data-variant="primary"]';
   await picker();
   assert.ok(await evaluate(q(box('source.v2')) + ' !== null'), 'folders must be selectable without entering them');
   await click(box('source.v2')); await click(box('资料 甲'));

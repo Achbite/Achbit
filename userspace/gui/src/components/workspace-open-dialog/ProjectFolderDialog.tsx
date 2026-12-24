@@ -35,19 +35,21 @@ const BrowserProjectFolderDialog: React.FC<ProjectFolderDialogProps> = ({
   const [showHidden, setShowHidden] = useState(false);
   const navigation = useRef(0);
 
-  const navigateTo = async (absolutePath: string): Promise<void> => {
+  const navigateTo = async (absolutePath: string, initial = false): Promise<void> => {
     const request = ++navigation.current;
     setLoading(true);
     setError(null);
     setBrowseResult(null);
-    setAddressInput(absolutePath);
+    setAddressInput(current => initial && current ? current : absolutePath);
     setSelectedEntries([]);
     try {
       const result = await browsePath(absolutePath);
       if (request !== navigation.current) return;
       if (result.ok && result.data) {
-        setBrowseResult(result.data);
-        setAddressInput(result.data.absolutePath);
+        const directory = result.data;
+        setBrowseResult(directory);
+        // An address typed while loading is a draft until the user navigates.
+        setAddressInput(current => current === absolutePath ? directory.absolutePath : current);
       } else {
         setError(result.message ?? t(language, 'workspaceDialog.error.browse'));
       }
@@ -74,7 +76,7 @@ const BrowserProjectFolderDialog: React.FC<ProjectFolderDialogProps> = ({
       setLocations(result.data.locations);
       if (navigation.current !== initialNavigation) return;
       const first = result.data.locations[0];
-      if (first) await navigateTo(first.absolutePath);
+      if (first) await navigateTo(first.absolutePath, true);
       else setLoading(false);
     })();
     return () => {
@@ -135,9 +137,7 @@ const BrowserProjectFolderDialog: React.FC<ProjectFolderDialogProps> = ({
     <ModalDialog className="ws-open-dialog__backdrop" onClose={onCancel} aria-label={dialogTitle}>
       <div
         className={`ws-open-dialog${isAttachmentSelection ? ' ws-open-dialog--message-attachment' : ''}`}
-        aria-label={title ?? t(language, isAttachmentSelection
-          ? 'agent.attachment.pickerTitle'
-          : 'achbitGui.project.folderDialogTitle')}
+        aria-label={dialogTitle}
         onClick={(event) => event.stopPropagation()}
       >
         <PanelHeader className="ws-open-dialog__header">
