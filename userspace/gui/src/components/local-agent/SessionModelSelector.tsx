@@ -1,5 +1,5 @@
 import { connectedModelReasoningEfforts } from '@achbit/protocol';
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ContextCompositionProjection, ContextUsageProjection, LlmProviderProfile, ModelConnection, LlmReasoningEffort } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
 import { ContextUsageControl } from './ContextUsageControl';
@@ -43,6 +43,7 @@ export default function SessionModelSelector({ language, profiles, connections =
   const interaction = useInteractionFocus();
   const [choosingModel, setChoosingModel] = useState(false);
   const [candidateId, setCandidateId] = useState<string | null>(null);
+  const [previewEffort, setPreviewEffort] = useState<LlmReasoningEffort | null>(null);
   const [contextOpen, setContextOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const openModelSettings = useOpenModelSettings();
@@ -73,7 +74,14 @@ export default function SessionModelSelector({ language, profiles, connections =
     ? `${subagentLabel} · ${t(language, 'settings.subagents.activation')}` : undefined, { compact: true });
   const selectedEfforts = connectedModelReasoningEfforts(selected, connections);
   const efforts = candidate === selected ? selectedEfforts : connectedModelReasoningEfforts(candidate, connections);
-  const boosted = subagentsEnabled && confirmed && selected?.enabled && effectiveEffort === selectedEfforts.at(-1);
+  // A live slider value belongs to this menu and model only. Keep the session
+  // and plugin inputs on the saved value until the user releases the control.
+  useLayoutEffect(() => { setPreviewEffort(null); }, [open, choosingModel, candidate?.id, controlStyle]);
+  const preview = previewEffort && efforts.includes(previewEffort) ? previewEffort : null;
+  const menuEffort = preview ?? candidateEffort;
+  const shownEffort = candidate === selected ? menuEffort : effectiveEffort;
+  const boosted = subagentsEnabled && confirmed && selected?.enabled && shownEffort === effectiveEffort
+    && effectiveEffort === selectedEfforts.at(-1);
   const activeCandidate = confirmed && candidate?.id === selectedProfileId;
   const toggleSubagents = async () => {
     if (subagents.busy || !subagents.settings) return;
@@ -87,7 +95,7 @@ export default function SessionModelSelector({ language, profiles, connections =
   const title = (selected?.name ?? selectedProfileId ?? (t(language, 'conversation.sessionModelSelector.chooseModel'))) + (selectedProfileId && !selected?.enabled ? ` · ${t(language, selected ? 'agent.profile.disabled' : 'agent.profile.missing')}` : '');
   const effortLabel = selected?.thinking === 'disabled'
     ? (t(language, 'conversation.sessionModelSelector.notApplicable'))
-    : effectiveEffort ? t(language, `settings.llm.effort.${effectiveEffort}`) : selectedEfforts.length === 0 ? t(language, 'settings.llm.serviceDefault') : (t(language, 'conversation.sessionModelSelector.chooseLevel'));
+    : shownEffort ? t(language, `settings.llm.effort.${shownEffort}`) : selectedEfforts.length === 0 ? t(language, 'settings.llm.serviceDefault') : (t(language, 'conversation.sessionModelSelector.chooseLevel'));
   const close = () => { setOpen(false); returnFocusTo(triggerRef.current, interaction, menuRef.current); };
   useEffect(() => {
     const panel = menuRef.current;
@@ -174,7 +182,7 @@ export default function SessionModelSelector({ language, profiles, connections =
             {subagentHelp.help}
             <button {...identity.action('models', 'click')} type="button" className="achbit-session-model__current" aria-haspopup="menu" onClick={() => setChoosingModel(true)}>
               <strong data-boosted={(boosted && activeCandidate) || undefined}>{candidate?.thinking === 'disabled' ? t(language, 'agent.profile.thinkingDisabled')
-                : candidateEffort ? t(language, `settings.llm.effort.${candidateEffort}`) : efforts.length === 0 ? t(language, 'settings.llm.serviceDefault') : (t(language, 'conversation.sessionModelSelector.chooseLevel'))}</strong>
+                : menuEffort ? t(language, `settings.llm.effort.${menuEffort}`) : efforts.length === 0 ? t(language, 'settings.llm.serviceDefault') : (t(language, 'conversation.sessionModelSelector.chooseLevel'))}</strong>
               <span><b>{candidate?.name ?? title}</b><AchbitShellIcon name="chevronRight" size={14} /></span>
             </button>
             <IconButton {...identity.action('settings', 'click')} icon="settings" className="achbit-session-model__settings"
@@ -187,6 +195,7 @@ export default function SessionModelSelector({ language, profiles, connections =
           </div>
           {candidate?.thinking !== 'disabled' && efforts.length > 0 && controlStyle === 'slider' && <ReasoningEffortSlider
             key={candidate?.id} efforts={efforts} value={candidateEffort} disabled={busy || !candidate?.enabled}
+            preview={preview} onPreview={setPreviewEffort}
             language={language} subagentsEnabled={subagentsEnabled && activeCandidate}
             onSelect={effort => choose(effort)} />}
           {candidate?.thinking !== 'disabled' && efforts.length > 0 && controlStyle === 'segments' && <SegmentedControl className="achbit-session-model__efforts" role="radiogroup"

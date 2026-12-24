@@ -24,20 +24,21 @@ const stars = [
 ] as const;
 
 /** Native range over the profile's discrete capabilities. Dragging previews; release commits once. */
-export default function ReasoningEffortSlider({ efforts, value, disabled, language, subagentsEnabled = false, onSelect }: {
+export default function ReasoningEffortSlider({ efforts, value, preview, onPreview, disabled, language, subagentsEnabled = false, onSelect }: {
   efforts: readonly LlmReasoningEffort[]; value: LlmReasoningEffort | null; disabled: boolean;
+  preview: LlmReasoningEffort | null; onPreview(effort: LlmReasoningEffort | null): void;
   language: UiLanguage; subagentsEnabled?: boolean; onSelect(effort: LlmReasoningEffort): Promise<void>;
 }) {
   const identity = useUiOwner('composer.reasoningSlider');
   const slider = useRef<HTMLDivElement>(null);
+  const cancelled = useRef(false);
   const playbackRate = useRef(subagentsEnabled ? 1 : 0);
   const [reducedMotion, setReducedMotion] = useState(false);
   const [splash, setSplash] = useState(false);
   const [coastingLayer, setCoastingLayer] = useState<'jet' | 'motes' | null>(null);
-  const [draft, setDraft] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const selected = value === null ? -1 : efforts.indexOf(value);
-  const index = draft ?? selected;
+  const index = preview ? efforts.indexOf(preview) : selected;
   const label = index < 0 ? t(language, 'settings.reasoningControl.choose') : t(language, `settings.llm.effort.${efforts[index]}`);
   const locked = disabled || saving;
   const atMax = index >= 0 && index === efforts.length - 1;
@@ -99,17 +100,22 @@ export default function ReasoningEffortSlider({ efforts, value, disabled, langua
     return () => cancelAnimationFrame(frame);
   }, [atMax, energized, flowing, subagentsEnabled, targetRate, reducedMotion]);
 
+  const cancelPreview = () => {
+    // Native range inputs can keep sending input and release after losing focus.
+    cancelled.current = true;
+    onPreview(null);
+  };
   const commit = async (next: number) => {
     if (locked || !efforts[next]) return;
     setSaving(true);
     try { await onSelect(efforts[next]); }
-    finally { setSaving(false); setDraft(null); }
+    finally { setSaving(false); onPreview(null); }
   };
   return <div ref={slider} className="achbit-reasoning-slider" data-unset={index < 0 || undefined} data-max-effort={atMax || undefined} data-flowing={flowing || undefined} data-energized={energized || undefined}
     style={{ '--effort-progress': `${Math.max(0, index) / Math.max(1, efforts.length - 1) * 100}%` } as CSSProperties}>
     <div className="achbit-reasoning-slider__control">
       <div className="achbit-reasoning-slider__bar" aria-hidden="true">
-        <div className="achbit-reasoning-slider__fill">
+        <div className="achbit-reasoning-slider__fill" hidden={index <= 0}>
           {atMax && <span className="achbit-reasoning-slider__idle">
             {stars.map(([x, y, size, drift, period, phase]) => <span key={x} style={{
               top: `${y}%`, '--mote-x': x / 100,
@@ -137,26 +143,31 @@ export default function ReasoningEffortSlider({ efforts, value, disabled, langua
       value={Math.max(0, index)} disabled={disabled && !saving} aria-disabled={locked} aria-busy={saving} aria-label={t(language, 'settings.llm.reasoningEffort')}
       aria-valuetext={label}
       onChange={event => {
-        if (locked) return;
+        if (locked || cancelled.current) return;
         const next = event.currentTarget.valueAsNumber;
         setSplash(index >= 0 && !atMax && next === efforts.length - 1 && !reducedMotion);
-        setDraft(next);
+        onPreview(efforts[next]!);
       }}
-      onPointerDown={event => { if (locked) event.preventDefault(); }}
-      onPointerUp={event => { if (event.button === 0) void commit(event.currentTarget.valueAsNumber); }}
-      onPointerCancel={() => setDraft(null)}
+      onPointerDown={event => {
+        cancelled.current = locked;
+        if (locked) event.preventDefault();
+      }}
+      onPointerUp={event => {
+        if (!cancelled.current && event.button === 0) void commit(event.currentTarget.valueAsNumber);
+      }}
+      onPointerCancel={cancelPreview}
       onKeyDown={event => {
-        if (event.key === 'Escape') { setDraft(null); return; }
-        if (locked && adjustmentKeys.includes(event.key)) {
-          event.preventDefault(); return;
-        }
+        if (event.key === 'Escape') { cancelPreview(); return; }
+        if (!adjustmentKeys.includes(event.key)) return;
+        if (locked) { event.preventDefault(); return; }
+        cancelled.current = false;
         if (index < 0 && ['ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-          event.preventDefault(); setDraft(event.key === 'End' ? efforts.length - 1 : 0);
+          event.preventDefault(); onPreview(event.key === 'End' ? efforts.at(-1)! : efforts[0]!);
         }
       }}
       onKeyUp={event => {
-        if (adjustmentKeys.includes(event.key)) void commit(event.currentTarget.valueAsNumber);
-      }} onBlur={() => setDraft(null)} />
+        if (!cancelled.current && adjustmentKeys.includes(event.key)) void commit(event.currentTarget.valueAsNumber);
+      }} onBlur={cancelPreview} />
     </div>
   </div>;
 }
