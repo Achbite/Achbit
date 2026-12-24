@@ -201,6 +201,73 @@ pub(crate) async fn conversation_catalog_events(State(state): State<HostState>) 
         .into_response()
 }
 
+fn status_batch_len(ids: &[String]) -> usize {
+    // Reserve the envelope including a u64 request ID. Session IDs exclude controls,
+    // so JSON escaping at most doubles each byte, plus two quotes and a comma.
+    let mut bytes = 256;
+    for (index, id) in ids.iter().enumerate() {
+        bytes += 2 * id.len() + 3;
+        if bytes > crate::session_service::MAX_FRAME_BYTES {
+            // A single oversized ID still goes through the transport's exact check.
+            return index.max(1);
+        }
+    }
+    ids.len()
+}
+
+fn matching_status_ids(ids: &[String], statuses: &[Value]) -> bool {
+    if ids.len() != statuses.len() {
+        return false;
+    }
+    let expected = ids.iter().map(|id| Some(id.as_str()));
+    let actual = statuses.iter().map(|status| status["sessionId"].as_str());
+    // The built-in bridge replies in order. Also accept reordered rows from
+    // other services, preserving the multiplicity of each requested ID.
+    if expected.clone().eq(actual.clone()) {
+        return true;
+    }
+    let mut expected: Vec<_> = expected.collect();
+    let mut actual: Vec<_> = actual.collect();
+    expected.sort_unstable();
+    actual.sort_unstable();
+    expected == actual
+}
+
+pub(super) async fn request_statuses<
+    F: std::future::Future<Output = Result<Value, SessionServiceError>>,
+>(
+    mut ids: &[String],
+    mut request: impl FnMut(Value) -> F,
+) -> Result<(Vec<Value>, bool), SessionServiceError> {
+    let mut statuses = Vec::with_capacity(ids.len());
+    let mut supports_window = true;
+    // Empty catalogs still negotiate the capability. A failed batch discards the
+    // entire read so a deletion retry starts with a fresh, smaller candidate set.
+    loop {
+        let (batch, remaining) = ids.split_at(status_batch_len(ids));
+        let mut reply =
+            request(json!({ "sessionIds": batch, "includeReadingWindowCapability": true })).await?;
+        if reply["readingWindowVersion"] == 1 {
+            reply = reply["statuses"].take();
+        } else {
+            supports_window = false;
+        }
+        match reply {
+            Value::Array(items) if matching_status_ids(batch, &items) => statuses.extend(items),
+            _ => {
+                return Err(SessionServiceError::new(
+                    "session_service_response_invalid",
+                    "Expected one status per requested Session ID.",
+                ))
+            }
+        }
+        if remaining.is_empty() {
+            return Ok((statuses, supports_window));
+        }
+        ids = remaining;
+    }
+}
+
 pub(crate) async fn conversation_statuses_get(ReadyState(state): ReadyState) -> Response {
     let (catalog, session_ids) = {
         let gui = state.gui.lock().expect("gui state lock");
@@ -235,11 +302,9 @@ pub(crate) async fn conversation_statuses_get(ReadyState(state): ReadyState) -> 
                 break Err(error);
             }
         }
-        let reply = request_service(
-            state.session_service.clone(),
-            "statuses",
-            json!({ "sessionIds": visible, "includeReadingWindowCapability": true }),
-        )
+        let reply = request_statuses(&visible, |data| {
+            request_service(state.session_service.clone(), "statuses", data)
+        })
         .await;
         match reply {
             Err(error) if error.code == "session_not_found" && !visible.is_empty() => {
@@ -250,13 +315,13 @@ pub(crate) async fn conversation_statuses_get(ReadyState(state): ReadyState) -> 
         }
     };
     match result {
-        Ok(mut value) if value["readingWindowVersion"] == 1 && value["statuses"].is_array() => (
+        Ok((statuses, true)) => (
             [("x-achbit-reading-window", "1")],
-            ApiResponse::ok(value["statuses"].take()),
+            ApiResponse::ok(Value::Array(statuses)),
         )
             .into_response(),
         // An older bridge or alternative service returns the original array and no capability.
-        Ok(value) => ApiResponse::ok(value).into_response(),
+        Ok((statuses, false)) => ApiResponse::ok(Value::Array(statuses)).into_response(),
         Err(error) => session_service_error(error).into_response(),
     }
 }
