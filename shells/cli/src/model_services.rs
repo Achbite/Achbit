@@ -12,40 +12,117 @@ pub(super) fn device_login(method: Option<&str>, ssh: bool) -> Result<bool, Stri
 }
 
 #[cfg(target_os = "linux")]
+use achbit_host_connection::credential_mode::CredentialMode;
+
+#[cfg(target_os = "linux")]
+fn storage_directory(host_data_dir: Option<&PathBuf>) -> Result<PathBuf, String> {
+    match host_data_dir {
+        Some(dir) => Ok(dir.clone()),
+        None => achbit_host_connection::UserDirectories::resolve()
+            .map(|dirs| dirs.data_dir)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn verify_credential_write(
+    client: &HttpKernelClient,
+    args: &Args,
+) -> Result<(), String> {
+    if !matches!(
+        args.command,
+        Command::AuthLogin { .. }
+            | Command::Configure(ConfigCommand::ConnectionSet {
+                key_file: Some(_),
+                ..
+            })
+    ) {
+        return Ok(());
+    }
+    // An explicit API target owns its own preferences. A selected directory
+    // takes precedence over an inherited endpoint in KernelBootstrap.
+    if args.host_data_dir.is_none()
+        && (args.api.is_some()
+            || std::env::var_os("ACHBIT_API_URL").is_some()
+            || std::env::var_os("ACHBIT_PORT").is_some())
+    {
+        return Ok(());
+    }
+    let dir = storage_directory(args.host_data_dir.as_ref())?;
+    if matches!(
+        CredentialMode::read(&dir).map_err(|e| e.to_string())?,
+        CredentialMode::File | CredentialMode::Ephemeral
+    ) {
+        verified_storage(client, &dir, None).await?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 pub(super) async fn storage(
     client: &HttpKernelClient,
     host_data_dir: Option<PathBuf>,
-    mode: Option<achbit_host_connection::credential_mode::CredentialMode>,
+    mode: Option<CredentialMode>,
 ) -> Result<Outcome, String> {
-    use achbit_host_connection::{credential_mode::CredentialMode, UserDirectories};
-
-    // Only a locally selected directory can be written. A forwarded endpoint cannot
-    // supply an arbitrary path on the machine running this CLI.
-    let dir = match host_data_dir {
-        Some(dir) => dir,
-        None => {
-            UserDirectories::resolve()
-                .map_err(|e| e.to_string())?
-                .data_dir
-        }
-    };
-    let instance = client.host_instance().await.map_err(|e| e.to_string())?;
-    if instance["directories"]["dataDir"]
-        .as_str()
-        .map(std::path::Path::new)
-        != Some(dir.as_path())
-    {
-        return Err(language().text("cli.authStorageHost").into());
-    }
-    if let Some(mode) = mode {
-        mode.save(&dir).map_err(|e| e.to_string())?;
-    }
-    let selected = CredentialMode::read(&dir).map_err(|e| e.to_string())?;
+    let dir = storage_directory(host_data_dir.as_ref())?;
+    let selected = verified_storage(client, &dir, mode).await?;
     println!(
         "{}",
         language().format("cli.authStorage", &[selected.name().into()])
     );
     Ok(Outcome::Done)
+}
+
+#[cfg(target_os = "linux")]
+async fn verified_storage(
+    client: &HttpKernelClient,
+    dir: &std::path::Path,
+    mode: Option<CredentialMode>,
+) -> Result<CredentialMode, String> {
+    // A forwarded endpoint must not select a writable path on the CLI machine.
+    let connection = achbit_host_connection::LocalHostConnection::discover(dir)
+        .map_err(|e| e.to_string())?
+        .filter(|local| local.identity.address == client.base_url())
+        .ok_or_else(|| language().text("cli.authStorageHost").to_owned())?;
+    let check = |instance: &Value| {
+        if instance["directories"]["dataDir"]
+            .as_str()
+            .map(std::path::Path::new)
+            != Some(dir)
+            || instance["hostInstanceId"] != connection.identity.instance_id
+            || instance["hostPid"] != connection.identity.pid
+        {
+            return Err(language().text("cli.authStorageHost").to_owned());
+        }
+        if instance["credentialStorageSelectable"] != true {
+            return Err(language().text("cli.authStorageUnsupported").to_owned());
+        }
+        Ok(())
+    };
+    let mut instance = client.host_instance().await.map_err(|e| e.to_string())?;
+    check(&instance)?;
+    if let Some(mode) = mode {
+        mode.save(dir).map_err(|e| e.to_string())?;
+        instance = client.host_instance().await.map_err(|e| e.to_string())?;
+        check(&instance)?;
+    }
+    let selected = CredentialMode::read(dir).map_err(|e| e.to_string())?;
+    if mode.is_some_and(|requested| requested != selected)
+        || !storage_matches(selected, &instance["credentialStorage"])
+    {
+        return Err(language().text("cli.authStorageMismatch").into());
+    }
+    Ok(selected)
+}
+
+#[cfg(target_os = "linux")]
+fn storage_matches(mode: CredentialMode, active: &Value) -> bool {
+    active
+        == match mode {
+            CredentialMode::Auto | CredentialMode::Keyring => "systemKeyring",
+            CredentialMode::File => "encryptedFile",
+            CredentialMode::Ephemeral => "ephemeral",
+        }
 }
 
 pub async fn connections(client: &HttpKernelClient) -> Result<Outcome, String> {
@@ -532,6 +609,24 @@ mod config_tests {
         ] {
             assert!(parse(words).is_err());
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn credential_preference_must_match_the_live_backend() {
+        use achbit_host_connection::credential_mode::CredentialMode::*;
+        for (mode, backend) in [
+            (Auto, "systemKeyring"),
+            (Keyring, "systemKeyring"),
+            (File, "encryptedFile"),
+            (Ephemeral, "ephemeral"),
+        ] {
+            assert!(storage_matches(mode, &json!(backend)));
+            assert!(!storage_matches(mode, &json!("unavailable")));
+            assert!(!storage_matches(mode, &Value::Null));
+        }
+        assert!(!storage_matches(Ephemeral, &json!("systemKeyring")));
+        assert!(!storage_matches(File, &json!("ephemeral")));
     }
 
     #[test]

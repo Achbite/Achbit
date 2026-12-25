@@ -1856,6 +1856,8 @@
     "cli.authState": "Unknown authentication state.",
     "cli.authUsage": "auth login <connection-id|openai-codex> [browser|device] (SSH defaults to device) / auth status / auth logout <connection-id>\nLinux: auth storage [auto|keyring|file|ephemeral]. Auto asks you to choose if the keyring is unavailable. File keeps encrypted credentials and their key under your server account. Ephemeral forgets credentials when the Host stops.",
     "cli.authStorage": "New credentials use {0}. Existing credentials keep their storage until replaced. File stores the key and encrypted data on this server. For ephemeral, connect the GUI or run achbit-cli start-host before sign-in. Restarting the Host clears memory credentials.",
+    "cli.authStorageUnsupported": "The running Host does not support credential storage selection. Stop it when idle and start the updated Linux Host before signing in.",
+    "cli.authStorageMismatch": "The running Host did not confirm the selected storage. Check the Host and run achbit-cli auth storage again before signing in.",
     "cli.authStorageHost": "Run auth storage on the Linux Host with the same user and data directory.",
     "cli.cancelPlanUsage": "Usage: cancel-plan --session <id>",
     "cli.cancelRequested": "Cancellation requested for run {0}.",

@@ -850,6 +850,8 @@ async fn run(client: &HttpKernelClient, args: Args) -> Result<Outcome, String> {
     {
         return Err(crate::language().text("cli.fileOptions").to_string());
     }
+    #[cfg(target_os = "linux")]
+    model_services::verify_credential_write(client, &args).await?;
     match args.command {
         Command::Help => Ok(Outcome::Done),
         Command::Storage(filter) => {

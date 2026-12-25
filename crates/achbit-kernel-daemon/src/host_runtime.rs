@@ -120,6 +120,7 @@ pub(crate) async fn instance(ReadyState(state): ReadyState) -> Json<ApiResponse>
         "profilesPath": gui.paths.llm_profiles_path,
         "secretsPath": crate::credential_vault::index_path(&gui.paths.llm_secrets_path),
         "credentialStorage": crate::credential_vault::Storage::name(&gui.paths),
+        "credentialStorageSelectable": cfg!(target_os = "linux"),
         "configurationAppliesTo": "nextRun"
     }))
 }
