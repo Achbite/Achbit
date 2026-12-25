@@ -1,6 +1,6 @@
 //! The SSH tunnel ends at this proxy. The shared Host behind it can restart
 //! independently, publishing a new loopback address and shell credential.
-use achbit_host_connection::LocalHostConnection;
+use achbit_host_connection::{HostClientLease, LocalHostConnection};
 use achbit_kernel_abi::HostProcessIdentity;
 use std::{io, path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
@@ -25,7 +25,13 @@ impl Endpoint {
 
 pub(super) struct SharedHost {
     root: PathBuf,
-    current: Mutex<Option<(HostProcessIdentity, Endpoint)>>,
+    current: Mutex<Option<AttachedHost>>,
+}
+
+struct AttachedHost {
+    identity: HostProcessIdentity,
+    endpoint: Endpoint,
+    _lease: HostClientLease,
 }
 
 #[derive(Clone)]
@@ -55,26 +61,37 @@ impl Target {
         };
         let mut current = host.current.lock().await;
         if !probe {
-            if let Some((_, endpoint)) = current.as_ref() {
-                return Ok(endpoint.clone());
+            if let Some(attached) = current.as_ref() {
+                return Ok(attached.endpoint.clone());
             }
         }
         // Discovery checks owner, permissions and live identity. Forget the stale
         // route even when the new Host hasn't published yet or verification fails.
         let previous = current.take();
         let root = host.root.clone();
-        let connection = tokio::task::spawn_blocking(move || LocalHostConnection::discover(&root))
-            .await
-            .map_err(io::Error::other)??
-            .ok_or_else(|| io::Error::other("Shared Host is not available for GUI attachment"))?;
-        let endpoint = match previous {
-            Some((identity, endpoint)) if identity == connection.identity => endpoint,
-            _ => Endpoint::new(
-                connection.identity.address.clone(),
-                connection.shell_token(),
-            ),
-        };
-        *current = Some((connection.identity, endpoint.clone()));
+        let attached = tokio::task::spawn_blocking(move || {
+            let connection = LocalHostConnection::discover(&root)?.ok_or_else(|| {
+                io::Error::other("Shared Host is not available for GUI attachment")
+            })?;
+            if let Some(attached) = previous {
+                if attached.identity == connection.identity {
+                    return Ok::<_, io::Error>(attached);
+                }
+            }
+            // Match gui-attach even if a short-lived CLI started the replacement.
+            let address = &connection.identity.address;
+            let token = connection.shell_token();
+            let lease = HostClientLease::connect(address, token, true)?;
+            Ok(AttachedHost {
+                endpoint: Endpoint::new(address.clone(), token),
+                identity: connection.identity,
+                _lease: lease,
+            })
+        })
+        .await
+        .map_err(io::Error::other)??;
+        let endpoint = attached.endpoint.clone();
+        *current = Some(attached);
         Ok(endpoint)
     }
 }

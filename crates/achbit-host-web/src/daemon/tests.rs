@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 // Keep both listeners alive. Failure to switch would otherwise look like an
 // ordinary network error instead of a request reaching the wrong Host.
-async fn host(id: &str) -> LocalHostConnection {
+async fn host(id: &str, accepts_clients: bool) -> LocalHostConnection {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let record = LocalHostConnection::new(
         HostProcessIdentity {
@@ -29,6 +29,24 @@ async fn host(id: &str) -> LocalHostConnection {
             get({
                 let identity = identity.clone();
                 move || async move { Json(json!({"ok":true,"data":identity})) }
+            }),
+        )
+        .route(
+            "/api/host/client",
+            get({
+                let token = token.clone();
+                move |headers: HeaderMap, uri: axum::http::Uri| async move {
+                    if accepts_clients
+                        && uri.query() == Some("mode=persistent")
+                        && headers
+                            .get(HOST_SHELL_TOKEN_HEADER)
+                            .is_some_and(|h| h == token.as_str())
+                    {
+                        axum::http::StatusCode::OK
+                    } else {
+                        axum::http::StatusCode::FORBIDDEN
+                    }
+                }
             }),
         )
         .fallback(move |headers: HeaderMap| async move {
@@ -65,8 +83,9 @@ async fn read(state: &AppState, path: &str) -> Value {
 #[tokio::test]
 async fn ssh_readiness_follows_a_verified_replacement_and_discards_stale_routes() {
     let dir = tempfile::tempdir().unwrap();
-    let first = host("11").await;
-    let second = host("22").await;
+    let first = host("11", true).await;
+    let second = host("22", true).await;
+    let rejected = host("33", false).await;
     let state = AppState {
         daemon: Target::ssh(dir.path().into()),
         host_ui_token: "test-ui".into(),
@@ -87,6 +106,16 @@ async fn ssh_readiness_follows_a_verified_replacement_and_discards_stale_routes(
     let expected = |host: &LocalHostConnection| json!({"ok":true,"data":host.identity.instance_id});
     assert_eq!(read(&state, readiness).await, expected(&first));
     drop(publication);
+    let denied = rejected.publish(dir.path()).unwrap();
+    assert_eq!(
+        read(&state, readiness).await["error"],
+        "kernel_daemon_unavailable"
+    );
+    assert_eq!(
+        read(&state, workspace).await["error"],
+        "kernel_daemon_unavailable"
+    );
+    drop(denied);
     let publication = second.publish(dir.path()).unwrap();
     assert_eq!(read(&state, readiness).await, expected(&second));
     assert_eq!(read(&state, workspace).await, expected(&second));
