@@ -1,7 +1,7 @@
 //! OpenSSH asks this GUI for authentication. Secrets stay in the native host,
 //! the isolated login view, and the system credential store; never in Session.
 use super::*;
-use achbit_host_connection::ssh::{SshAskpassRequest, SshAuthentication, SshTarget};
+use achbit_host_connection::ssh::{SshAskpassRequest, SshAuthentication, SshResolvedTarget};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -148,10 +148,9 @@ pub(super) struct Broker {
 impl Broker {
     pub(super) fn new(
         app: &tauri::AppHandle,
-        target: &SshTarget,
+        resolved: &SshResolvedTarget,
         allow_prompt: bool,
     ) -> io::Result<Self> {
-        let resolved = target.resolve()?;
         let endpoint = format!("{}@{}", resolved.user, resolved.endpoint);
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;

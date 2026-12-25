@@ -64,6 +64,33 @@ pub struct SshResolvedTarget {
     pub endpoint: String,
 }
 
+impl SshResolvedTarget {
+    /// A running window and its credentials belong to the original account.
+    pub fn verify_destination(&self, user: Option<&str>, endpoint: Option<&str>) -> io::Result<()> {
+        if user != Some(self.user.as_str()) || endpoint != Some(self.endpoint.as_str()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SSH user, host or port changed. Open a new SSH connection to verify the destination.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn command(&self, target: &SshTarget, interactive: bool) -> Command {
+        // Retain alias-specific config but pin both children to the verified destination.
+        let mut command = target.command(interactive);
+        // OpenSSH expands HostName again, including the % in an IPv6 zone ID.
+        command
+            .arg("-o")
+            .arg(format!("HostName={}", self.hostname.replace('%', "%%")));
+        command.arg("-l").arg(&self.user);
+        if target.port.is_none() {
+            command.arg("-p").arg(self.port.to_string());
+        }
+        command
+    }
+}
+
 /// The GUI owns the prompt and credential lifetime. SSH only knows an askpass
 /// endpoint and a per-attempt token, never a password in argv or its environment.
 pub struct SshAuthentication {
@@ -233,10 +260,6 @@ impl SshTarget {
     }
 
     /// Ask OpenSSH for the effective destination, including Host aliases and ports.
-    pub fn endpoint_label(&self) -> io::Result<String> {
-        Ok(self.resolve()?.endpoint)
-    }
-
     pub fn resolve(&self) -> io::Result<SshResolvedTarget> {
         self.validate()?;
         let output = self
@@ -382,6 +405,7 @@ pub fn reconnect<T>(
 impl SshGuiConnection {
     pub fn connect(
         target: &SshTarget,
+        resolved: &SshResolvedTarget,
         local_port: u16,
         ui_token: &str,
         log_path: &Path,
@@ -400,7 +424,7 @@ impl SshGuiConnection {
             .truncate(true)
             .write(true)
             .open(log_path)?;
-        let mut command = target.command(authentication.is_some());
+        let mut command = resolved.command(target, authentication.is_some());
         if let Some(auth) = authentication {
             auth.configure(&mut command, "bridge");
         }
@@ -479,7 +503,7 @@ impl SshGuiConnection {
         };
         let result = (|| {
             let remote = connection.receipt.proxy_address()?;
-            let mut command = target.command(authentication.is_some());
+            let mut command = resolved.command(target, authentication.is_some());
             if let Some(auth) = authentication {
                 auth.configure(&mut command, "tunnel");
             }
@@ -639,6 +663,56 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn window_rejects_a_changed_alias_and_pins_both_commands() {
+        let target = SshTarget {
+            destination: "lab".into(),
+            port: None,
+            identity_file: None,
+            config_file: None,
+            cli_path: "achbit-cli".into(),
+            user_root: None,
+            remote_shell: SshRemoteShell::Posix,
+        };
+        let resolved = SshResolvedTarget {
+            hostname: "first.invalid".into(),
+            user: "alpha".into(),
+            port: 2222,
+            endpoint: "first.invalid:2222".into(),
+            identity_files: vec![],
+        };
+        resolved
+            .verify_destination(Some("alpha"), Some("first.invalid:2222"))
+            .unwrap();
+        for (user, endpoint) in [
+            ("beta", "first.invalid:2222"),
+            ("alpha", "second.invalid:2222"),
+            ("alpha", "first.invalid:22"),
+        ] {
+            let error = resolved
+                .verify_destination(Some(user), Some(endpoint))
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
+        for interactive in [true, false] {
+            let command = resolved.command(&target, interactive);
+            let args = command
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect::<Vec<_>>();
+            assert!(args.ends_with(&["-o", "HostName=first.invalid", "-l", "alpha", "-p", "2222"]));
+        }
+        let scoped = SshResolvedTarget {
+            hostname: "fe80::1%en0".into(),
+            endpoint: "[fe80::1%en0]:2222".into(),
+            ..resolved
+        };
+        assert!(scoped
+            .command(&target, false)
+            .get_args()
+            .any(|arg| arg == "HostName=fe80::1%%en0"));
     }
 
     #[test]

@@ -684,6 +684,8 @@ struct LaunchTarget {
     daemon_port: String,
     ssh: Option<achbit_host_connection::ssh::SshTarget>,
     ssh_endpoint: Option<String>,
+    #[serde(skip)]
+    ssh_user: Option<String>,
 }
 
 #[derive(Clone)]
@@ -999,11 +1001,11 @@ fn resolve_launch_target() -> std::io::Result<LaunchTarget> {
     };
     let mut target = select_launch_ports(host, explicit_port)?;
     target.ssh = ssh_gui::launch_target()?;
-    target.ssh_endpoint = target
-        .ssh
-        .as_ref()
-        .map(|ssh| ssh.endpoint_label())
-        .transpose()?;
+    if let Some(ssh) = &target.ssh {
+        let resolved = ssh.resolve()?;
+        target.ssh_endpoint = Some(resolved.endpoint);
+        target.ssh_user = Some(resolved.user);
+    }
     Ok(target)
 }
 
@@ -1047,6 +1049,7 @@ fn select_launch_ports(host: String, explicit_port: Option<u16>) -> std::io::Res
         daemon_port: daemon_port.to_string(),
         ssh: None,
         ssh_endpoint: None,
+        ssh_user: None,
     })
 }
 

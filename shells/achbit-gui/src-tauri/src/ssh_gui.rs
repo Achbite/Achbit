@@ -174,12 +174,18 @@ impl SshWindow<'_> {
 
     fn attach(&self, log_path: &std::path::Path, allow_prompt: bool) -> std::io::Result<()> {
         use std::io::{Error, ErrorKind};
-        let authentication = ssh_auth::Broker::new(self.app, self.ssh, allow_prompt)?;
+        let resolved = self.ssh.resolve()?;
+        resolved.verify_destination(
+            self.target.ssh_user.as_deref(),
+            self.target.ssh_endpoint.as_deref(),
+        )?;
+        let authentication = ssh_auth::Broker::new(self.app, &resolved, allow_prompt)?;
         if self.processes.is_shutting_down() {
             return Err(Error::new(ErrorKind::Interrupted, "SSH window closed"));
         }
         let connection = SshGuiConnection::connect(
             self.ssh,
+            &resolved,
             self.target.port.parse().map_err(Error::other)?,
             self.tokens.ui_token(),
             log_path,
