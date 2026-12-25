@@ -173,9 +173,6 @@ const AchbitGuiApp: React.FC = () => {
         setApiStatus('connected');
         setServerVersion(healthVersion(result.data));
         setKernelStartBusy(false);
-        // A new SSH tunnel also replaces file watchers and pending preview reads.
-        // The shared reload path preserves this window's view and composer drafts.
-        if (isRemoteHost() && loadedIncarnationRef.current !== null) requestInterfaceReload();
         return;
       }
       await new Promise((resolve) => window.setTimeout(resolve, 500));
@@ -199,8 +196,8 @@ const AchbitGuiApp: React.FC = () => {
       || !connectedIncarnation
       || loadedIncarnationRef.current === connectedIncarnation
     ) return;
-    const reconnectingRemote = isRemoteHost() && loadedIncarnationRef.current !== null
-      && loadedHostRef.current === catalogStartup.hostId();
+    const reconnectingRemote = isRemoteHost() && loadedIncarnationRef.current !== null;
+    const sameHost = loadedHostRef.current === catalogStartup.hostId();
     loadedHostRef.current = catalogStartup.hostId();
     loadedIncarnationRef.current = connectedIncarnation;
     setWorkspaceInitializationError(null);
@@ -210,7 +207,7 @@ const AchbitGuiApp: React.FC = () => {
       }
     });
     const store = useLocalAgentStore.getState();
-    if (reconnectingRemote) {
+    if (reconnectingRemote && sameHost) {
       // This window still targets the same remote Host. Refresh its facts while
       // preserving the user's selected conversation and in-progress input.
       void store.refreshCatalog();
@@ -220,6 +217,9 @@ const AchbitGuiApp: React.FC = () => {
     } else if (!catalogStartup.hostId()) {
       void store.initialize();
     }
+    // Either a new tunnel or a replacement Host invalidates live subscriptions
+    // and preview reads. The guarded reload saves the current conversation and drafts.
+    if (reconnectingRemote) requestInterfaceReload();
   }, [apiStatus, connectedIncarnation, catalogStartup]);
 
 

@@ -19,12 +19,12 @@ use std::time::Duration;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
+mod daemon;
 mod ui_plugins;
 
 #[derive(Clone)]
 struct AppState {
-    daemon_base_url: String,
-    client: reqwest::Client,
+    daemon: daemon::Target,
     host_ui_token: String,
     identity: HostProcessIdentity,
 }
@@ -108,9 +108,17 @@ async fn main() {
         "Achbit Host private API requires a loopback listener"
     );
 
+    let mut args = std::env::args_os().skip(1);
+    let daemon = if args.next().as_deref() == Some("--ssh-attach".as_ref()) {
+        let root = args
+            .next()
+            .expect("SSH attachment requires the Host data directory");
+        daemon::Target::ssh(root.into())
+    } else {
+        daemon::Target::fixed(daemon_base_url, &daemon_host_token)
+    };
     let state = AppState {
-        daemon_base_url,
-        client: daemon_client(&daemon_host_token),
+        daemon,
         host_ui_token,
         identity: HostProcessIdentity {
             service: "achbit-host-web",
@@ -349,9 +357,16 @@ async fn proxy_health(State(state): State<AppState>, headers: HeaderMap) -> Resp
     if !state.authorizes_host_request(&headers) {
         return host_connection_rejected();
     }
-    match state
+    let daemon = match state.daemon.endpoint(true).await {
+        Ok(daemon) => daemon,
+        Err(error) => {
+            return ApiResponse::error("kernel_daemon_unavailable", error.to_string())
+                .into_response()
+        }
+    };
+    match daemon
         .client
-        .get(format!("{}/api/health", state.daemon_base_url))
+        .get(format!("{}/api/health", daemon.base_url))
         .timeout(Duration::from_secs(2))
         .send()
         .await
@@ -391,7 +406,15 @@ async fn proxy_api(
         )
             .into_response();
     }
-    let url = format!("{}{}", state.daemon_base_url, path_and_query);
+    let probe = method == Method::GET && uri.path() == "/api/host/readiness";
+    let daemon = match state.daemon.endpoint(probe).await {
+        Ok(daemon) => daemon,
+        Err(error) => {
+            return ApiResponse::error("kernel_daemon_unavailable", error.to_string())
+                .into_response()
+        }
+    };
+    let url = format!("{}{}", daemon.base_url, path_and_query);
     let body_limit = if uri.path().contains("/input-resources/") {
         32 * 1024 * 1024
     } else {
@@ -410,7 +433,7 @@ async fn proxy_api(
             .into_response();
         }
     };
-    let mut request = state.client.request(method, url).body(body_bytes);
+    let mut request = daemon.client.request(method, url).body(body_bytes);
     if let Some(content_type) = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())

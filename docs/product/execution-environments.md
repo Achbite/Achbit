@@ -108,6 +108,8 @@ achbit-cli ssh connect --profile windows-host.json
 
 The quoting above fits PowerShell/POSIX shells. Profiles use `remoteShell: posix|windows`. Passwords and key passphrases belong in the existing authentication prompts, not logs.
 
+When the remote Host restarts while SSH stays connected, the GUI discovers the replacement in the same user-data directory and restores the open conversation. Unsaved settings may require confirmation before the interface reloads. The bridge waits for a stopped Host to start again and does not resend messages. If the SSH transport itself closes, use **Retry** in the original window. Credentials kept only in memory require a new login after a Host restart.
+
 ## Bindings and update timing
 
 Choose **Manage workspaces** in the project menu to set the project's source folders. The first configured folder is the default working directory (`primary`) for relative file paths and shell commands. A new conversation without source folders starts in its session directory. A file or directory attached to a message supplements the conversation without changing the default. To use an attachment, pass its listed handle and path on that call. The next call without a handle uses `primary` again.
