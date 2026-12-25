@@ -108,9 +108,9 @@ achbit-cli ssh connect --profile windows-host.json
 
 The quoting above fits PowerShell/POSIX shells. Profiles use `remoteShell: posix|windows`. Passwords and key passphrases belong in the existing authentication prompts, not logs.
 
-When the remote Host restarts while SSH stays connected, the GUI discovers the replacement in the same user-data directory and restores the open conversation. Unsaved settings may require confirmation before the interface reloads. The bridge waits for a stopped Host to start again and does not resend messages. Credentials kept only in memory require a new login after a Host restart.
+When the remote Host restarts while SSH stays connected, the GUI discovers the replacement in the same user-data directory and restores the open conversation. The window renews its subscriptions in place, keeping message edits, failed submissions and their attachments available. The bridge waits for a stopped Host to start again and does not resend messages. Credentials kept only in memory require a new login after a Host restart.
 
-If an established SSH tunnel closes, leave the window open. The GUI tries immediately, then waits 5, 5, 10 and 10 seconds between attempts. Connection timeouts can extend the total wait. After verifying the new tunnel, the GUI restores the selected conversation and unsent draft without sending it. Remote tasks continue independently. If all five attempts fail or SSH needs your confirmation, choose **Reconnect manually** in that window. Closing the window stops automatic recovery.
+If an established SSH tunnel closes, leave the window open. The GUI tries immediately, then waits 5, 5, 10 and 10 seconds between attempts. Connection timeouts can extend the total wait. After verifying the new tunnel, the GUI restores the selected conversation and unsent draft without sending it. Remote tasks continue independently. If all five attempts fail or SSH needs your confirmation, choose **Reconnect manually** in that window. If the SSH alias now selects another user, host or port, open a new SSH connection for that destination. Closing the window stops automatic recovery.
 
 ## Bindings and update timing
 

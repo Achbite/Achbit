@@ -4,12 +4,13 @@ import { t, type UiLanguage } from '../../i18n';
 import { hasDesktopNotifications, notifyTaskCompleted } from '../../services/runtimeAdapter';
 import { watchConversationEvents } from '../../services/conversationEvents';
 import { useSettingsStore } from '../../state/settingsStore';
-import useAppStatusStore from '../../state/appStatusStore';
+import useAppStatusStore, { useRemoteConnectionId } from '../../state/appStatusStore';
 import { completionDeliveryError, CompletionNotifications } from './completionNotifications';
 import { captureCompletionAppearance } from '../../theme/completionAppearance';
 
 export function useCompletionNotifications(sessions: ConversationSessionSummary[], language: UiLanguage, workbench: RefObject<HTMLElement | null>) {
   const foregroundSound = useSettingsStore(state => state.effectiveSettings['gui.completionSound.foreground'] === true);
+  const connectionId = useRemoteConnectionId();
   const hostReady = useAppStatusStore(state => state.apiStatus === 'connected');
   const tracker = useRef(new CompletionNotifications());
   const latest = useRef({ sessions, language, foregroundSound });
@@ -38,7 +39,7 @@ export function useCompletionNotifications(sessions: ConversationSessionSummary[
       if (!controller.signal.aborted) setWatchError(t(latest.current.language, 'achbitGui.notification.watchFailed', { error: String(reason) }));
     });
     return () => controller.abort();
-  }, [hostReady, attempt, workbench]);
+  }, [hostReady, attempt, workbench, connectionId]);
   return { error: watchError ?? error, canRetry: watchError !== null,
     dismiss: () => { setError(null); setWatchError(null); },
     retry: () => { setWatchError(null); setAttempt(value => value + 1); } };

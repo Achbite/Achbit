@@ -5,12 +5,11 @@ import '../components/shared/focus.css';
 import { ConversationDisplayProvider } from '../components/local-agent/ConversationDisplayProvider';
 import { HostStartupDiagnostic } from '../components/shared/HostStartupDiagnostic';
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import useAppStatusStore from '../state/appStatusStore';
+import useAppStatusStore, { RemoteConnectionId } from '../state/appStatusStore';
 import { useSettingsStore } from '../state/settingsStore';
 import { initializeHostWorkspace } from '../services/workspaceInitialization';
 import { isRemoteHost } from '../services/hostTarget';
 import { createHostCatalogStartup } from '../services/hostCatalogStartup';
-import { requestInterfaceReload } from '../services/interfaceReload';
 import { useLocalAgentStore } from '../state/localAgentStore';
 import { normalizeUiLanguage, setActiveUiLanguage, t, type UiLanguage } from '../i18n';
 import {
@@ -218,9 +217,6 @@ const AchbitGuiApp: React.FC = () => {
     } else if (!catalogStartup.hostId()) {
       void store.initialize();
     }
-    // Either a new tunnel or a replacement Host invalidates live subscriptions
-    // and preview reads. The guarded reload saves the current conversation and drafts.
-    if (reconnectingRemote) requestInterfaceReload();
   }, [apiStatus, connectedIncarnation, catalogStartup]);
 
 
@@ -285,7 +281,7 @@ const AchbitGuiApp: React.FC = () => {
         if (cancelled) return;
         setHostStartup(startup.ok ? startup.data ?? null : null);
         // A health response from the old tunnel can race the native loss event.
-        // Only a verified replacement may advance the connection and reload drafts.
+        // Only a verified replacement may restart remote subscriptions.
         if (startup.ok && startup.data?.stage === 'ssh' && startup.data.phase !== 'ready') {
           healthWasReadyRef.current = false;
           const waiting = startup.data.phase === 'starting';
@@ -375,14 +371,16 @@ const AchbitGuiApp: React.FC = () => {
 
   return (<>
     <HostStartupDiagnostic status={apiStatus === 'connected' ? null : hostStartup} workspaceError={workspaceInitializationError} runtimeError={runtimeInitializationError} language={language} busy={kernelStartBusy} onRetry={() => void retryKernelStart()} />
-    <DesktopPetProvider language={language}>
-      <ConversationDisplayProvider><Suspense fallback={<BootFallback language={language} />}>
-        <AchbitWorkbenchLayout
-          apiStatus={apiStatus}
-          serverVersion={serverVersion}
-        />
-      </Suspense></ConversationDisplayProvider>
-    </DesktopPetProvider>
+    <RemoteConnectionId.Provider value={isRemoteHost() ? connectedIncarnation : null}>
+      <DesktopPetProvider language={language}>
+        <ConversationDisplayProvider><Suspense fallback={<BootFallback language={language} />}>
+          <AchbitWorkbenchLayout
+            apiStatus={apiStatus}
+            serverVersion={serverVersion}
+          />
+        </Suspense></ConversationDisplayProvider>
+      </DesktopPetProvider>
+    </RemoteConnectionId.Provider>
   </>);
 };
 

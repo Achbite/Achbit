@@ -147,3 +147,30 @@ test('pure image capture selects the visible image rectangle, not white pixels o
   assert.deepEqual(JSON.parse(JSON.stringify(html)), { contentKind: 'viewport', rect: null });
   assert.throws(() => vm.runInNewContext(script, { ...viewport, document: { contentType: 'image/png', querySelector: () => ({ ...image, complete: false }) } }), /image_not_ready/);
 });
+
+test('reconnecting a reader in the same turn waits for the new SSH stream', async t => {
+  const { createResourceSubscriptions } = await loadGuiModule(t, '/src/services/resourceSubscriptions.ts');
+  const transport = fakeStream(), watch = createResourceSubscriptions(value => value, transport.stream);
+  const first = new AbortController(), next = new AbortController();
+  t.after(() => { first.abort(); next.abort(); });
+  const seen = [];
+  const original = watch('s', ['a'], first.signal, () => seen.push('first'), 'old');
+  await tick();
+  const old = transport.calls[0];
+  old.ready();
+  first.abort();
+  const replacement = watch('s', ['a'], next.signal, () => seen.push('next'), 'new');
+  assert.deepEqual(seen, ['first']);
+  old.changed([0]);
+  old.reject(new Error('old tunnel ended'));
+  await tick();
+  assert.equal(old.signal.aborted, true);
+  assert.equal(transport.calls.length, 2);
+  assert.deepEqual(seen, ['first']);
+  transport.calls[1].ready();
+  old.ready();
+  transport.calls[1].changed([0]);
+  assert.deepEqual(seen, ['first', 'next', 'next']);
+  next.abort();
+  await Promise.all([original, replacement]);
+});

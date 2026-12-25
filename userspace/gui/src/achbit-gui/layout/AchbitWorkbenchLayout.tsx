@@ -228,9 +228,12 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   } | null>(null);
   const opening = useLocalAgentStore(useShallow(conversationOpening));
   const preparing = opening.phase !== 'ready';
-  const openingStatus = activeSessionId && !settingsOpen
-    ? <div className="achbit-gui-conversation-opening" role="status">{t(language, 'agent.chat.opening')}</div>
-    : null;
+  const openingStatus = !activeSessionId || settingsOpen ? null : opening.phase === 'error' ? (
+    <div className="achbit-gui-conversation-opening" role="alert">
+      {opening.message}
+      <Button size="compact" onClick={() => void activateSession(activeSessionId)}>{t(language, 'achbitGui.statusAction.retry')}</Button>
+    </div>
+  ) : <div className="achbit-gui-conversation-opening" role="status">{t(language, 'agent.chat.opening')}</div>;
   const selectionBusy = submitting || catalogBusy || !!navigationPending;
   const runtimeReady = useLocalAgentStore(state => state.runtimeReady);
   useEffect(() => { if (!runtimeReady) setRestoreDestination(undefined); }, [runtimeReady]);
@@ -516,12 +519,8 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
         className={`achbit-gui-shell${contextVisible ? '' : ' achbit-gui-shell--no-context'}`}
         data-navigation-density={navigationDensity} inert={settingsOpen || rail.drawer}
       >
-        <InterfaceLoadBoundary>{opening.phase === 'error' ? (
-          !settingsOpen && <div className="achbit-gui-conversation-opening" role="alert">
-            {opening.message}
-            <Button size="compact" onClick={() => activeSessionId && void activateSession(activeSessionId)}>{t(language, 'achbitGui.statusAction.retry')}</Button>
-          </div>
-        ) : <Suspense fallback={openingStatus}>
+        {/* Keep the composer mounted through failed reads and retries after a Host restart. */}
+        <InterfaceLoadBoundary><Suspense fallback={openingStatus}>
           {preparing && openingStatus}
           <TeamGraphRegion><div className="achbit-gui-main-surfaces" inert={settingsOpen || preparing} aria-hidden={settingsOpen || preparing || undefined}>
             <AchbitConversationShell headerTarget={sessionHeader} inspectedAttempt={inspectedAttempt} onReaderLayoutChange={setReaderLayout}
@@ -534,7 +533,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
             }} />
             {contextVisible && <AchbitTaskPanel key={JSON.stringify([contextOwner, collaborationProjectId])} collaborationProjectId={collaborationProjectId} showContextRail={showContextRail} active={!readerLayout.visible && !settingsOpen && !preparing} language={language} projection={projection} onInspect={setInspectedAttempt} />}
           </div></TeamGraphRegion>
-        </Suspense>}</InterfaceLoadBoundary>
+        </Suspense></InterfaceLoadBoundary>
         <UsageWidget readerLayout={readerLayout} hidden={settingsOpen || preparing} onSettings={() => openSettings(null, null, { initialGeneralSetting: 'gui.usageWidget.enabled' })} />
         <ComputerTargetPreview readerLayout={readerLayout} language={language} hidden={settingsOpen || preparing} />
       </div></>,
