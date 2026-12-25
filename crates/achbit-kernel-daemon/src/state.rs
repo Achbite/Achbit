@@ -107,6 +107,8 @@ pub(crate) struct HostPaths {
     pub(crate) settings_path: PathBuf,
     pub(crate) llm_profiles_path: PathBuf,
     pub(crate) llm_secrets_path: PathBuf,
+    #[cfg(target_os = "linux")]
+    pub(crate) session_credentials: crate::credential_vault::SessionCredentials,
     pub(crate) usage_store_path: PathBuf,
     pub(crate) catalog_store_path: PathBuf,
     pub(crate) session_store_path: PathBuf,
@@ -213,6 +215,8 @@ impl HostPaths {
             settings_path: settings_dir.join("user-settings.json"),
             llm_profiles_path: settings_dir.join("llm-profiles.json"),
             llm_secrets_path: secrets_dir.join("llm-secrets.json"),
+            #[cfg(target_os = "linux")]
+            session_credentials: Default::default(),
             usage_store_path: runtime_root.join("provider-usage.sqlite3"),
             catalog_store_path: runtime_root.join("catalog.sqlite3"),
             session_store_path: runtime_root.join("session.sqlite3"),

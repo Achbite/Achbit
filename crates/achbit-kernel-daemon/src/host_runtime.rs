@@ -119,7 +119,7 @@ pub(crate) async fn instance(ReadyState(state): ReadyState) -> Json<ApiResponse>
         "settingsPath": gui.paths.settings_path,
         "profilesPath": gui.paths.llm_profiles_path,
         "secretsPath": crate::credential_vault::index_path(&gui.paths.llm_secrets_path),
-        "credentialStorage": "systemKeyring",
+        "credentialStorage": crate::credential_vault::Storage::name(&gui.paths),
         "configurationAppliesTo": "nextRun"
     }))
 }

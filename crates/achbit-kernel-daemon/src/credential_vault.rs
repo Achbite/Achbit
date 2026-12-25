@@ -9,23 +9,65 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 
-#[cfg(any(target_os = "macos", all(unix, test)))]
+#[cfg(unix)]
 mod encrypted_file;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::SessionCredentials;
 
 pub(crate) type Changes = BTreeMap<String, Option<String>>;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum Storage {
+pub(crate) enum Storage {
     #[default]
     System,
-    #[cfg(any(target_os = "macos", all(unix, test)))]
+    #[cfg(unix)]
     EncryptedFile,
+    #[cfg(target_os = "linux")]
+    Ephemeral,
 }
 
 impl Storage {
     fn is_system(&self) -> bool {
         *self == Self::System
+    }
+
+    fn selected(paths: &HostPaths) -> Result<Self, String> {
+        #[cfg(target_os = "linux")]
+        return linux::selected(paths);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = paths;
+            Ok(native::STORAGE)
+        }
+    }
+
+    pub(crate) fn name(paths: &HostPaths) -> &'static str {
+        match Self::selected(paths) {
+            Ok(Self::System) => "systemKeyring",
+            #[cfg(unix)]
+            Ok(Self::EncryptedFile) => "encryptedFile",
+            #[cfg(target_os = "linux")]
+            Ok(Self::Ephemeral) => "ephemeral",
+            Err(_) => "unavailable",
+        }
+    }
+
+    pub(crate) fn for_login(paths: &HostPaths) -> Result<Self, String> {
+        let storage = Self::selected(paths)?;
+        #[cfg(target_os = "linux")]
+        linux::preflight(paths, storage)?;
+        Ok(storage)
+    }
+
+    // A change of preference must never turn an in-memory grant into a persistent one.
+    pub(crate) fn for_refresh(paths: &HostPaths, key: &str) -> Result<Self, String> {
+        load(&paths.llm_secrets_path)?
+            .and_then(|index| index.items.get(key).map(|item| item.storage))
+            .ok_or_else(|| "The subscription credential is missing. Sign in again.".into())
     }
 }
 
@@ -308,6 +350,22 @@ fn install_files(paths: &HostPaths, index: &mut Index) -> Result<(), String> {
     Ok(())
 }
 
+fn remove_item(paths: &HostPaths, item: &Item) -> Result<(), String> {
+    match item.storage {
+        Storage::System => {
+            let service = service(&paths.llm_secrets_path);
+            (0..item.parts).try_for_each(|part| native::remove(&service, &account(item, part)))
+        }
+        #[cfg(unix)]
+        Storage::EncryptedFile => encrypted_file::remove(paths, item),
+        #[cfg(target_os = "linux")]
+        Storage::Ephemeral => {
+            paths.session_credentials.remove(item);
+            Ok(())
+        }
+    }
+}
+
 fn finish(paths: &HostPaths, index: &mut Index) -> Result<(), String> {
     install_files(paths, index)?;
     if index.garbage.is_empty() {
@@ -316,15 +374,7 @@ fn finish(paths: &HostPaths, index: &mut Index) -> Result<(), String> {
     let legacy = &paths.llm_secrets_path;
     let mut pending = Vec::new();
     for item in index.garbage.drain(..) {
-        let removed = match item.storage {
-            Storage::System => {
-                let service = service(legacy);
-                (0..item.parts).try_for_each(|part| native::remove(&service, &account(&item, part)))
-            }
-            #[cfg(any(target_os = "macos", all(unix, test)))]
-            Storage::EncryptedFile => encrypted_file::remove(paths, &item),
-        };
-        if let Err(error) = removed {
+        if let Err(error) = remove_item(paths, &item) {
             eprintln!("Credential cleanup record retained for retry: {error}");
             pending.push(item);
         }
@@ -335,7 +385,11 @@ fn finish(paths: &HostPaths, index: &mut Index) -> Result<(), String> {
 }
 
 fn read_item(paths: &HostPaths, item: &Item) -> Result<String, String> {
-    #[cfg(any(target_os = "macos", all(unix, test)))]
+    #[cfg(target_os = "linux")]
+    if item.storage == Storage::Ephemeral {
+        return paths.session_credentials.read(item);
+    }
+    #[cfg(unix)]
     if item.storage == Storage::EncryptedFile {
         return encrypted_file::read(paths, item);
     }
@@ -467,6 +521,8 @@ impl From<MigrationError> for String {
 /// Apply committed configuration before opening profiles. An unavailable keyring
 /// can delay the first secret import without obstructing local conversation history.
 pub(crate) fn prepare_startup(paths: &HostPaths) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    linux::expire_session(paths)?;
     match prepare_inner(paths, None) {
         Err(MigrationError::Deferred(message)) => {
             eprintln!("System credential migration pending retry: {message}");
@@ -517,10 +573,16 @@ fn prepare_inner(paths: &HostPaths, selected: Option<&str>) -> Result<(), Migrat
             }
             _ => legacy_values(legacy)?,
         };
+        // Never retire a durable plaintext source into a process-only store.
+        let import_storage = match Storage::selected(paths).map_err(MigrationError::Deferred)? {
+            #[cfg(target_os = "linux")]
+            Storage::Ephemeral => native::STORAGE,
+            storage => storage,
+        };
         if index.pending_imports.is_none() {
             let mut pending = BTreeMap::new();
             for (key, value) in &values {
-                pending.insert(key.clone(), Item::new(value, native::STORAGE)?);
+                pending.insert(key.clone(), Item::new(value, import_storage)?);
             }
             index.pending_imports = Some(pending);
             index.import_source = Some(source);
@@ -544,8 +606,8 @@ fn prepare_inner(paths: &HostPaths, selected: Option<&str>) -> Result<(), Migrat
                 ));
             }
             // An interrupted older import may already have staged a native entry.
-            if item.storage.is_system() && !native::STORAGE.is_system() {
-                let replacement = Item::new(value, native::STORAGE)?;
+            if item.storage.is_system() && !import_storage.is_system() {
+                let replacement = Item::new(value, import_storage)?;
                 let old = index
                     .pending_imports
                     .as_mut()
@@ -599,7 +661,12 @@ fn prepare_inner(paths: &HostPaths, selected: Option<&str>) -> Result<(), Migrat
     Ok(())
 }
 
-pub(crate) fn update(paths: &HostPaths, profiles: &Value, changes: Changes) -> Result<(), String> {
+pub(crate) fn update(
+    paths: &HostPaths,
+    profiles: &Value,
+    changes: Changes,
+    destination: Option<Storage>,
+) -> Result<(), String> {
     if !changes.is_empty() {
         let legacy = &paths.llm_secrets_path;
         if legacy.try_exists().map_err(|e| e.to_string())? {
@@ -620,7 +687,12 @@ pub(crate) fn update(paths: &HostPaths, profiles: &Value, changes: Changes) -> R
     if changes.is_empty() {
         return persist(&paths.llm_profiles_path, profiles);
     }
-    change(paths, index, Some(profiles), changes, native::STORAGE).map_err(String::from)
+    let storage = match destination {
+        Some(storage) => storage,
+        None if changes.values().any(Option::is_some) => Storage::selected(paths)?,
+        None => native::STORAGE,
+    };
+    change(paths, index, Some(profiles), changes, storage).map_err(String::from)
 }
 
 fn write_verified(paths: &HostPaths, item: &Item, value: &str) -> Result<(), MigrationError> {
@@ -629,14 +701,18 @@ fn write_verified(paths: &HostPaths, item: &Item, value: &str) -> Result<(), Mig
             let service = service(&paths.llm_secrets_path);
             for (part, bytes) in value.as_bytes().chunks(PART_SIZE).enumerate() {
                 native::set(&service, &account(item, part), bytes).map_err(|e| {
+                    #[cfg(target_os = "linux")]
+                    let e = linux::write_error(paths, e);
                     MigrationError::Deferred(format!("Failed to write system credential: {e}"))
                 })?;
             }
         }
-        #[cfg(any(target_os = "macos", all(unix, test)))]
+        #[cfg(unix)]
         Storage::EncryptedFile => {
             encrypted_file::write(paths, item, value).map_err(MigrationError::Deferred)?
         }
+        #[cfg(target_os = "linux")]
+        Storage::Ephemeral => paths.session_credentials.write(item, value),
     }
     let stored = read_item(paths, item).map_err(|e| {
         MigrationError::Deferred(format!("Failed to read back new credential: {e}"))
@@ -714,7 +790,7 @@ mod tests {
         native::lock(&scope, true);
         prepare(&paths).unwrap();
         let updates = [("first".into(), Some("new sample".into()))].into();
-        assert!(update(&paths, &json!({}), updates)
+        assert!(update(&paths, &json!({}), updates, None)
             .unwrap_err()
             .contains("locked"));
         assert!(!legacy.exists());
@@ -796,7 +872,7 @@ mod tests {
         let legacy = &paths.llm_secrets_path;
         crate::atomic_write_json(legacy, &json!({"model":"obsolete"})).unwrap();
         prepare(&paths).unwrap();
-        update(&paths, &json!({}), [("model".into(), None)].into()).unwrap();
+        update(&paths, &json!({}), [("model".into(), None)].into(), None).unwrap();
         crate::atomic_write_json(legacy, &json!({"model":"obsolete"})).unwrap();
         assert!(prepare(&paths).is_err());
         assert_eq!(get(&paths, "model", native::STORAGE).unwrap(), None);

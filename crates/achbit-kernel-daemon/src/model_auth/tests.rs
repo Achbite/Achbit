@@ -67,6 +67,11 @@ async fn transient_or_unrecognized_failures_do_not_invalidate_login() {
     );
 }
 
+fn sign_in(gui: &mut GuiState, id: &str, credential: &Credential) {
+    let storage = credential_vault::Storage::for_login(&gui.paths).unwrap();
+    write_credential(gui, id, credential, storage).unwrap();
+}
+
 fn fixture() -> (tempfile::TempDir, GuiState, ModelConnection, Credential) {
     let root = tempfile::tempdir().unwrap();
     let mut gui = GuiState::open_at(root.path()).unwrap();
@@ -86,7 +91,7 @@ fn fixture() -> (tempfile::TempDir, GuiState, ModelConnection, Credential) {
         label: "fixture".into(),
         plan: None,
     };
-    write_credential(&mut gui, "connection:fixture", &previous).unwrap();
+    sign_in(&mut gui, "connection:fixture", &previous);
     let bound = model_connections::connection(&gui, "connection:fixture").unwrap();
     (root, gui, bound, previous)
 }
@@ -120,7 +125,7 @@ async fn a_rejected_subscription_is_recoverable_without_deleting_the_saved_login
         expires_at: now_ms() + 600_000,
         ..previous.clone()
     };
-    write_credential(&mut gui, &bound.id, &new).unwrap();
+    sign_in(&mut gui, &bound.id, &new);
     assert_eq!(
         model_connections::summary(&gui).unwrap()["connections"][0]["authStatus"],
         "ready"
@@ -173,18 +178,68 @@ async fn late_refresh_cannot_replace_or_reject_a_new_sign_in() {
         expires_at: now_ms() + 600_000,
         ..previous.clone()
     };
-    write_credential(&mut gui, &bound.id, &new).unwrap();
+    sign_in(&mut gui, &bound.id, &new);
     let rejected = checked_refresh(refresh_response(401, json!({"error":"invalid_grant"}))).await;
     let result = finish_refresh(&mut gui, &bound, &previous, rejected).unwrap();
     assert_eq!(result.refresh_token, "test-after");
     assert!(gui.rejected_subscriptions.is_empty());
     new.account_id = "other".into();
-    write_credential(&mut gui, &bound.id, &new).unwrap();
+    sign_in(&mut gui, &bound.id, &new);
     assert!(finish_refresh(&mut gui, &bound, &previous, Ok(json!({})))
         .err()
         .unwrap()
         .contains("account binding"));
     assert_eq!(current_grant(&gui, &bound).unwrap().account_id, "other");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sign_in_and_refresh_stay_in_the_checked_store_when_the_preference_changes() {
+    use achbit_host_connection::credential_mode::CredentialMode;
+    for (initial, changed, after_restart) in [
+        (CredentialMode::File, CredentialMode::Ephemeral, "ready"),
+        (
+            CredentialMode::Ephemeral,
+            CredentialMode::File,
+            "needsLogin",
+        ),
+    ] {
+        let (root, mut gui, bound, previous) = fixture();
+        initial.save(&gui.paths.directories.data_dir).unwrap();
+        let checked = credential_vault::Storage::for_login(&gui.paths).unwrap();
+        changed.save(&gui.paths.directories.data_dir).unwrap();
+        write_credential(&mut gui, &bound.id, &previous, checked).unwrap();
+        let claims = json!({"https://api.openai.com/auth":{"chatgpt_account_id":"example"}});
+        let token = json!({
+            "access_token":format!("fixture.{}.fixture", URL_SAFE_NO_PAD.encode(claims.to_string())),
+            "refresh_token":"rotated-fixture","expires_in":3600
+        });
+        finish_refresh(&mut gui, &bound, &previous, Ok(token)).unwrap();
+        assert_eq!(
+            current_grant(&gui, &bound).unwrap().refresh_token,
+            "rotated-fixture"
+        );
+        drop(gui);
+        let gui = GuiState::open_at(root.path()).unwrap();
+        assert_eq!(
+            model_connections::summary(&gui).unwrap()["connections"][0]["authStatus"],
+            after_restart
+        );
+        if initial == CredentialMode::File {
+            assert_eq!(
+                current_grant(&gui, &bound).unwrap().refresh_token,
+                "rotated-fixture"
+            );
+        } else {
+            assert!(current_grant(&gui, &bound).is_err());
+            assert!(!gui
+                .paths
+                .directories
+                .data_dir
+                .join("model-credentials.key")
+                .exists());
+        }
+    }
 }
 
 #[tokio::test]

@@ -181,7 +181,7 @@ fn partial_import_preserves_changed_source_and_revoked_references() {
     let source = json!({"one":"fixture one", "two":"fixture two"});
     crate::atomic_write_json(legacy, &source).unwrap();
     assert_eq!(read(&paths, "one").unwrap().as_deref(), Some("fixture one"));
-    update(&paths, &json!({}), [("one".into(), None)].into()).unwrap();
+    update(&paths, &json!({}), [("one".into(), None)].into(), None).unwrap();
     assert!(read(&paths, "one").unwrap().is_none());
     crate::atomic_write_json(
         legacy,
@@ -201,7 +201,8 @@ fn partial_import_preserves_changed_source_and_revoked_references() {
     assert!(update(
         &paths,
         &json!({}),
-        [("two".into(), Some("replacement".into()))].into()
+        [("two".into(), Some("replacement".into()))].into(),
+        None
     )
     .is_err());
 }
