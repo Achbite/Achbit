@@ -46,6 +46,25 @@ test('scoped Markdown and ordinary chat open the same full working directory, in
   assert.match(errors.at(-1),/desktop Host/);
 });
 
+test('slash-separated words remain intact beside real paths in conversation Markdown', async t => {
+  const oldSelf = globalThis.self;
+  globalThis.self = {};
+  t.after(() => { if (oldSelf === undefined) delete globalThis.self; else globalThis.self = oldSelf; });
+  const [{ ReadingMarkdown, MarkdownContent }, { ConversationReadingLinks }] = await loadGuiModules(t, [
+    '/src/components/local-agent/BufferedMarkdown.tsx', '/src/components/local-agent/useConversationBodyLinks.tsx',
+  ]);
+  const words = ['青柚/松岚Q72/29', '松岚Q72/111/青柚', '年/月/日', 'cafe\u0301/a/b', '１２/３４/５６'];
+  const source = words.join('，') + '。文件：/项目/说明.md，另见 [文档](/docs/guide.md)。';
+  const h = createElement;
+  for (const content of [h(ReadingMarkdown, { text: source }), h(MarkdownContent, null, source)]) {
+    const html = renderToStaticMarkup(h(ConversationReadingLinks, { sessionId: 'child', language: 'zh-CN' }, content));
+    for (const word of words) assert.ok(html.includes(word), word);
+    assert.equal([...html.matchAll(/<a\b/gu)].length, 2);
+    assert.match(html, /href="\/项目\/说明.md"/u);
+    assert.match(html, /href="\/docs\/guide.md"/u);
+  }
+});
+
 test('only scoped lists of standalone local files replace their bullets with decorative file icons', async t => {
   const oldSelf = globalThis.self;
   globalThis.self = {};
