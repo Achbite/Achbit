@@ -42,7 +42,9 @@
       border:1px solid color-mix(in srgb,var(--ink) 17%,var(--paper)); background:var(--paper); color:var(--ink);
       box-shadow:0 2px 5px #18212c0a,0 5px 18px #18212c10; font:14px/20px system-ui;
     }
-    .editor:focus-within { border-color:color-mix(in srgb,var(--accent) 60%,var(--paper)); }
+    @media (forced-colors: active) {
+      .editor:has(textarea:focus-visible) { outline:2px solid Highlight; }
+    }
     textarea {
       flex:1; min-width:0; height:30px; max-height:min(130px,max(30px,100vh - 30px));
       padding:5px 0; margin:0; resize:none; font:inherit; color:inherit; background:transparent;
