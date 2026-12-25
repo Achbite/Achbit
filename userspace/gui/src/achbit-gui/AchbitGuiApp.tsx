@@ -67,6 +67,7 @@ const HOST_STARTUP_MESSAGE_KEYS: Readonly<Record<string, string>> = {
   host_startup_process_status_failed: 'achbitGui.hostStartup.processStatusFailed',
   host_startup_health_timeout: 'achbitGui.hostStartup.healthTimeout',
   host_ssh_connecting: 'achbitGui.ssh.connecting',
+  host_ssh_reconnecting: 'achbitGui.ssh.reconnecting',
   host_ssh_connect_failed: 'achbitGui.ssh.failed',
   host_ssh_disconnected: 'achbitGui.ssh.disconnected',
 };
@@ -283,6 +284,16 @@ const AchbitGuiApp: React.FC = () => {
         ]);
         if (cancelled) return;
         setHostStartup(startup.ok ? startup.data ?? null : null);
+        // A health response from the old tunnel can race the native loss event.
+        // Only a verified replacement may advance the connection and reload drafts.
+        if (startup.ok && startup.data?.stage === 'ssh' && startup.data.phase !== 'ready') {
+          healthWasReadyRef.current = false;
+          const waiting = startup.data.phase === 'starting';
+          setApiStatus(waiting ? 'checking' : 'error');
+          if (!waiting) setErrorMessage(startupStatusMessage(language, startup.data));
+          timeout = window.setTimeout(() => void check(), waiting ? 1000 : 5000);
+          return;
+        }
         if (result.data?.catalog === 'readable') {
           const changed = await catalogStartup.observe(result.data);
           if (cancelled) return;

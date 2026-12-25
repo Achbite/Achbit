@@ -15,6 +15,14 @@
   color: var(--ac-foreground, var(--text));
   font-size: 14px;
 }
+.host-startup-diagnostic--reconnecting {
+  top: 52px;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  padding: 8px 14px;
+  border-radius: 8px;
+  pointer-events: none;
+}
 .host-startup-diagnostic h3 { margin: 0 0 12px; font-size: 16px; }
 .host-startup-diagnostic p { margin: 0 0 20px; overflow-wrap: anywhere; }
 .host-startup-diagnostic summary { display: flex; justify-content: space-between; cursor: pointer; padding: 12px 0; border-top: 1px solid var(--ac-border, var(--line)); }

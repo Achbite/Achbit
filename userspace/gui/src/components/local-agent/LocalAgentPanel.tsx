@@ -7,6 +7,7 @@ import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useSettingsStore } from '../../state/settingsStore';
 import { stillLocal } from '../../state/localInputs';
 import useAppStatusStore from '../../state/appStatusStore';
+import { useHostWatchError } from '../shared/useHostWatchError';
 import { usePresentedCommittedContent } from '../../presentation/PresentationRuntime';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { JumpToLatest } from './JumpToLatest';
@@ -114,6 +115,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
     || Boolean(projection?.terminalError);
   useProfilesUpdated(refreshProfiles);
   const updates = useConversationUpdates(refresh, hostReady);
+  const watchError = useHostWatchError(updates.error, hostReady);
   const viewport = useConversationViewport({
     sessionId,
     loading,
@@ -252,7 +254,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
       {jump && (accessoryDock?.isConnected ? createPortal(jump, accessoryDock) : jump)}
       </div>
 
-      {updates.error && <DismissibleError language={language} onDismiss={updates.dismiss}>{updates.error}
+      {watchError && <DismissibleError language={language} onDismiss={updates.dismiss}>{watchError}
         <button type="button" onClick={updates.retry}>{t(language, 'achbitGui.statusAction.retry')}</button>
       </DismissibleError>}
       <ConversationComposer key={`composer:${sessionId}`}

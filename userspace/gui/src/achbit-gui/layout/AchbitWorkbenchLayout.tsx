@@ -44,6 +44,7 @@ import { SessionDeleteImpact, SessionMoveDialog } from './SessionMoveDialog';
 import { ReadRunMarker } from './useReadRunMarkers';
 import { useCompletionNotifications } from './useCompletionNotifications';
 import { onCompletionOpen } from '../../services/runtimeAdapter';
+import { useHostWatchError } from '../../components/shared/useHostWatchError';
 import { CleanupFailures } from './CleanupFailures';
 import { DismissibleError } from '../../components/local-agent/DismissibleError';
 import { useSidebarOrder } from './useSidebarOrder';
@@ -112,7 +113,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   const contextOwner = preparedFromProjectId ?? activeSessionId ?? draftProjectId ?? collaborationProjectId;
   const catalog = useLocalAgentStore((state) => state.catalog);
   const catalogStatus = useLocalAgentStore((state) => state.catalogStatus);
-  const catalogWatchError = useLocalAgentStore(state => state.catalogWatchError);
+  const catalogWatchError = useHostWatchError(useLocalAgentStore(state => state.catalogWatchError), apiStatus === 'connected');
   const sidebarOrder = useSidebarOrder(catalog.projects, catalog.sessions);
   const statusError = useLocalAgentStore(state => state.statusError);
   const sidebarStatuses = useSessionStatuses();
@@ -141,6 +142,8 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   const { request: allowDeparture, dialog: departureDialog } = useSettingsDeparture(settingsOpen, language);
   const workbench = useRef<HTMLDivElement>(null);
   const completionNotification = useCompletionNotifications(catalog.sessions, language, workbench);
+  const watchError = useHostWatchError(completionNotification.canRetry ? completionNotification.error : null, apiStatus === 'connected');
+  const notificationError = completionNotification.canRetry ? watchError : completionNotification.error;
   const navigationWidth = usePaneWidth('navigationWidth', PANE_GEOMETRY.navigation, workbench);
   const [readerLocation, setReaderLocation] = useState<ReaderLocation | null>(() => (
     activeSessionId === null && !restoredInterfaceView('conversation', null) && !restoredInterfaceView('reader', null)
@@ -503,10 +506,10 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
           onManagePlugins={apiStatus === 'connected' && !settingsOpen && !preparing && !busy && catalogStatus === 'ready'
             ? opener => openSettings(null, null, { initialPage: 'plugins' }, opener) : undefined}
         /></UiRegion></div></>,
-        main: <>{rail.drawer && <button type="button" tabIndex={-1} data-native-overlay className="achbit-gui-navigation-backdrop" aria-label={t(language, 'achbitGui.navigation.collapse')} onClick={dismissDrawer} />}{(completionNotification.error || catalog.deletionFailures?.length) ? <div className="achbit-gui-notification-error">
+        main: <>{rail.drawer && <button type="button" tabIndex={-1} data-native-overlay className="achbit-gui-navigation-backdrop" aria-label={t(language, 'achbitGui.navigation.collapse')} onClick={dismissDrawer} />}{(notificationError || catalog.deletionFailures?.length) ? <div className="achbit-gui-notification-error">
           {catalog.deletionFailures?.length ? <CleanupFailures failures={catalog.deletionFailures} language={language}
             busy={catalogBusy} retry={id => deleteSession(id, 'retryCleanup')} /> : null}
-          {completionNotification.error && <DismissibleError language={language} onDismiss={completionNotification.dismiss}>{completionNotification.error}
+          {notificationError && <DismissibleError language={language} onDismiss={completionNotification.dismiss}>{notificationError}
             {completionNotification.canRetry && <button type="button" onClick={completionNotification.retry}>{t(language, 'achbitGui.statusAction.retry')}</button>}
           </DismissibleError>}
         </div> : null}<div

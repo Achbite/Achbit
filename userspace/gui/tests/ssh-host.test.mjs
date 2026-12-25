@@ -4,6 +4,27 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { loadGuiModules, installGuiFetch } from './gui-projection-contract.mjs';
 
+test('SSH recovery keeps the composer accessible and offers manual retry only after automatic recovery ends', async t => {
+  const [{ HostStartupDiagnostic }] = await loadGuiModules(t, ['/src/components/shared/HostStartupDiagnostic.tsx']);
+  const render = (phase, code, language = 'zh-CN', busy = false) => renderToStaticMarkup(createElement(HostStartupDiagnostic, {
+    language, busy, onRetry() {}, status: { stage: 'ssh', phase, code, message: 'network down', diagnosticRef: 'ssh-test.log' },
+  }));
+  const recovering = render('starting', 'host_ssh_reconnecting');
+  assert.match(recovering, /role="status"/);
+  assert.match(recovering, /正在自动重连/);
+  assert.doesNotMatch(recovering, /alert|<button|network down|ssh-test.log/);
+  assert.match(render('starting', 'host_ssh_reconnecting', 'en-US'), /Reconnecting/);
+  const failed = render('failed', 'host_ssh_disconnected');
+  assert.match(failed, /role="alert"/);
+  assert.match(failed, /network down/);
+  assert.match(failed, /ssh-test.log/);
+  assert.match(failed, /<button[^>]*>手动重连<\/button>/);
+  assert.match(render('failed', 'host_ssh_disconnected', 'en-US'), />Reconnect manually<\/button>/);
+  assert.match(render('failed', 'host_ssh_disconnected', 'en-US', true), /<button[^>]+disabled/);
+  assert.equal(render('ready', 'host_startup_ready'), '');
+  assert.doesNotMatch(render('failed', 'host_ssh_connect_failed'), /自动重连|手动重连/);
+});
+
 test('SSH GUI uses the remote Host for browsing, defaults and selected-file previews', async t => {
   const originalWindow = globalThis.window, originalDocument = globalThis.document;
   const nativeCalls = [];

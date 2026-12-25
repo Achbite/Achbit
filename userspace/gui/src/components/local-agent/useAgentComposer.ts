@@ -1,5 +1,7 @@
 import { addAnnotation, removeAnnotation } from './annotationDraft';
 import { nextPanelId } from './panelId';
+import { isRemoteHost } from '../../services/hostTarget';
+import useAppStatusStore from '../../state/appStatusStore';
 import { usesProjectQuestionCards } from '../collaboration/projectView';
 import type { SessionProjection } from '@achbit/protocol';
 import { composerContentKey, readResubmittedInputs, rememberResubmittedInputs, restoreUnappliedInputs } from './composerRecovery';
@@ -104,7 +106,8 @@ export function useAgentComposer(
     ? `${conversationKey}:plan:${pendingPlan.planId}:${pendingPlan.revision}`
     : editingMessage ? `${conversationKey}:edit:${editingMessage.message.messageId}` : conversationKey;
   const loading = useLocalAgentStore((state) => state.loading);
-  const runtimeReady = useLocalAgentStore((state) => state.runtimeReady);
+  const hostReady = useAppStatusStore(state => state.apiStatus === 'connected');
+  const runtimeReady = useLocalAgentStore((state) => state.runtimeReady) && (!isRemoteHost() || hostReady);
   const submitting = useLocalAgentStore((state) => state.submitting);
   const selectInteraction = (index: number) => {
     const interaction = pendingInteractions[index];
