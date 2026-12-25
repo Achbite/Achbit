@@ -21,9 +21,8 @@
   overscroll-behavior: contain;
 }
 .selection-review-editor:focus-within { border-color: var(--ac-border-strong); }
-.selection-review-editor:has(textarea:focus-visible) {
-  border-color: color-mix(in srgb, var(--ac-accent) 76%, var(--ac-surface-raised));
-  outline: 2px solid color-mix(in srgb, var(--ac-accent) 20%, transparent);
+@media (forced-colors: active) {
+  .selection-review-editor:has(textarea:focus-visible) { outline: 2px solid Highlight; }
 }
 .selection-review-editor [type='submit'] {
   --ac-accent: var(--ac-foreground-strong);

@@ -128,7 +128,6 @@
 .local-agent :is(.local-agent__question-form, .local-agent__composer--plan, .local-agent__composer--interaction, .agent-tasks__revision) > textarea:focus {
   outline: none;
   background: var(--ac-surface-raised);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ac-accent) 75%, var(--ac-surface-raised)), 0 0 0 2px var(--ac-accent-soft);
 }
 .local-agent__question-form textarea::placeholder { color: var(--ac-faint); }
 :is(.local-agent__question-form, .agent-tasks__revision) .local-agent__send { align-self: end; margin-block-end: 1.5px; }
