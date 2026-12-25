@@ -67,6 +67,7 @@ pub struct SshResolvedTarget {
 /// The GUI owns the prompt and credential lifetime. SSH only knows an askpass
 /// endpoint and a per-attempt token, never a password in argv or its environment.
 pub struct SshAuthentication {
+    pub allow_prompt: bool,
     pub helper: PathBuf,
     pub address: SocketAddr,
     pub token: String,
@@ -343,6 +344,41 @@ pub struct SshGuiConnection {
     log_path: PathBuf,
 }
 
+/// Only recover an established connection. The window owns the wait so closing
+/// it can interrupt backoff without starting another OpenSSH process.
+pub fn reconnect<T>(
+    mut wait_while_open: impl FnMut(Duration) -> bool,
+    mut attach: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let mut delays = [0, 5, 5, 10, 10].into_iter().peekable();
+    while let Some(seconds) = delays.next() {
+        if !wait_while_open(Duration::from_secs(seconds)) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "SSH window closed",
+            ));
+        }
+        match attach() {
+            Ok(connection) => return Ok(connection),
+            Err(error)
+                if delays.peek().is_none()
+                    || matches!(
+                        error.kind(),
+                        io::ErrorKind::PermissionDenied
+                            | io::ErrorKind::Interrupted
+                            | io::ErrorKind::InvalidInput
+                            | io::ErrorKind::InvalidData
+                            | io::ErrorKind::NotFound
+                    ) =>
+            {
+                return Err(error)
+            }
+            Err(_) => continue,
+        }
+    }
+    unreachable!("the final attempt always returns its result")
+}
+
 impl SshGuiConnection {
     pub fn connect(
         target: &SshTarget,
@@ -357,8 +393,8 @@ impl SshGuiConnection {
         }
         // Network establishment retains OpenSSH's 10-second timeout. A bounded
         // larger overall budget gives the user time to answer native prompts.
-        let deadline =
-            Instant::now() + Duration::from_secs(if authentication.is_some() { 300 } else { 30 });
+        let interactive = authentication.is_some_and(|auth| auth.allow_prompt);
+        let deadline = Instant::now() + Duration::from_secs(if interactive { 300 } else { 30 });
         let log = OpenOptions::new()
             .create(true)
             .truncate(true)
@@ -474,7 +510,8 @@ impl SshGuiConnection {
                             serde_json::from_value(response["data"].clone())
                                 .map_err(io::Error::other)?;
                         if response["ok"] != true || actual != connection.receipt.proxy {
-                            return Err(io::Error::other(
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
                                 "SSH forwarded GUI service identity differs from its receipt",
                             ));
                         }
@@ -538,6 +575,71 @@ fn with_log(error: io::Error, path: &Path) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnect_stops_at_the_first_verified_connection() {
+        let mut attempts = 0;
+        let result = reconnect(
+            |_| true,
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(io::ErrorKind::ConnectionReset.into())
+                } else {
+                    Ok(attempts)
+                }
+            },
+        );
+        assert_eq!(result.unwrap(), 3);
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn reconnect_exhausts_one_schedule_and_preserves_the_last_error() {
+        let mut delays = Vec::new();
+        let mut attempts = 0;
+        let result = reconnect(
+            |delay| {
+                delays.push(delay.as_secs());
+                true
+            },
+            || {
+                attempts += 1;
+                Err::<(), _>(io::Error::other(format!("attach {attempts}")))
+            },
+        );
+        assert_eq!(result.unwrap_err().to_string(), "attach 5");
+        assert_eq!(delays, [0, 5, 5, 10, 10]);
+    }
+
+    #[test]
+    fn reconnect_stops_for_shutdown_authentication_and_identity_errors() {
+        use io::ErrorKind::*;
+        for kind in [
+            ConnectionRefused,
+            PermissionDenied,
+            InvalidData,
+            Interrupted,
+        ] {
+            let mut attempts = 0;
+            let result = reconnect(
+                |delay| delay.is_zero(),
+                || {
+                    attempts += 1;
+                    Err::<(), _>(kind.into())
+                },
+            );
+            assert_eq!(attempts, 1);
+            assert_eq!(
+                result.unwrap_err().kind(),
+                if kind == ConnectionRefused {
+                    Interrupted
+                } else {
+                    kind
+                }
+            );
+        }
+    }
 
     #[test]
     fn connection_label_uses_effective_ssh_host_and_port() {

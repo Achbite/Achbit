@@ -210,12 +210,12 @@ impl HostProcessGroup {
         }
     }
 
-    fn begin_startup(&self) -> Option<HostStartupLease<'_>> {
+    fn begin_startup(&self, exclusive: bool) -> Option<HostStartupLease<'_>> {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.shutting_down {
+        if state.shutting_down || (exclusive && state.active_startups != 0) {
             return None;
         }
         state.active_startups = state.active_startups.saturating_add(1);
@@ -288,6 +288,7 @@ impl HostProcessGroup {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.shutting_down = true;
+        self.startup_idle.notify_all();
         drop(state.ssh.take());
         drop(state.external_client.take());
         if let Some(mut children) = state.children.take() {
@@ -584,6 +585,17 @@ fn main() {
                     "achbit:host-startup-complete",
                     (),
                 );
+                if let Some(ssh) = &startup_target.ssh {
+                    ssh_gui::SshWindow {
+                        app: &app_handle,
+                        ssh,
+                        target: &startup_target,
+                        tokens: &startup_tokens,
+                        processes: &processes,
+                        status: &status,
+                    }
+                    .monitor();
+                }
             });
             achbit_host_connection::startup::timing("gui.window_begin");
             if let Err(error) = initialize_main_window(app, &target, &host_tokens) {
@@ -837,33 +849,7 @@ fn achbit_default_workspace_path() -> Option<String> {
 }
 
 #[tauri::command]
-fn achbit_host_startup_status(
-    status: State<'_, HostStartupStatusStore>,
-    processes: State<'_, HostProcessGroup>,
-) -> HostStartupStatusV1 {
-    let error = processes
-        .state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .ssh
-        .as_mut()
-        .and_then(|connection| connection.check().err());
-    if let Some(error) = error {
-        let current = status.read();
-        if current.phase != "failed" {
-            return status.update(
-                &current.attempt_id,
-                "failed",
-                "ssh",
-                "host_ssh_disconnected",
-                None,
-                error.to_string(),
-                true,
-                true,
-                current.diagnostic_ref,
-            );
-        }
-    }
+fn achbit_host_startup_status(status: State<'_, HostStartupStatusStore>) -> HostStartupStatusV1 {
     status.read()
 }
 
