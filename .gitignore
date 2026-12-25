@@ -67,7 +67,7 @@ _agent_tmp_*
 /docs/tcr/
 /.task-artifacts/
 
-# Root Rust kernel workspace is library-only during the skeleton stage.
+# Cargo generates the root workspace lockfile locally. The GUI lockfile is tracked.
 /Cargo.lock
 
 # Default workspace runtime data

@@ -1,4 +1,6 @@
 //! Local Host transport discovery and user directories. No Session or Kernel business state.
+#[cfg(target_os = "linux")]
+pub mod credential_mode;
 pub mod plugin_artifact;
 mod user_directories;
 pub use user_directories::UserDirectories;

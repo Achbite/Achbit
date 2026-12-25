@@ -45,7 +45,43 @@ configure_cache() {
     export SCCACHE_DIR="${SCCACHE_DIR:-$CARGO_TARGET_DIR/.sccache}"
   fi
 }
+host_packages=(-p achbit-kernel-daemon -p achbit-first-party-tools -p achbit-host-web -p achbit-cli)
 case "${1:-}" in
+  --check-linux-cli|--linux-cli)
+    sdk="$(realpath -m -- "$CARGO_TARGET_DIR/linux-cli-sdk")"
+    export PATH="$sdk/zig:$PATH"
+    for tool in cargo python3 readelf strip pkg-config; do require "$tool"; done
+    if ! [ -x "$sdk/zig/zig" ] || [ "$(zig version)" != 0.14.1 ] || [ ! -d "$sdk/sysroot" ]; then
+      echo 'Run bash scripts/prepare-linux-cli.sh in the development container first.' >&2
+      exit 1
+    fi
+    for machine in aarch64 x86_64; do
+      target="$machine-unknown-linux-gnu"
+      test -d "$(rustc --print target-libdir --target "$target")" || { echo "Missing Rust target: $target" >&2; exit 1; }
+      if [ "$machine" != "$(uname -m)" ]; then
+        lib="$sdk/sysroot/usr/lib/$machine-linux-gnu"
+        test -e "$lib/libdbus-1.so" && test -f "$lib/pkgconfig/dbus-1.pc" || { echo "Missing D-Bus SDK: $machine" >&2; exit 1; }
+        export "PKG_CONFIG_SYSROOT_DIR_${target//-/_}=$sdk/sysroot" "PKG_CONFIG_LIBDIR_${target//-/_}=$lib/pkgconfig"
+        export "AR_${target//-/_}=zig ar"
+      fi
+    done
+    if [ "$1" = --check-linux-cli ]; then exit 0; fi
+    if [ "${3:-}" != --reuse-shared ]; then
+      pnpm --store-dir "$PNPM_STORE_DIR" install --frozen-lockfile
+      pnpm build:userspace-shared
+    fi
+    # The root lockfile is generated locally. Resolve once for both architectures.
+    if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+    configure_cache
+    for machine in aarch64 x86_64; do
+      target="$machine-unknown-linux-gnu"
+      key="${target//-/_}"
+      export ACHBIT_CLI_MACHINE="$machine" "CC_$key=$ROOT_DIR/scripts/linux-cli-cc.sh"
+      export "CARGO_TARGET_${key^^}_LINKER=$ROOT_DIR/scripts/linux-cli-cc.sh"
+      cargo build --locked --release --target "$target" "${host_packages[@]}"
+      python3 scripts/package-runtime.py linux-cli "$machine" "$ROOT_DIR" "$CARGO_TARGET_DIR/$target/release" "$2"
+    done
+    ;;
   --check) check_platform "$2" ;;
   --check-runtime) check_platform "$2" runtime ;;
   --check-windows-publish) python3 scripts/package-runtime.py check-windows-publish "$2" ;;
@@ -134,7 +170,7 @@ case "${1:-}" in
       kernel_toolchain=(+1.93.0)
       cargo_features+=(--features achbit-kernel-daemon/windows-mxc)
     fi
-    cargo "${kernel_toolchain[@]}" build --release "${target_args[@]}" "${cargo_features[@]}" -p achbit-kernel-daemon -p achbit-first-party-tools -p achbit-host-web -p achbit-cli -p achbit-tui
+    cargo "${kernel_toolchain[@]}" build --release "${target_args[@]}" "${cargo_features[@]}" "${host_packages[@]}" -p achbit-tui
     if [ "$platform" = windows ]; then
       # The desktop executor is a sibling program of the Windows GUI.
       cargo build --release "${target_args[@]}" -p achbit-computer-use

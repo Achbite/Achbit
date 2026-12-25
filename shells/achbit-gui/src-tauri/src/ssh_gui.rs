@@ -110,83 +110,188 @@ pub(super) fn achbit_open_local() -> Result<(), String> {
     spawn_window(None)
 }
 
-pub(super) fn connect(
-    app: &tauri::AppHandle,
-    ssh: &SshTarget,
-    target: &LaunchTarget,
-    tokens: &HostConnectionTokens,
-    processes: &HostProcessGroup,
-    status: &HostStartupStatusStore,
-    attempt: &str,
-) -> HostStartupStatusV1 {
-    let log_path = runtime_locations()
-        .user
-        .log_dir
-        .join(format!("ssh-{attempt}.log"));
-    status.update(
-        attempt,
-        "starting",
-        "ssh",
-        "host_ssh_connecting",
-        None,
-        format!("Connecting to {}", ssh.destination),
-        true,
-        true,
-        Some(log_path.display().to_string()),
-    );
-    let result = (|| {
-        processes.reclaim_current(Instant::now() + Duration::from_secs(5))?;
-        let authentication = ssh_auth::Broker::new(app, ssh)?;
-        let connection = SshGuiConnection::connect(
-            ssh,
-            target.port.parse().map_err(std::io::Error::other)?,
-            tokens.ui_token(),
-            &log_path,
-            Some(&authentication.authentication),
+pub(super) struct SshWindow<'a> {
+    pub app: &'a tauri::AppHandle,
+    pub ssh: &'a SshTarget,
+    pub target: &'a LaunchTarget,
+    pub tokens: &'a HostConnectionTokens,
+    pub processes: &'a HostProcessGroup,
+    pub status: &'a HostStartupStatusStore,
+}
+
+impl SshWindow<'_> {
+    fn wait_while_open(&self, delay: Duration) -> bool {
+        let state = self
+            .processes
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (state, _) = self
+            .processes
+            .startup_idle
+            .wait_timeout_while(state, delay, |s| !s.shutting_down)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !state.shutting_down
+    }
+
+    /// One owner for the window's bridge and forwarding process, independent
+    /// of WebView reloads. An initial failure or exhausted retry leaves no pair
+    /// to monitor until the user explicitly connects again.
+    pub(super) fn monitor(&self) {
+        while self.wait_while_open(Duration::from_millis(500)) {
+            let lease = {
+                let mut state = self
+                    .processes
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if state.shutting_down || state.active_startups != 0 {
+                    continue;
+                }
+                let Some(connection) = state.ssh.as_mut() else {
+                    continue;
+                };
+                let Err(error) = connection.check() else {
+                    continue;
+                };
+                eprintln!("SSH transport lost: {error}");
+                // Claim recovery under the same lock as the failed check. A
+                // concurrent manual connect cannot replace the pair in between.
+                state.active_startups += 1;
+                HostStartupLease {
+                    processes: self.processes,
+                }
+            };
+            self.connect(&startup_attempt_id(), true);
+            drop(lease);
+            self.notify();
+        }
+    }
+
+    fn notify(&self) {
+        let _ = tauri::Emitter::emit_to(self.app, "main", "achbit:host-startup-complete", ());
+    }
+
+    fn attach(&self, log_path: &std::path::Path, allow_prompt: bool) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        let resolved = self.ssh.resolve()?;
+        resolved.verify_destination(
+            self.target.ssh_user.as_deref(),
+            self.target.ssh_endpoint.as_deref(),
         )?;
+        let authentication = ssh_auth::Broker::new(self.app, &resolved, allow_prompt)?;
+        if self.processes.is_shutting_down() {
+            return Err(Error::new(ErrorKind::Interrupted, "SSH window closed"));
+        }
+        let connection = SshGuiConnection::connect(
+            self.ssh,
+            &resolved,
+            self.target.port.parse().map_err(Error::other)?,
+            self.tokens.ui_token(),
+            log_path,
+            Some(&authentication.authentication),
+        )
+        .map_err(|error| {
+            if !allow_prompt
+                && authentication
+                    .authentication
+                    .cancelled
+                    .load(std::sync::atomic::Ordering::Acquire)
+            {
+                Error::new(
+                    ErrorKind::PermissionDenied,
+                    format!("SSH authentication needs manual confirmation: {error}"),
+                )
+            } else {
+                error
+            }
+        })?;
         authentication.save_verified_credentials()?;
-        let mut state = processes
+        let mut state = self
+            .processes
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.shutting_down {
-            return Err(std::io::Error::other(
-                "SSH connection cancelled because the GUI closed",
-            ));
+            return Err(Error::new(ErrorKind::Interrupted, "SSH window closed"));
         }
         state.ssh = Some(connection);
-        Ok::<_, std::io::Error>(())
-    })();
-    let result = match result {
-        Ok(()) => status.update(
+        Ok(())
+    }
+
+    pub(super) fn connect(&self, attempt: &str, automatic: bool) -> HostStartupStatusV1 {
+        let log_path = runtime_locations()
+            .user
+            .log_dir
+            .join(format!("ssh-{attempt}.log"));
+        self.status.update(
             attempt,
-            "ready",
+            "starting",
             "ssh",
-            "host_startup_ready",
+            if automatic {
+                "host_ssh_reconnecting"
+            } else {
+                "host_ssh_connecting"
+            },
             None,
-            format!("Connected to {}", ssh.destination),
-            true,
-            true,
-            Some(log_path.display().to_string()),
-        ),
-        Err(error) => status.update(
-            attempt,
-            "failed",
-            "ssh",
-            "host_ssh_connect_failed",
-            None,
-            error.to_string(),
-            true,
+            format!("Connecting to {}", self.ssh.destination),
             false,
+            true,
             Some(log_path.display().to_string()),
-        ),
-    };
-    write_startup_receipt(
-        result.phase == "ready",
-        &result.message,
-        target.ssh_endpoint.as_deref(),
-    );
-    result
+        );
+        if automatic {
+            self.notify();
+        }
+        let result = self
+            .processes
+            .reclaim_current(Instant::now() + Duration::from_secs(5))
+            .and_then(|()| {
+                if automatic {
+                    achbit_host_connection::ssh::reconnect(
+                        |delay| self.wait_while_open(delay),
+                        || self.attach(&log_path, false),
+                    )
+                } else {
+                    self.attach(&log_path, true)
+                }
+            });
+        let status = match result {
+            Ok(()) => self.status.update(
+                attempt,
+                "ready",
+                "ssh",
+                "host_startup_ready",
+                None,
+                format!("Connected to {}", self.ssh.destination),
+                true,
+                true,
+                Some(log_path.display().to_string()),
+            ),
+            Err(error) => self.status.update(
+                attempt,
+                "failed",
+                "ssh",
+                if automatic {
+                    "host_ssh_disconnected"
+                } else {
+                    "host_ssh_connect_failed"
+                },
+                None,
+                error.to_string(),
+                true,
+                false,
+                Some(log_path.display().to_string()),
+            ),
+        };
+        if !automatic {
+            write_startup_receipt(
+                status.phase == "ready",
+                &status.message,
+                self.target.ssh_endpoint.as_deref(),
+            );
+        }
+        status
+    }
 }
 
 pub(super) fn write_startup_receipt(ok: bool, message: &str, endpoint: Option<&str>) {

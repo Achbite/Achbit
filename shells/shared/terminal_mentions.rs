@@ -1,6 +1,7 @@
 //! Combined file/plugin completion. Browsing lists names; only sending resolves attachments.
 use crate::i18n::Language;
 use crate::terminal_editor::{Binding, Draft, Editor, FileTarget};
+use achbit_kernel_abi::MAX_MESSAGE_FILESYSTEM_REFERENCES;
 use achbit_kernel_client::{
     FilesystemReference, FilesystemReferencePathInput, HttpKernelClient, PluginCatalogProjection,
     PluginSelectionInput, SessionProjection,
@@ -267,8 +268,10 @@ impl Mentions {
                     self.close();
                     return Ok(());
                 }
-                if e.draft.files().count() >= 8 {
-                    return Err("conversation_filesystem_references_limit: 8".into());
+                if e.draft.files().count() >= MAX_MESSAGE_FILESYSTEM_REFERENCES {
+                    return Err(format!(
+                        "conversation_filesystem_references_limit: {MAX_MESSAGE_FILESYSTEM_REFERENCES}"
+                    ));
                 }
                 Binding::File(f)
             }

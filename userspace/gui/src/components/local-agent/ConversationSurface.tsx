@@ -14,6 +14,7 @@ interface ConversationSurfaceProps {
   attachmentCount: number;
   needsReply: boolean;
   modelRequest?: number;
+  whenVisible?: ReactNode;
   leaveMember?(): void;
   children: ReactNode;
 }
@@ -52,7 +53,7 @@ function useChatAnchor() {
 
 /** Keep a single transcript and editor mounted across split, full Reader and minimized views. */
 export function ConversationSurface({ floatingFor, title, language, input, nativePage, hasDraft, attachmentCount,
-  needsReply, modelRequest, leaveMember, children }: ConversationSurfaceProps) {
+  needsReply, modelRequest, leaveMember, whenVisible, children }: ConversationSurfaceProps) {
   const [openedFor, setOpenedFor] = useState<string | null>(null);
   const panel = useRef<HTMLDivElement>(null);
   const minimize = useRef<HTMLButtonElement>(null);
@@ -116,6 +117,7 @@ export function ConversationSurface({ floatingFor, title, language, input, nativ
         <UiIcon name="message" /><strong>{title}</strong>
         <IconButton icon="minus" size="compact" ref={minimize} aria-label={t(language, 'agent.conversation.minimize')} onClick={() => chooseChatVisibility(false)} />
       </header>}
+      {(!floating || open) && whenVisible}
       {children}
     </div>
     {floating && !open && <IconButton ref={launcher} icon="message" className="local-agent__chat-launcher"

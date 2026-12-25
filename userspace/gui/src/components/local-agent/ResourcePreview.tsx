@@ -1,3 +1,4 @@
+import { useRemoteConnectionId } from '../../state/appStatusStore';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { IconButton, CloseButton, ResizeHandle } from '../../ui-components';
 import { usePaneWidth } from '../shared/usePaneWidth';
@@ -793,6 +794,9 @@ function ReaderDocument({
   };
   const [watchError, setWatchError] = useState('');
   const [watchReady, setWatchReady] = useState(false);
+  const connectionId = useRemoteConnectionId();
+  // A watched resource gets a fresh read from the new stream's ready event.
+  const fileConnection = reference ? null : connectionId;
   const [watchAttempt, setWatchAttempt] = useState(0);
   useEffect(() => {
     if (!reference || !sessionId) return;
@@ -804,14 +808,14 @@ function ReaderDocument({
     // starts the first read after the watch is installed, closing the read/watch gap.
     void host.resources.watchResources(sessionId, [reference], controller.signal, () => {
       setWatchReady(true); setRevision(value => value + 1);
-    }).catch(error => {
+    }, connectionId).catch(error => {
       if (!controller.signal.aborted) {
         setWatchReady(false); setWatchError(String(error));
         setState(current => current.status === 'loading' ? { status: 'error', error: String(error) } : current);
       }
     });
     return () => controller.abort();
-  }, [sessionId, referenceId, host, watchAttempt]);
+  }, [sessionId, referenceId, host, watchAttempt, connectionId]);
   useEffect(() => {
     if (reference && !watchReady) return;
     const controller = new AbortController();
@@ -860,7 +864,7 @@ function ReaderDocument({
     return () => controller.abort();
   // Reselecting the same file may create a new target object; only its resource
   // identity/location or an explicit revision changes the content being read.
-  }, [sessionId, key, host, path, startByte, sourceLine, revision, watchReady]);
+  }, [sessionId, key, host, path, startByte, sourceLine, revision, watchReady, fileConnection]);
   useEffect(() => {
     if (scroll.current) scroll.current.scrollTop = sourceLine ? 0 : readViewState(key + ':scroll', 0);
   }, [key, state.status, sourceLine]);

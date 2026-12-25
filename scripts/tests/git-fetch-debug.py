@@ -5,6 +5,7 @@ Usage: python3 scripts/tests/git-fetch-debug.py <Debug package> [--cross-volume-
 import argparse
 import base64
 import ctypes
+import errno
 import hashlib
 import http.client
 import http.server
@@ -199,7 +200,8 @@ class Control:
 
     def stop(self):
         if not self.stopped:
-            assert self.cmd('stop')['cleanupComplete'] is True
+            stopped = self.cmd('stop')
+            assert stopped['cleanupComplete'] is True
             assert self.cmd('instances') == {'instances': []}
             self.stopped = True
 
@@ -312,26 +314,74 @@ Write-Output 'pack-and-index-inherit-target-dacl'
         sibling.unlink()
 
 
+class DarwinProcess(ctypes.Structure):
+    # PROC_PIDT_BSDINFOWITHUNIQID, as in achbit-host-connection/attached_process/macos.rs.
+    _fields_ = [
+        ('flags', ctypes.c_uint32 * 3), ('pid', ctypes.c_uint32), ('ppid', ctypes.c_uint32),
+        ('bsd_tail', ctypes.c_byte * 116), ('uuid', ctypes.c_byte * 16),
+        ('unique', ctypes.c_uint64), ('parent_unique', ctypes.c_uint64),
+        ('version', ctypes.c_uint32), ('parent_version', ctypes.c_uint32), ('reserved', ctypes.c_uint64 * 2),
+    ]
+
+
+def is_fetch_worker(lib, pid):
+    # Darwin KERN_PROCARGS2: argc, executable, padding, argv, then environment.
+    mib = (ctypes.c_int * 3)(1, 49, pid)
+    buf = ctypes.create_string_buffer(16384)
+    size = ctypes.c_size_t(len(buf))
+    if lib.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+        return False
+    raw = buf[:size.value]
+    if int.from_bytes(raw[:4], sys.byteorder) != 2:
+        return False
+    args = raw[4:].partition(b'\0')[2].lstrip(b'\0').split(b'\0', 2)
+    return len(args) == 3 and args[1] == b'--debug-git-fetch-worker'
+
+
 def cancel_during_publication(c, artifact, target, tip):
     """Freeze only our Host's actual offline helper while it holds the loose-ref lock.
     A real Debug cancellation must not erase an already-dispatched atomic publication.
     No production pause hook and no signal by process name/port.
     """
     host = c.cmd('inspect')['identity']['pid']
-    image = (artifact / 'Achbit-Debug.app/Contents/MacOS/achbit-kernel').resolve()
+    image = (artifact / 'Achbit-Debug.app/Contents/MacOS/achbit-kernel').stat()
     lib = ctypes.CDLL('/usr/lib/libproc.dylib')
+
+    def identity(pid):
+        info = DarwinProcess()
+        size = ctypes.sizeof(info)
+        if lib.proc_pidinfo(pid, 18, ctypes.c_uint64(0), ctypes.byref(info), size) != size or info.pid != pid:
+            return None
+        buf = ctypes.create_string_buffer(4096)
+        if lib.proc_pidpath(pid, buf, len(buf)) > 0:
+            try:
+                if os.path.samestat(image, os.stat(buf.value)):
+                    return info
+            except OSError:
+                pass  # A disappearing or inaccessible image cannot authorize a signal.
+        return None
+
+    owner = identity(host)
+    assert owner is not None, 'cannot confirm the Debug Kernel identity'
 
     def owner_children():
         pids = (ctypes.c_int * 128)()
         count = lib.proc_listchildpids(host, pids, ctypes.sizeof(pids))
-        if count <= 0:
-            return set()
+        assert 0 <= count < len(pids), 'cannot enumerate Debug Kernel children'
         result = set()
-        for pid in (p for p in pids if p > 0):
-            buf = ctypes.create_string_buffer(4096)
-            if lib.proc_pidpath(pid, buf, len(buf)) > 0 and os.fsdecode(buf.value) == str(image):
-                result.add(pid)
+        for pid in pids[:count]:
+            child = identity(pid)
+            if (child and child.ppid == host and child.parent_unique == owner.unique
+                    and is_fetch_worker(lib, pid)):
+                result.add((pid, child.unique, child.version))
         return result
+
+    def signal_worker(worker, sig):
+        pid, _, version = worker
+        token = (ctypes.c_uint32 * 8)(0, 0, 0, 0, 0, pid, 0, version)
+        error = lib.proc_signal_with_audittoken(token, sig)
+        if error and not (sig == signal.SIGCONT and error == errno.ESRCH):
+            raise OSError(error, 'could not signal the verified Git worker')
 
     lock = target.with_suffix('.lock')
     old = target.read_text().strip()
@@ -345,16 +395,19 @@ def cancel_during_publication(c, artifact, target, tip):
             if lock.exists():
                 children = owner_children()
                 if len(children) == 1 and lock.exists():
-                    stopped = children.pop()
-                    os.kill(stopped, signal.SIGSTOP)
+                    worker = children.pop()
+                    signal_worker(worker, signal.SIGSTOP)
+                    stopped = worker
                     break
             time.sleep(.0002)
         assert stopped and lock.exists() and target.read_text().strip() == old, 'did not observe publication boundary'
         ack = c.cmd('operation', 'cancel', '--operation-id', v['operationId'], check=False)
         assert ack['cancellationRequested'] is True and ack['status'] == 'executing'
     finally:
-        if stopped is not None and stopped in owner_children():
-            os.kill(stopped, signal.SIGCONT)
+        # The kernel checks the saved PID version atomically, even if our Host
+        # exited and the stopped child no longer appears in its child list.
+        if stopped is not None:
+            signal_worker(stopped, signal.SIGCONT)
     out = c.record('cancel-inside-ref-publication', c.wait(v), 'completed')
     assert out['refUpdate'] == 'fastForwarded' and out['cancellationRequested'] is True
     assert out['oldOid'] == old and out['newOid'] == tip and target.read_text().strip() == tip
@@ -525,7 +578,8 @@ if __name__ == '__main__':
     parser.add_argument('--cross-volume-parent', type=Path,
                         help='Windows: create the temporary project on a different local fixed volume')
     args = parser.parse_args()
-    assert __debug__ and (sys.platform == 'darwin' or WINDOWS), 'ordinary Python and a native macOS or Windows Debug package are required'
+    if not __debug__ or not (sys.platform == 'darwin' or WINDOWS):
+        parser.error('ordinary Python and a native macOS or Windows Debug package are required')
     with ExitStack() as cleanup:
         directory = cleanup.enter_context(tempfile.TemporaryDirectory(prefix='achbit-git-fetch-e2e-'))
         root = Path(directory).resolve()

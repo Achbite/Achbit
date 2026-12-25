@@ -120,7 +120,7 @@ mod unix {
         env, fs,
         io::{self, Write},
         os::unix::fs::{OpenOptionsExt, PermissionsExt},
-        path::{Path, PathBuf},
+        path::Path,
     };
     const MARK: &str = "# Achbit user command PATH";
     const SIG: &str = "#!/bin/sh\n# Achbit managed command v1\n";
@@ -148,15 +148,24 @@ mod unix {
                 ));
             }
         }
+        // The minimal Linux archive runs achbit-cli.bin through its achbit-cli
+        // launcher. A missing TUI in a full package is still an installation error.
+        let minimal = cfg!(target_os = "linux") && exe.ends_with("achbit-cli.bin");
+        let appimage = env::var_os("APPIMAGE")
+            .filter(|_| cfg!(target_os = "linux") && !minimal)
+            .map(fs::canonicalize)
+            .transpose()?;
         let mut out = vec![];
         for (name, tui) in [
             ("achbit", false),
             ("achbit-cli", false),
             ("achbit-tui", true),
         ] {
-            let target = if cfg!(target_os = "linux") && env::var_os("APPIMAGE").is_some() {
-                let p = PathBuf::from(env::var_os("APPIMAGE").unwrap()).canonicalize()?;
-                format!("{} {}", quote(&p)?, if tui { "--tui" } else { "--cli" })
+            if minimal && tui {
+                continue;
+            }
+            let target = if let Some(image) = &appimage {
+                format!("{} {}", quote(image)?, if tui { "--tui" } else { "--cli" })
             } else if tui && cfg!(target_os = "macos") && dir.ends_with("Contents/MacOS") {
                 format!(
                     "{} {}",
@@ -272,5 +281,35 @@ mod unix {
             Ok(install)
         })();
         r.map_err(|e| format!("{}: {e}", profile.display()))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn minimal_package_registers_only_cli_launchers() {
+        let root = env::temp_dir().join(format!("achbit path {:016x}", getrandom::u64().unwrap()));
+        fs::create_dir(&root).unwrap();
+        let profile = root.join(".bashrc");
+        let bin = root.join("commands");
+        let launcher = root.join("achbit-cli");
+        let exe = root.join("achbit-cli.bin");
+        fs::write(&launcher, "").unwrap();
+        fs::write(&exe, "").unwrap();
+        fs::write(&profile, "export PRIOR=1\n").unwrap();
+        let register = |action| registration(action, "bash", &profile, &bin, &exe);
+        assert!(register("install").unwrap());
+        let installed = fs::read(&profile).unwrap();
+        assert!(register("install").unwrap());
+        assert_eq!(fs::read(&profile).unwrap(), installed);
+        let expected = format!(
+            "{SIG}exec {} \"$@\"\n",
+            quote(&launcher.canonicalize().unwrap()).unwrap()
+        );
+        for name in ["achbit", "achbit-cli"] {
+            assert_eq!(fs::read_to_string(bin.join(name)).unwrap(), expected);
+        }
+        assert!(!bin.join("achbit-tui").exists());
+        assert!(!register("remove").unwrap());
+        assert_eq!(fs::read_to_string(profile).unwrap(), "export PRIOR=1\n");
+        fs::remove_dir_all(root).unwrap();
     }
 }

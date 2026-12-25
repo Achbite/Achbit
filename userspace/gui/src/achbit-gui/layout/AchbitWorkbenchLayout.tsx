@@ -41,9 +41,10 @@ import SidebarMenu from './SidebarMenu';
 import { InlineSidebarTitle } from './InlineSidebarTitle';
 import { SessionMoveMenu } from './SessionMoveMenu';
 import { SessionDeleteImpact, SessionMoveDialog } from './SessionMoveDialog';
-import { useReadRunMarkers } from './useReadRunMarkers';
+import { ReadRunMarker } from './useReadRunMarkers';
 import { useCompletionNotifications } from './useCompletionNotifications';
 import { onCompletionOpen } from '../../services/runtimeAdapter';
+import { useHostWatchError } from '../../components/shared/useHostWatchError';
 import { CleanupFailures } from './CleanupFailures';
 import { DismissibleError } from '../../components/local-agent/DismissibleError';
 import { useSidebarOrder } from './useSidebarOrder';
@@ -112,7 +113,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   const contextOwner = preparedFromProjectId ?? activeSessionId ?? draftProjectId ?? collaborationProjectId;
   const catalog = useLocalAgentStore((state) => state.catalog);
   const catalogStatus = useLocalAgentStore((state) => state.catalogStatus);
-  const catalogWatchError = useLocalAgentStore(state => state.catalogWatchError);
+  const catalogWatchError = useHostWatchError(useLocalAgentStore(state => state.catalogWatchError), apiStatus === 'connected');
   const sidebarOrder = useSidebarOrder(catalog.projects, catalog.sessions);
   const statusError = useLocalAgentStore(state => state.statusError);
   const sidebarStatuses = useSessionStatuses();
@@ -141,6 +142,8 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   const { request: allowDeparture, dialog: departureDialog } = useSettingsDeparture(settingsOpen, language);
   const workbench = useRef<HTMLDivElement>(null);
   const completionNotification = useCompletionNotifications(catalog.sessions, language, workbench);
+  const watchError = useHostWatchError(completionNotification.canRetry ? completionNotification.error : null, apiStatus === 'connected');
+  const notificationError = completionNotification.canRetry ? watchError : completionNotification.error;
   const navigationWidth = usePaneWidth('navigationWidth', PANE_GEOMETRY.navigation, workbench);
   const [readerLocation, setReaderLocation] = useState<ReaderLocation | null>(() => (
     activeSessionId === null && !restoredInterfaceView('conversation', null) && !restoredInterfaceView('reader', null)
@@ -206,7 +209,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [settingsOpen]);
   const [sessionHeader, setSessionHeader] = useState<HTMLDivElement | null>(null);
-  const readRunMarkers = useReadRunMarkers(projection, !loading && !settingsOpen);
+  const readRunMarkers = useLocalAgentStore(state => state.readRunMarkers);
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<string[]>([]);
   const [projectCreateMenu, setProjectCreateMenu] = useState<{ x: number; y: number } | null>(null);
   const [projectMenu, setProjectMenu] = useState<PositionedMenu<ConversationProject> | null>(null);
@@ -225,9 +228,12 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   } | null>(null);
   const opening = useLocalAgentStore(useShallow(conversationOpening));
   const preparing = opening.phase !== 'ready';
-  const openingStatus = activeSessionId && !settingsOpen
-    ? <div className="achbit-gui-conversation-opening" role="status">{t(language, 'agent.chat.opening')}</div>
-    : null;
+  const openingStatus = !activeSessionId || settingsOpen ? null : opening.phase === 'error' ? (
+    <div className="achbit-gui-conversation-opening" role="alert">
+      {opening.message}
+      <Button size="compact" onClick={() => void activateSession(activeSessionId)}>{t(language, 'achbitGui.statusAction.retry')}</Button>
+    </div>
+  ) : <div className="achbit-gui-conversation-opening" role="status">{t(language, 'agent.chat.opening')}</div>;
   const selectionBusy = submitting || catalogBusy || !!navigationPending;
   const runtimeReady = useLocalAgentStore(state => state.runtimeReady);
   useEffect(() => { if (!runtimeReady) setRestoreDestination(undefined); }, [runtimeReady]);
@@ -503,31 +509,31 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
           onManagePlugins={apiStatus === 'connected' && !settingsOpen && !preparing && !busy && catalogStatus === 'ready'
             ? opener => openSettings(null, null, { initialPage: 'plugins' }, opener) : undefined}
         /></UiRegion></div></>,
-        main: <>{rail.drawer && <button type="button" tabIndex={-1} data-native-overlay className="achbit-gui-navigation-backdrop" aria-label={t(language, 'achbitGui.navigation.collapse')} onClick={dismissDrawer} />}{(completionNotification.error || catalog.deletionFailures?.length) ? <div className="achbit-gui-notification-error">
+        main: <>{rail.drawer && <button type="button" tabIndex={-1} data-native-overlay className="achbit-gui-navigation-backdrop" aria-label={t(language, 'achbitGui.navigation.collapse')} onClick={dismissDrawer} />}{(notificationError || catalog.deletionFailures?.length) ? <div className="achbit-gui-notification-error">
           {catalog.deletionFailures?.length ? <CleanupFailures failures={catalog.deletionFailures} language={language}
             busy={catalogBusy} retry={id => deleteSession(id, 'retryCleanup')} /> : null}
-          {completionNotification.error && <DismissibleError language={language} onDismiss={completionNotification.dismiss}>{completionNotification.error}
+          {notificationError && <DismissibleError language={language} onDismiss={completionNotification.dismiss}>{notificationError}
             {completionNotification.canRetry && <button type="button" onClick={completionNotification.retry}>{t(language, 'achbitGui.statusAction.retry')}</button>}
           </DismissibleError>}
         </div> : null}<div
         className={`achbit-gui-shell${contextVisible ? '' : ' achbit-gui-shell--no-context'}`}
         data-navigation-density={navigationDensity} inert={settingsOpen || rail.drawer}
       >
-        <InterfaceLoadBoundary>{opening.phase === 'error' ? (
-          !settingsOpen && <div className="achbit-gui-conversation-opening" role="alert">
-            {opening.message}
-            <Button size="compact" onClick={() => activeSessionId && void activateSession(activeSessionId)}>{t(language, 'achbitGui.statusAction.retry')}</Button>
-          </div>
-        ) : <Suspense fallback={openingStatus}>
+        {/* Keep the composer mounted through failed reads and retries after a Host restart. */}
+        <InterfaceLoadBoundary><Suspense fallback={openingStatus}>
           {preparing && openingStatus}
           <TeamGraphRegion><div className="achbit-gui-main-surfaces" inert={settingsOpen || preparing} aria-hidden={settingsOpen || preparing || undefined}>
-            <AchbitConversationShell headerTarget={sessionHeader} inspectedAttempt={inspectedAttempt} onReaderLayoutChange={setReaderLayout} readerNavigation={{
+            <AchbitConversationShell headerTarget={sessionHeader} inspectedAttempt={inspectedAttempt} onReaderLayoutChange={setReaderLayout}
+              whenChatVisible={!preparing && !loading && !navigationPending && !settingsOpen && !rail.drawer
+                && projection && projection.sessionId === activeSessionId
+                && <ReadRunMarker projection={projection} bounds={readerLayout.conversationBounds} />}
+              readerNavigation={{
               request: readerRequest, onChange: setReaderLocation,
               onTabClosed: (sessionId, tabId) => setHistory(current => forgetClosedBrowser(current, sessionId, tabId)),
             }} />
             {contextVisible && <AchbitTaskPanel key={JSON.stringify([contextOwner, collaborationProjectId])} collaborationProjectId={collaborationProjectId} showContextRail={showContextRail} active={!readerLayout.visible && !settingsOpen && !preparing} language={language} projection={projection} onInspect={setInspectedAttempt} />}
           </div></TeamGraphRegion>
-        </Suspense>}</InterfaceLoadBoundary>
+        </Suspense></InterfaceLoadBoundary>
         <UsageWidget readerLayout={readerLayout} hidden={settingsOpen || preparing} onSettings={() => openSettings(null, null, { initialGeneralSetting: 'gui.usageWidget.enabled' })} />
         <ComputerTargetPreview readerLayout={readerLayout} language={language} hidden={settingsOpen || preparing} />
       </div></>,

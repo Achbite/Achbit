@@ -1,8 +1,15 @@
+import type { ConversationSessionStatus } from '@achbit/protocol';
 import { isRemoteHost, remoteHostLabel } from '../services/hostTarget';
 
 // Local and SSH windows share the desktop origin, but have different Session inventories.
 const localKey = 'achbit.gui.read-run-markers';
 const key = isRemoteHost() ? `${localKey}:ssh:${remoteHostLabel()}` : localKey;
+
+export function runReadMarker(run: ConversationSessionStatus['run']): string | null {
+  return run && ['completed', 'cancelled', 'failed', 'releaseFailed', 'indeterminate'].includes(run.status)
+    ? `${run.runId}:${run.status}`
+    : null;
+}
 
 export function readStoredRuns(): Record<string, string> {
   try {

@@ -1,15 +1,17 @@
+import { useRemoteConnectionId } from '../../state/appStatusStore';
 import { useEffect, useState } from 'react';
 import { watchConversationChanges, watchConversationEvents } from '../../services/conversationEvents';
 import { useLocalAgentStore, type LocalAgentState } from '../../state/localAgentStore';
 
 export function useConversationUpdates(refresh: () => Promise<void>, hostReady: boolean) {
+  const connectionId = useRemoteConnectionId();
   const observe = useLocalAgentStore(state => state.observeHistory);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     setError(null);
     return startConversationUpdates(refresh, hostReady, setError, watchConversationChanges, observe);
-  }, [refresh, hostReady, attempt, observe]);
+  }, [refresh, hostReady, attempt, observe, connectionId]);
   return { error, dismiss: () => setError(null), retry: () => setAttempt(value => value + 1) };
 }
 

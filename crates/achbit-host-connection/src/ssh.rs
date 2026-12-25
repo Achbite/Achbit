@@ -64,9 +64,37 @@ pub struct SshResolvedTarget {
     pub endpoint: String,
 }
 
+impl SshResolvedTarget {
+    /// A running window and its credentials belong to the original account.
+    pub fn verify_destination(&self, user: Option<&str>, endpoint: Option<&str>) -> io::Result<()> {
+        if user != Some(self.user.as_str()) || endpoint != Some(self.endpoint.as_str()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SSH user, host or port changed. Open a new SSH connection to verify the destination.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn command(&self, target: &SshTarget, interactive: bool) -> Command {
+        // Retain alias-specific config but pin both children to the verified destination.
+        let mut command = target.command(interactive);
+        // OpenSSH expands HostName again, including the % in an IPv6 zone ID.
+        command
+            .arg("-o")
+            .arg(format!("HostName={}", self.hostname.replace('%', "%%")));
+        command.arg("-l").arg(&self.user);
+        if target.port.is_none() {
+            command.arg("-p").arg(self.port.to_string());
+        }
+        command
+    }
+}
+
 /// The GUI owns the prompt and credential lifetime. SSH only knows an askpass
 /// endpoint and a per-attempt token, never a password in argv or its environment.
 pub struct SshAuthentication {
+    pub allow_prompt: bool,
     pub helper: PathBuf,
     pub address: SocketAddr,
     pub token: String,
@@ -232,10 +260,6 @@ impl SshTarget {
     }
 
     /// Ask OpenSSH for the effective destination, including Host aliases and ports.
-    pub fn endpoint_label(&self) -> io::Result<String> {
-        Ok(self.resolve()?.endpoint)
-    }
-
     pub fn resolve(&self) -> io::Result<SshResolvedTarget> {
         self.validate()?;
         let output = self
@@ -343,9 +367,45 @@ pub struct SshGuiConnection {
     log_path: PathBuf,
 }
 
+/// Only recover an established connection. The window owns the wait so closing
+/// it can interrupt backoff without starting another OpenSSH process.
+pub fn reconnect<T>(
+    mut wait_while_open: impl FnMut(Duration) -> bool,
+    mut attach: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let mut delays = [0, 5, 5, 10, 10].into_iter().peekable();
+    while let Some(seconds) = delays.next() {
+        if !wait_while_open(Duration::from_secs(seconds)) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "SSH window closed",
+            ));
+        }
+        match attach() {
+            Ok(connection) => return Ok(connection),
+            Err(error)
+                if delays.peek().is_none()
+                    || matches!(
+                        error.kind(),
+                        io::ErrorKind::PermissionDenied
+                            | io::ErrorKind::Interrupted
+                            | io::ErrorKind::InvalidInput
+                            | io::ErrorKind::InvalidData
+                            | io::ErrorKind::NotFound
+                    ) =>
+            {
+                return Err(error)
+            }
+            Err(_) => continue,
+        }
+    }
+    unreachable!("the final attempt always returns its result")
+}
+
 impl SshGuiConnection {
     pub fn connect(
         target: &SshTarget,
+        resolved: &SshResolvedTarget,
         local_port: u16,
         ui_token: &str,
         log_path: &Path,
@@ -357,14 +417,14 @@ impl SshGuiConnection {
         }
         // Network establishment retains OpenSSH's 10-second timeout. A bounded
         // larger overall budget gives the user time to answer native prompts.
-        let deadline =
-            Instant::now() + Duration::from_secs(if authentication.is_some() { 300 } else { 30 });
+        let interactive = authentication.is_some_and(|auth| auth.allow_prompt);
+        let deadline = Instant::now() + Duration::from_secs(if interactive { 300 } else { 30 });
         let log = OpenOptions::new()
             .create(true)
             .truncate(true)
             .write(true)
             .open(log_path)?;
-        let mut command = target.command(authentication.is_some());
+        let mut command = resolved.command(target, authentication.is_some());
         if let Some(auth) = authentication {
             auth.configure(&mut command, "bridge");
         }
@@ -443,7 +503,7 @@ impl SshGuiConnection {
         };
         let result = (|| {
             let remote = connection.receipt.proxy_address()?;
-            let mut command = target.command(authentication.is_some());
+            let mut command = resolved.command(target, authentication.is_some());
             if let Some(auth) = authentication {
                 auth.configure(&mut command, "tunnel");
             }
@@ -474,7 +534,8 @@ impl SshGuiConnection {
                             serde_json::from_value(response["data"].clone())
                                 .map_err(io::Error::other)?;
                         if response["ok"] != true || actual != connection.receipt.proxy {
-                            return Err(io::Error::other(
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
                                 "SSH forwarded GUI service identity differs from its receipt",
                             ));
                         }
@@ -538,6 +599,121 @@ fn with_log(error: io::Error, path: &Path) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnect_stops_at_the_first_verified_connection() {
+        let mut attempts = 0;
+        let result = reconnect(
+            |_| true,
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(io::ErrorKind::ConnectionReset.into())
+                } else {
+                    Ok(attempts)
+                }
+            },
+        );
+        assert_eq!(result.unwrap(), 3);
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn reconnect_exhausts_one_schedule_and_preserves_the_last_error() {
+        let mut delays = Vec::new();
+        let mut attempts = 0;
+        let result = reconnect(
+            |delay| {
+                delays.push(delay.as_secs());
+                true
+            },
+            || {
+                attempts += 1;
+                Err::<(), _>(io::Error::other(format!("attach {attempts}")))
+            },
+        );
+        assert_eq!(result.unwrap_err().to_string(), "attach 5");
+        assert_eq!(delays, [0, 5, 5, 10, 10]);
+    }
+
+    #[test]
+    fn reconnect_stops_for_shutdown_authentication_and_identity_errors() {
+        use io::ErrorKind::*;
+        for kind in [
+            ConnectionRefused,
+            PermissionDenied,
+            InvalidData,
+            Interrupted,
+        ] {
+            let mut attempts = 0;
+            let result = reconnect(
+                |delay| delay.is_zero(),
+                || {
+                    attempts += 1;
+                    Err::<(), _>(kind.into())
+                },
+            );
+            assert_eq!(attempts, 1);
+            assert_eq!(
+                result.unwrap_err().kind(),
+                if kind == ConnectionRefused {
+                    Interrupted
+                } else {
+                    kind
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn window_rejects_a_changed_alias_and_pins_both_commands() {
+        let target = SshTarget {
+            destination: "lab".into(),
+            port: None,
+            identity_file: None,
+            config_file: None,
+            cli_path: "achbit-cli".into(),
+            user_root: None,
+            remote_shell: SshRemoteShell::Posix,
+        };
+        let resolved = SshResolvedTarget {
+            hostname: "first.invalid".into(),
+            user: "alpha".into(),
+            port: 2222,
+            endpoint: "first.invalid:2222".into(),
+            identity_files: vec![],
+        };
+        resolved
+            .verify_destination(Some("alpha"), Some("first.invalid:2222"))
+            .unwrap();
+        for (user, endpoint) in [
+            ("beta", "first.invalid:2222"),
+            ("alpha", "second.invalid:2222"),
+            ("alpha", "first.invalid:22"),
+        ] {
+            let error = resolved
+                .verify_destination(Some(user), Some(endpoint))
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
+        for interactive in [true, false] {
+            let command = resolved.command(&target, interactive);
+            let args = command
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect::<Vec<_>>();
+            assert!(args.ends_with(&["-o", "HostName=first.invalid", "-l", "alpha", "-p", "2222"]));
+        }
+        let scoped = SshResolvedTarget {
+            hostname: "fe80::1%en0".into(),
+            endpoint: "[fe80::1%en0]:2222".into(),
+            ..resolved
+        };
+        assert!(scoped
+            .command(&target, false)
+            .get_args()
+            .any(|arg| arg == "HostName=fe80::1%%en0"));
+    }
 
     #[test]
     fn connection_label_uses_effective_ssh_host_and_port() {

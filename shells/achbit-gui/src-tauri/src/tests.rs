@@ -47,6 +47,7 @@ fn retry_only_requires_ports_for_processes_it_will_start() {
         daemon_port: daemon.local_addr().unwrap().port().to_string(),
         ssh: None,
         ssh_endpoint: None,
+        ssh_user: None,
     };
     let occupied_proxy = admit_private_host_ports(&target, true).unwrap_err();
     assert_eq!(occupied_proxy.code, "host_startup_port_in_use");

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Current build entrypoint and publisher behavior with disposable compiler outputs."""
 from contextlib import ExitStack
+import hashlib
 import importlib.util
 import json
 import os
@@ -283,7 +284,7 @@ class ProgramCleanupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='achbit-clean-dry-run-') as directory:
             root = Path(directory)
             (root / 'scripts').mkdir()
-            for name in ('clean-caches.sh', 'package-runtime.py', 'macos_signing.py', 'computer_use_package.py',
+            for name in ('clean-caches.sh', 'package-runtime.py', 'gui_assets.py', 'macos_signing.py', 'computer_use_package.py',
                          'windows_signing.py', 'version.py'):
                 shutil.copy2(ROOT / 'scripts' / name, root / 'scripts' / name)
             write(root, 'bin/macos-arm64/achbit-cli', b'program')
@@ -347,6 +348,10 @@ class SharedResourcesTests(unittest.TestCase):
 
             public.update({f'plugins/{name}': body for name, body in guidance.items()})
             self.assertEqual(files(destination / 'docs'), public)
+            development = Path(directory) / 'development'
+            subprocess.run([sys.executable, '-I', '-S', '-B', ROOT / 'scripts/package-runtime.py', 'guides',
+                            root, development], check=True)
+            self.assertEqual(files(development), {f'docs/{name}': body for name, body in public.items()})
             guide = (destination / 'docs/distribution.md').read_text().splitlines()
             for heading in ('## English', '## 简体中文'):
                 self.assertIn(heading, guide)
@@ -354,6 +359,81 @@ class SharedResourcesTests(unittest.TestCase):
             self.assertEqual((destination / 'licenses/documents/THIRD_PARTY_NOTICES.md').read_bytes(), b'Native renderer notices')
             self.assertEqual((destination / 'session-core/dist/index.js').read_bytes(), b'export {};')
             self.assertFalse((destination / 'session-core/dist/debug').exists())
+
+    def test_headless_elf_rejects_wrong_cpu_and_incompatible_glibc(self):
+        header = 'Machine: AArch64\n'
+        with patch.object(subprocess, 'check_output') as readelf:
+            readelf.return_value = header + 'GLIBC_2.9 GLIBC_2.28'
+            package.check_cli_elf(Path('kernel'), 'aarch64')
+            with self.assertRaisesRegex(ValueError, 'x86_64'):
+                package.check_cli_elf(Path('kernel'), 'x86_64')
+            for symbols in ('', 'GLIBC_2.28 GLIBC_2.29', 'GLIBC_2.35'):
+                readelf.return_value = header + symbols
+                with self.assertRaisesRegex(ValueError, 'glibc'):
+                    package.check_cli_elf(Path('kernel'), 'aarch64')
+
+    @unittest.skipUnless(sys.platform == 'linux', 'exercise the Linux ELF loader')
+    def test_headless_archive_checks_prerequisites_before_creating_state(self):
+        with tempfile.TemporaryDirectory(prefix='achbit cli ') as scratch:
+            root = Path(scratch)
+            native = root / 'native'
+            native.mkdir()
+            # Link only _exit, avoiding a dependency on the builder's startup symbol versions.
+            subprocess.run(['cc', '-x', 'c', '-nostartfiles', '-', '-o', native / 'probe'],
+                           input=b'#include <unistd.h>\nvoid _start(void) { _exit(0); }', check=True)
+            for program in [*package.HOST_PROGRAMS, 'Achbit', 'achbit-tui', 'node']:
+                shutil.copyfile(native / 'probe', native / program)
+            for name in ('session-core', 'protocol'):
+                write(root, f'userspace/{name}/package.json', json.dumps({
+                    'name': '@achbit/' + name, 'version': '1', 'type': 'module',
+                    'main': './dist/index.js', 'license': 'MIT'}).encode())
+                write(root, f'userspace/{name}/dist/index.js', b'export {};')
+            write(root, 'userspace/session-core/dist/sessionServiceBridge.js', b'export {};')
+            write(root, 'userspace/session-core/dist/debug/demo.js', b'no')
+            write(root, 'userspace/protocol/src/bundledSkills.json', b'{}')
+            for directory in ('docs/product', 'docs/plugins', 'skills/achbit-documents/licenses'):
+                write(root, directory + '/notice', b'test')
+            for name in ('LICENSE', 'docs/distribution.md', 'skills/achbit-documents/THIRD_PARTY_NOTICES.md',
+                         'scripts/installers/linux-cli.sh', 'scripts/installers/linux-cli.md'):
+                write(root, name, (ROOT / name).read_bytes())
+            with patch.object(package, 'build_version', return_value='1.2.3'):
+                package.linux_cli(root, native, root / 'out', os.uname().machine)
+            archive, = (root / 'out').glob('*.tar.xz')
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            self.assertEqual(archive.with_suffix('.xz.sha256').read_text(), f'{digest}  {archive.name}\n')
+            with tarfile.open(archive) as bundle:
+                for member in bundle:
+                    self.assertTrue(member.isdir() or member.isfile())
+                    self.assertFalse(Path(member.name).is_absolute())
+                    self.assertNotIn('..', Path(member.name).parts)
+                    bundle.extract(member, root)
+            folder = root / archive.name.removesuffix('.tar.xz')
+            names = {p.name for p in folder.iterdir()}
+            self.assertEqual(names, {'achbit-cli', 'achbit-cli.bin', 'achbit-kernel', 'achbit-first-party-provider',
+                                     'achbit-host-web', 'README.md', 'session-core', 'node_modules', 'docs', 'licenses', 'LICENSE'})
+            self.assertFalse((folder / 'session-core/dist/debug').exists())
+            state = root / 'unused'
+            def run(node, *args):
+                return subprocess.run([folder / 'achbit-cli', *args], cwd=root, text=True, capture_output=True,
+                                      env={'ACHBIT_NODE': str(node), 'ACHBIT_USER_ROOT': str(state), 'PATH': os.environ['PATH']})
+            old = root / 'old node'
+            old.write_text('#!/bin/sh\necho v18.20.0\n')
+            old.chmod(0o755)
+            for node in (root / 'missing', old):
+                for args in (['--check-env'], ['status']):
+                    failure = run(node, *args)
+                    self.assertNotEqual(failure.returncode, 0)
+                    self.assertIn('ACHBIT_NODE', failure.stderr)
+            checked = run(shutil.which('node'), '--check-env')
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            self.assertIn('glibc', checked.stdout)
+            (folder / 'achbit-host-web').unlink()
+            self.assertNotEqual(run(shutil.which('node'), '--check-env').returncode, 0)
+            self.assertFalse(state.exists())
+            (root / 'userspace/session-core/dist/sessionServiceBridge.js').unlink()
+            with patch.object(package, 'build_version', return_value='1.2.3'), self.assertRaisesRegex(ValueError, 'sessionServiceBridge'):
+                package.linux_cli(root, native, root / 'out', os.uname().machine)
+            self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), digest)
 
     def test_gui_business_assets_are_shared_and_only_debug_attaches_diagnostics(self):
         with tempfile.TemporaryDirectory(prefix='achbit-gui-parity-') as directory:
@@ -987,6 +1067,7 @@ name=Path(__file__).name
 with (root/'calls.jsonl').open('a') as log:
     log.write(json.dumps({'name':name,'argv':sys.argv[1:],'tauriConfig':os.environ.get('TAURI_CONFIG')})+'\n')
 if name=='uname': print('Darwin' if sys.argv[1]=='-s' else 'arm64')
+if name=='node' and sys.argv[1:]==['--version']: print(os.environ.get('STUB_NODE_VERSION','v22.12.0'))
 if name=='xcrun' and sys.argv[1]=='clang' and '-o' in sys.argv:
     output=Path(sys.argv[sys.argv.index('-o')+1]); output.write_text('#!/bin/sh\nexit 0\n'); output.chmod(0o755)
 if name=='package-runtime.py' and sys.argv[1]=='assemble':
@@ -1008,6 +1089,17 @@ if name=='package-runtime.py' and sys.argv[1]=='assemble':
                 'ACHBIT_MACOS_CARGO_TARGET_DIR': str(root / 'target'),
             }
             environment.pop('TAURI_CONFIG', None)
+            for version, supported in [('v20.18.9', False), ('v20.19.0', True), ('v21.7.0', False),
+                                       ('v22.11.1', False), ('v22.12.0', True), ('v23.0.0', True), ('?', False)]:
+                with self.subTest(version=version):
+                    preflight = subprocess.run(
+                        ['/bin/bash', str(root / 'scripts/package-macos.sh'), '--check'],
+                        cwd=root, env={**environment, 'STUB_NODE_VERSION': version},
+                        text=True, capture_output=True, timeout=20,
+                    )
+                    self.assertEqual(preflight.returncode == 0, supported, preflight.stderr)
+                    if not supported:
+                        self.assertIn('ACHBIT_MACOS_NODE_BIN', preflight.stderr)
             packages = ['-p', 'achbit-kernel-daemon', '-p', 'achbit-first-party-tools',
                         '-p', 'achbit-host-web', '-p', 'achbit-cli', '-p', 'achbit-tui',
                         '-p', 'achbit-computer-use']
@@ -1817,12 +1909,18 @@ class InstallerTests(unittest.TestCase):
                 guards.append(instruction)
             elif instruction == '${EndIf}':
                 guards.pop()
-            elif instruction.startswith(('ExecWait ', 'System::Call ', 'DeleteRegKey ', 'Delete ', 'RMDir ', '!include ')):
+            elif instruction.startswith(('ExecWait ', 'System::Call ', 'DeleteRegKey ', 'DeleteRegValue ', 'Delete ', 'RMDir ', '!include ')):
                 group = shared if '${If} $R7 == $INSTDIR' in guards else local
                 group.append(instruction)
         self.assertEqual(local, ['!include "${UNINSTALL_FILES}"', 'Delete "$INSTDIR\\Uninstall.exe"', 'RMDir "$INSTDIR"'])
         self.assertTrue(any('--workspace-sandbox-reset' in instruction for instruction in shared))
         self.assertTrue(any('windows-environment.ps1' in instruction for instruction in shared))
+        # A portable package can still own a PATH entry under Software\Achbit\PortableCommandPath.
+        self.assertEqual([line for line in shared if line.startswith('DeleteReg') and r'"Software\Achbit' in line], [
+            r'DeleteRegValue HKCU "Software\Achbit" "InstallDir"',
+            r'DeleteRegValue HKCU "Software\Achbit" "CommandPath"',
+            r'DeleteRegKey /ifempty HKCU "Software\Achbit"',
+        ])
 
     def test_macos_payload_installs_cli_against_the_same_app_resources(self):
         with tempfile.TemporaryDirectory(prefix='achbit-pkg-') as directory:

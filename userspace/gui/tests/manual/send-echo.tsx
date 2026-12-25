@@ -7,6 +7,7 @@ import AchbitWorkbenchLayout from '../../src/achbit-gui/layout/AchbitWorkbenchLa
 import { ConversationDisplayProvider } from '../../src/components/local-agent/ConversationDisplayProvider';
 import { UiPluginsProvider } from '../../src/ui-plugins/UiPlugins';
 import { useLocalAgentStore as store } from '../../src/state/localAgentStore';
+import { installProductUpdateMonitor } from '../../src/services/productUpdates';
 import { useSettingsStore } from '../../src/state/settingsStore';
 import { installPaletteDefaults } from '../../src/theme/palette';
 import { InteractionPreview } from './InteractionPreview';
@@ -65,6 +66,7 @@ function message(commandId: string, text: string, messageId = `server:${++serial
     timeline: [...p.timeline, { kind: 'message', sequence, timelineId: 'row:' + messageId, messageId }] };
 }
 if (scenario !== 'new') message('command:old', '同一句话');
+if (scenario === 'opening') p = { ...p, run: { ...run, status: 'completed' } };
 if (scenario === 'reading-rail') {
   for (let i=0;i<16;i++) message('command:turn:'+i, '阅读位置 '+i);
 }
@@ -97,7 +99,7 @@ function setApproval(phase: 'automatic' | 'human', decision?: 'question' | 'plan
   return store.getState().refresh();
 }
 store.setState({ sessionId: created ? id : null, projection: created ? p : null, profiles: [profile],
-  selectedProfileId: profile.id, defaultProfileId: profile.id, runtimeReady: true, profileRead: { phase: 'ready' },
+  selectedProfileId: profile.id, defaultProfileId: profile.id, runtimeReady: true, profileRead: { phase: scenario === 'opening' ? 'loading' : 'ready' },
   catalogStatus: 'ready', catalog: pluginTip ? { sessions: [], projects: [] } : catalog(), welcomeIndex: 0 });
 if(memberBenchmark) store.getState().observeHistory('ready');
 function gate() { let release!: () => void; const promise = new Promise<void>(done => { release = done; }); return { release, promise }; }
@@ -302,6 +304,18 @@ window.fetch = async (input, init) => {
   throw Error('unexpected fixture route: ' + path);
 };
 Object.assign(window, { echoFixture: {
+  installProductUpdateMonitor,
+  readMarker: () => store.getState().readRunMarkers[id] ?? null,
+  finishRun(runId: string) {
+    p = { ...p, revision: p.revision + 1, run: { ...run, runId, status: 'completed' } };
+    store.setState({ projection: p });
+  },
+  profilePhase(phase: 'error' | 'ready') {
+    store.setState({ profileRead: phase === 'ready' ? { phase } : { phase, message: 'profile_read_failed' } });
+  },
+  navigationDensity(density: 'compact' | 'comfortable') {
+    useSettingsStore.setState(({effectiveSettings}) => ({effectiveSettings: {...effectiveSettings, 'gui.navigationDensity':density}}));
+  },
   settingsReady() { useSettingsStore.setState({ storePath: '/fixture/settings.json' }); },
   disabledPlugins: () => useSettingsStore.getState().userSettings['plugins.disabled'],
   create: createGate.release,

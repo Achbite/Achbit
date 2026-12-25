@@ -8,7 +8,7 @@ import {
 import { useSettingsStore } from '../settingsStore';
 import { normalizeUiLanguage } from '../../i18n';
 import { retiredDraftSkillNotice } from '../../pluginLocalization';
-import { pastedTextTitle, type PastedTextInput } from '../../services/pastedText';
+import { pastedTextTitle, shouldUploadMessageText, type PastedTextInput } from '../../services/pastedText';
 import { resourceFilename } from '../../components/local-agent/resourceLinks';
 import type { LocalInput } from '../localInputs';
 import { supportsNativeFileInput } from '../../services/modelFileInput';
@@ -72,7 +72,8 @@ export function createMessageSubmission(context: DraftView, cache: ProjectionCac
     // Do not mistake an earlier send awaiting publication for an idle Session.
     if (!initial.submitting && (!initial.sessionId || !commands.pendingInput(initial.sessionId)) && idleForEcho(initial)) showLocal();
     try {
-      if (filesystemPaths.length + pastedTexts.length + pastedImages.length + (retained.filesystemReferences?.length ?? 0) > 8) throw new Error('message_filesystem_reference_limit');
+      shouldUploadMessageText(text, filesystemPaths.length + pastedTexts.length + pastedImages.length
+        + (retained.filesystemReferences?.length ?? 0));
       if (pluginSelections.length || retained.guidanceReferences?.length) {
         const notice = retiredDraftSkillNotice(get().pluginCatalog, pluginSelections, retained.guidanceReferences,
           normalizeUiLanguage(useSettingsStore.getState().effectiveSettings['workbench.language']));

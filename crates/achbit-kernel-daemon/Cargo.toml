@@ -41,14 +41,12 @@ gif = "0.13"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+ring = "0.17"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 rusqlite = { workspace = true, features = ["hooks"] }
 tokio = { workspace = true, features = ["test-util"] }
-
-[target.'cfg(unix)'.dev-dependencies]
-ring = "0.17"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
@@ -56,7 +54,6 @@ keyring = { version = "3.6.3", default-features = false, features = ["windows-na
 windows-sys = { version = "0.61.2", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_System_Com", "Win32_UI_Shell"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-ring = "0.17"
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
 security-framework = "3"
 

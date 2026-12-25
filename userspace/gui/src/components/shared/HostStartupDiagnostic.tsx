@@ -1,9 +1,14 @@
-import { DisclosureSummary } from '../../ui-components';
+import { Button, DisclosureSummary } from '../../ui-components';
 import type { HostStartupStatusV1 } from '../../services/runtimeAdapter';
 import { t, type UiLanguage } from '../../i18n';
 import './hostStartupDiagnostic.css';
 
 export function HostStartupDiagnostic({ status, workspaceError, runtimeError, language, onRetry, busy = false }: { status: HostStartupStatusV1 | null; workspaceError?: string | null; runtimeError?: string | null; language: UiLanguage; onRetry?: () => void; busy?: boolean }) {
+  if (status?.phase === 'starting' && status.code === 'host_ssh_reconnecting') {
+    return <div className="host-startup-diagnostic host-startup-diagnostic--reconnecting" role="status">
+      {t(language, 'achbitGui.ssh.reconnecting')}
+    </div>;
+  }
   const failedStatus = status && ['failed', 'blocked'].includes(status.phase) ? status : null;
   const ssh = failedStatus?.stage === 'ssh';
   const disconnected = failedStatus?.code === 'host_ssh_disconnected';
@@ -20,6 +25,8 @@ export function HostStartupDiagnostic({ status, workspaceError, runtimeError, la
     {failedStatus?.diagnosticRef && <div className="host-startup-diagnostic__log">
       <span>{t(language, 'host.startup.log')}</span><code>{failedStatus.diagnosticRef}</code>
     </div>}
-    {failedStatus && onRetry && <button type="button" className="settings-button" disabled={busy} onClick={onRetry}>{t(language, busy ? 'achbitGui.statusAction.starting' : 'achbitGui.statusAction.retry')}</button>}
+    {failedStatus && onRetry && <Button variant="primary" disabled={busy} onClick={onRetry}>
+      {t(language, busy ? 'achbitGui.statusAction.starting' : disconnected ? 'achbitGui.ssh.reconnect' : 'achbitGui.statusAction.retry')}
+    </Button>}
   </section>;
 }

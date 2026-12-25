@@ -224,7 +224,12 @@ async fn exchange(
     credential_from_token(checked_json(response).await?, None)
 }
 
-fn write_credential(gui: &mut GuiState, id: &str, credential: &Credential) -> Result<(), String> {
+fn write_credential(
+    gui: &mut GuiState,
+    id: &str,
+    credential: &Credential,
+    destination: credential_vault::Storage,
+) -> Result<(), String> {
     let mut next = model_connections::document(gui)?;
     let item = next["connections"]
         .as_array_mut()
@@ -243,7 +248,7 @@ fn write_credential(gui: &mut GuiState, id: &str, credential: &Credential) -> Re
     item["credentialRef"] = json!(format!("local-secret:{key}"));
     let value = serde_json::to_string(credential)
         .map_err(|_| "Could not save the authorization credentials.")?;
-    model_connections::store(gui, next, Some([(key, Some(value))].into()))
+    model_connections::store_in(gui, next, [(key, Some(value))].into(), Some(destination))
 }
 
 fn current_grant(gui: &GuiState, bound: &ModelConnection) -> Result<Credential, String> {
@@ -300,7 +305,13 @@ fn finish_refresh(
         failure.message
     })?;
     let refreshed = credential_from_token(token, Some(previous))?;
-    write_credential(gui, &bound.id, &refreshed)?;
+    let key = bound
+        .credential_ref
+        .as_deref()
+        .and_then(local_secret_ref_key)
+        .ok_or("Missing connection credential reference.")?;
+    let destination = credential_vault::Storage::for_refresh(&gui.paths, key)?;
+    write_credential(gui, &bound.id, &refreshed, destination)?;
     Ok(refreshed)
 }
 
@@ -440,17 +451,20 @@ impl StartFailure {
 }
 
 async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, StartFailure> {
-    let labels = {
+    if !matches!(input.method.as_str(), "browser" | "deviceCode") {
+        return Err("Invalid sign-in method.".into());
+    }
+    let (labels, destination) = {
         let gui = state.gui.lock().expect("gui state");
         let connection = model_connections::connection(&gui, &input.connection_id)?;
         if connection.adapter_id != "openai-codex" {
             return Err("This connection does not support subscription sign-in.".into());
         }
-        host_labels::for_settings(&gui.user_settings)
+        (
+            host_labels::for_settings(&gui.user_settings),
+            credential_vault::Storage::for_login(&gui.paths)?,
+        )
     };
-    if !matches!(input.method.as_str(), "browser" | "deviceCode") {
-        return Err("Invalid sign-in method.".into());
-    }
     state
         .model_auth
         .cancel_connection(&input.connection_id)
@@ -618,6 +632,7 @@ async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, Start
                         &mut gui.lock().expect("gui state"),
                         &task_flow.connection_id,
                         &credential,
+                        destination,
                     )
                 });
                 match result {

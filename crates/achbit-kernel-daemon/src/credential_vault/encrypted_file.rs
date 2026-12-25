@@ -1,10 +1,10 @@
-//! macOS stores sealed values with the configuration and the instance key in its data directory.
+//! Sealed values live with the configuration and the instance key in the Host data directory.
 use super::{remove_file, sync_directory, HostPaths, Item};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use sha2::{Digest, Sha256};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
@@ -38,7 +38,7 @@ fn read_key(path: &Path) -> io::Result<[u8; KEY_BYTES]> {
             "Invalid local credential key file format.",
         ));
     }
-    if metadata.permissions().mode() & 0o077 != 0 {
+    if metadata.permissions().mode() & 0o077 != 0 || metadata.uid() != unsafe { libc::geteuid() } {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Only the current user may read or write the local credential key file.",
@@ -89,6 +89,14 @@ fn encryption_key(paths: &HostPaths, create: bool) -> Result<LessSafeKey, String
         .map_err(|_| "Failed to load local credential key.".into())
 }
 
+fn check_directory(dir: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        return Err("Use a private credential directory owned by this user (0700).".into());
+    }
+    Ok(())
+}
+
 pub(super) fn write(paths: &HostPaths, item: &Item, value: &str) -> Result<(), String> {
     let dir = value_directory(paths);
     DirBuilder::new()
@@ -96,6 +104,7 @@ pub(super) fn write(paths: &HostPaths, item: &Item, value: &str) -> Result<(), S
         .mode(0o700)
         .create(&dir)
         .map_err(|e| e.to_string())?;
+    check_directory(&dir)?;
     let key = encryption_key(paths, true)?;
     let mut nonce = [0; NONCE_LEN];
     getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
@@ -119,7 +128,18 @@ pub(super) fn write(paths: &HostPaths, item: &Item, value: &str) -> Result<(), S
 }
 
 pub(super) fn read(paths: &HostPaths, item: &Item) -> Result<String, String> {
-    let mut bytes = fs::read(value_path(paths, item))
+    check_directory(&value_directory(paths))?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(value_path(paths, item))
+        .map_err(|e| format!("Failed to open encrypted credential file: {e}"))?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        return Err("Use a private credential file owned by this user (0600).".into());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
         .map_err(|e| format!("Failed to read encrypted credential file: {e}"))?;
     let (nonce, sealed) = bytes
         .split_at_mut_checked(NONCE_LEN)
@@ -137,6 +157,11 @@ pub(super) fn read(paths: &HostPaths, item: &Item) -> Result<String, String> {
 }
 
 pub(super) fn remove(paths: &HostPaths, item: &Item) -> Result<(), String> {
+    let dir = value_directory(paths);
+    if !dir.try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    check_directory(&dir)?;
     remove_file(&value_path(paths, item))
 }
 
@@ -271,6 +296,7 @@ mod tests {
             .unwrap_err()
             .contains("decryption failed"));
         fs::write(&file, &original).unwrap();
+        write(&paths, &other, "second").unwrap();
         fs::write(value_path(&paths, &other), &original).unwrap();
         assert!(
             read(&paths, &other).is_err(),

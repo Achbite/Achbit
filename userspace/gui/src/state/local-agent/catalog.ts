@@ -177,7 +177,10 @@ export function createCatalog(store: CatalogOwner, cache: ProjectionCache) {
       }
       if (!catalogActivity.writes) deletionSelection = undefined;
       if (retired.size) {
-        const inputs = get().localInputs;
+        const { localInputs: inputs, readRunMarkers } = get();
+        // An absent row may be archived. A new creation time confirms a different Session.
+        const reads = retainReadRuns(readRunMarkers, id => !retired.has(id) || !now.has(id));
+        if (reads !== readRunMarkers) set({ readRunMarkers: reads });
         const localInputs = inputs.filter(input => input.sessionId === null || !retired.has(input.sessionId));
         if (inputs.length !== localInputs.length) set({ localInputs });
       }
@@ -324,10 +327,12 @@ export function createCatalog(store: CatalogOwner, cache: ProjectionCache) {
       }
       await mutateCatalog(() => deleteSessionRequest(sessionId, undefined,
         source === 'retryCleanup' ? undefined : inactivePreview, source === 'archived' ? undefined : source));
+      const listed = get().catalog.sessions.find(item => item.id === sessionId);
+      if (listed && listed.createdAt !== catalog.sessions.find(item => item.id === sessionId)?.createdAt) return;
       set(state => Object.hasOwn(state.readRunMarkers, sessionId)
         ? { readRunMarkers: retainReadRuns(state.readRunMarkers, id => id !== sessionId) } : state);
       // Listed sessions (including removed family members) retire together on publication.
-      if (source !== 'archived' || get().catalog.sessions.some(item => item.id === sessionId)) return;
+      if (source !== 'archived' || listed) return;
       retireSession(sessionId);
       set(state => ({ localInputs: state.localInputs.filter(input => input.sessionId !== sessionId) }));
       if (get().sessionId === sessionId) get().startNewSession();

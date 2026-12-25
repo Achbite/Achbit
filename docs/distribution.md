@@ -6,7 +6,7 @@
 
 Bundled plugins start enabled. Open **Settings → Plugins** to turn off those you do not use or turn them back on later. Enabling a plugin makes it available for selection. Each operation still follows its permissions. Search for **Frontend Design**, **Backend Design**, **Code Simplification** or **Skill Creator** to find the bundled guides.
 
-Achbit provides a GUI, CLI, and TUI. All three share model settings, conversation history, and the background service. Packages include Node and the required application resources. You can run Achbit without installing a development toolchain.
+Desktop packages include the GUI, CLI, TUI and Node.js. All three interfaces share model settings, conversation history and the background service. For a Linux server, see [Linux CLI and SSH Host](#linux-cli-and-ssh-host). You can run Achbit without installing a development toolchain.
 
 ### macOS
 
@@ -18,7 +18,7 @@ For the portable archive, use `./Achbit-CLI.command path install --shell zsh` fr
 
 For the portable archive, open `Achbit.app`, `Achbit-CLI.command`, or `Achbit-TUI.command`. Keep their relative locations when moving the package. User files are stored separately, as listed below.
 
-The macOS TUI uses the effective GUI selection under **Appearance → Font details → Terminal and code**. Double-clicking `Achbit-TUI.command` reuses an open Terminal window. Its dedicated tab closes after the shell exits successfully. When the `.command` launcher is run from an existing terminal, it restores that tab's original font and title on exit. The installed `achbit-tui` command opens a dedicated window and closes it on normal exit. Windows containing other tabs or processes are retained. Failed launches and nonzero exits leave the diagnostic window open. Other terminal windows and their defaults are unchanged.
+The macOS TUI uses the effective GUI selection under **Appearance → Advanced font settings → Terminal and code**. Double-clicking `Achbit-TUI.command` reuses an open Terminal window. Its dedicated tab closes after the shell exits successfully. When the `.command` launcher is run from an existing terminal, it restores that tab's original font and title on exit. The installed `achbit-tui` command opens a dedicated window and closes it on normal exit. Windows containing other tabs or processes are retained. Failed launches and nonzero exits leave the diagnostic window open. Other terminal windows and their defaults are unchanged.
 
 Use `/font` to inspect the four bundled fonts and the system default, `/font compact` to change the current window, or `/font follow` to reload the GUI selection. Bundled terminal fonts preserve one cell for Latin characters and two for CJK characters. Custom terminal fonts must be monospaced. First launch may request permission to control Terminal; denial is reported. Launch diagnostics distinguish font preparation, window creation, font application, and the first TUI frame. `achbit-tui --in-place`, pipes, help, and `--smoke` use the current terminal without opening another window. See [Reading and appearance](product/operations.md#reading-and-appearance).
 
@@ -41,6 +41,24 @@ The Windows TUI opens a dedicated console and uses the GUI's terminal font and c
 ### Linux
 
 For automatic updates, download the `.AppImage` for your architecture, place it in a directory writable by your user, make it executable, and run it. Add `--cli` or `--tui` for terminal entrypoints. The tar.gz archive provides `Achbit`, `achbit-cli`, and `achbit-tui` and is updated by manual replacement. The desktop environment still needs GTK, WebKitGTK, and ALSA (`libasound2`, for completion sounds). AppImage contains the application update unit, not a complete set of system desktop libraries. See [Execution environments](product/execution-environments.md) for workspace shell requirements.
+
+### Linux CLI and SSH Host
+
+For a server without a desktop, use the minimal archive. It includes the CLI and Host. Supply Node.js separately. For the GUI or full-screen TUI, choose a [desktop package](#linux).
+
+1. Run `uname -m` on the server. On [GitHub Releases](https://github.com/Achbite/Achbit/releases), choose `Achbit-CLI-<version>-linux-x64-minimal.tar.xz` for `x86_64` or `Achbit-CLI-<version>-linux-arm64-minimal.tar.xz` for `aarch64`. Download the matching `.tar.xz.sha256` file alongside it.
+2. In the download directory, run `sha256sum -c` followed by the name of the `.sha256` file. Once it reports `OK`, extract the entire archive and keep its contents together.
+3. As the SSH user, run `./achbit-cli --check-env` in the extracted directory. You need glibc 2.28+ with libm and ldd, `libgcc_s.so.1`, `libdbus-1.so.3`, `/bin/sh`, coreutils and Node.js 20+ with JSON import attributes (20.10+ on the 20.x line, 22 recommended). If a non-interactive SSH shell cannot find Node.js, set `ACHBIT_NODE` to its absolute path in that environment. Workspace sandbox commands also need Bubblewrap and user namespaces.
+4. Allow local TCP forwarding to the server's loopback interface. From the computer with the desktop package, substitute your SSH host and remote launcher path in these commands.
+
+```sh
+ssh devbox /opt/achbit/achbit-cli --check-env
+achbit-cli ssh connect --host devbox --remote-cli /opt/achbit/achbit-cli --wait
+```
+
+If Secret Service is unavailable, choose how the SSH Host stores new credentials. On a trusted server run `./achbit-cli auth storage file` to remember them. The encryption key and encrypted files both live under your server account. For memory only, connect the GUI first or run `./achbit-cli start-host`, then use `./achbit-cli auth storage ephemeral`. A Host restart clears memory credentials. You can now add an API key in the connected GUI or run `./achbit-cli auth login openai-codex device` and enter the one-time code in your local browser. See [SSH sign-in](product/model-services.md#sign-in-over-ssh-on-linux).
+
+[Optional PATH registration](#terminal-command-registration) adds `achbit` and `achbit-cli` for this package. Upgrade manually. Finish tasks, close connected clients, stop any persistent Host with `./achbit-cli stop-host`, then replace the complete program directory. Keep user data separate.
 
 ### Start or resume a conversation
 
@@ -67,7 +85,7 @@ Achbit is available as a built-in runner. For Codex CLI, DeepSeek Harness, or Pi
 - **macOS and Linux:** Registration is opt-in and applies to the selected shell. On Linux, start with `./achbit-cli path install --shell bash` from the archive or `./Achbit.AppImage --cli path install --shell bash` (substitute the actual AppImage filename). `achbit path status --shell bash` distinguishes the entry saved in that shell's profile from the PATH inherited by this process. `achbit path remove --shell bash` removes only Achbit's marked entry; open a new terminal after install or remove. Use `zsh` or `fish` for those shells instead. Wrappers in `~/.local/share/achbit/commands` may serve multiple shells and are retained on removal. Unrelated launchers and symlinked profiles are not overwritten.
 - **Windows:** Setup normally registers the commands already. With a portable package, run `.\achbit-cli.bat path install` in its extracted directory. `achbit path status` distinguishes the saved user PATH from the current process PATH. `achbit path remove` undoes an entry owned by that installation, not an unrelated manual registration. Reopen the terminal to pick up changes.
 
-Once the commands are available, try `achbit --minimal -C .` (chat), `achbit-tui --minimal -C .` (full-screen), or `achbit --minimal ask "Explain this project" -C .` (one answer). No system-wide PATH or global runtime variables are required.
+Once the commands are available, try `achbit --minimal -C .` (chat) or `achbit --minimal ask "Explain this project" -C .` (one answer). Desktop packages also provide `achbit-tui --minimal -C .` (full-screen). No system-wide PATH change is required.
 
 ### User directories
 
@@ -79,7 +97,7 @@ Once the commands are available, try `achbit --minimal -C .` (chat), `achbit-tui
 | Temporary files | `Achbit` under the system user temporary directory | `%TEMP%\Achbit` | `Achbit` under the system temporary directory |
 | Logs | `~/Library/Logs/Achbit` | `%LOCALAPPDATA%\Achbit\Logs` | `${XDG_STATE_HOME:-~/.local/state}/Achbit/log` |
 
-Within the configuration directory, `user/local/settings` stores settings and model profiles; `user/local/secrets` stores local credentials. The persistent data directory's `agent-runtime` contains conversation databases, attachments, tool records, and session work directories. Referenced previews, screenshots, and generated files remain with the session and are not disposable cache. On macOS and Windows, Chrome file tools use the session's private work directory as their root and process working directory. Relative screenshot paths resolve there. Project and attachment directories are not automatically added as roots; the upstream system temporary directory remains available.
+Within the configuration directory, `user/local/settings` stores settings and model profiles. `user/local/secrets` holds the model credential index. On macOS, restoring the encrypted credentials also requires the matching key from the data directory. Windows uses the system credential store. Linux defaults to the system keyring. Linux file storage also requires the matching `model-credentials.key` in the data directory. Memory-only credentials expire when the Host stops. Before changing storage, upgrade the CLI and Host together and back up both directories. Older Linux versions cannot read an index containing file or memory-only entries. See [model credentials](product/model-services.md#external-cli-accounts). The persistent data directory's `agent-runtime` contains conversation databases, attachments, tool records, and session work directories. Referenced previews, screenshots, and generated files remain with the session and are not disposable cache. On macOS and Windows, Chrome file tools use the session's private work directory as their root and process working directory. Relative screenshot paths resolve there. Project and attachment directories are not automatically added as roots. The upstream system temporary directory remains available.
 
 Cache contains regenerable content. macOS WebKit website storage uses the system Library location. Each shell call has its own temporary directory, removed when the call and its children finish. Save files needed later to the session work directory or an authorized project directory. GUI startup diagnostics are under `host-startup` in the log directory; a CLI-started background service writes `achbit-kernel.log`.
 
@@ -121,7 +139,7 @@ From 0.6.61, user directories, Debug data directories, environment variables, co
 
 随包插件默认启用。在**设置 → 插件**中可以按需停用或重新启用。启用后可供选择，执行操作时仍需满足相应权限。搜索**前端设计**、**后端设计**、**代码简化**或**技能创建**即可找到随包指引。
 
-Achbit 提供图形界面（GUI）、命令行（CLI）和终端界面（TUI）。三者共享模型设置、会话历史和后台服务。安装包已包含 Node 和所需资源，使用时无需安装开发工具链。
+桌面包包含图形界面（GUI）、命令行（CLI）、终端界面（TUI）和 Node.js。三个界面共享模型设置、会话历史和后台服务。Linux 服务器可选用 [Linux CLI 与 SSH Host](#linux-cli-与-ssh-host)。使用时无需安装开发工具链。
 
 ### 在 macOS 上安装
 
@@ -131,7 +149,7 @@ Apple Silicon 用户可以打开 `Achbit-<version>-macos-arm64.pkg`，为当前�
 
 使用便携包时，解压后打开 `Achbit.app`、`Achbit-CLI.command` 或 `Achbit-TUI.command`。需要注册命令时，在解压目录运行 `./Achbit-CLI.command path install --shell zsh`，然后保留该目录。移动整包时保持启动器与应用的相对位置。用户文件单独保存。查询或移除命令见[注册终端命令](#注册终端命令)。
 
-macOS 的 TUI 跟随 GUI **外观 → 字体详情 → 终端与代码** 的有效选择。双击 `Achbit-TUI.command` 会复用已打开的 Terminal 窗口，Shell 正常退出后关闭专用标签页。从现有终端运行该启动器，退出时会恢复原标签页的字体和标题。安装后的 `achbit-tui` 会打开专用窗口，正常退出时关闭。带有其他标签页或进程的窗口会保留。启动失败或退出码非零时会保留诊断窗口。其他终端的字体和默认设置不受影响。
+macOS 的 TUI 跟随 GUI **外观 → 高级字体设置 → 终端与代码** 的有效选择。双击 `Achbit-TUI.command` 会复用已打开的 Terminal 窗口，Shell 正常退出后关闭专用标签页。从现有终端运行该启动器，退出时会恢复原标签页的字体和标题。安装后的 `achbit-tui` 会打开专用窗口，正常退出时关闭。带有其他标签页或进程的窗口会保留。启动失败或退出码非零时会保留诊断窗口。其他终端的字体和默认设置不受影响。
 
 用 `/font` 查看四款随包字体和系统默认字体，`/font compact` 调整当前窗口，`/font follow` 重新应用 GUI 的选择。随包字体为拉丁字符保留一格，为中日韩字符保留两格。自定义字体须为等宽字体。首次启动可能请求控制 Terminal 的权限，拒绝后会显示相应错误。启动诊断分别记录字体准备、窗口创建、应用字体和 TUI 首帧。`achbit-tui --in-place`、管道输入、帮助和 `--smoke` 都在当前终端运行。详见[阅读与外观（英文）](product/operations.md#reading-and-appearance)。
 
@@ -154,6 +172,24 @@ Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体�
 ### 在 Linux 上安装
 
 需要自动更新时，下载与 CPU 架构匹配的 `.AppImage`，放在当前用户可写的目录，赋予执行权限后运行。加 `--cli` 或 `--tui` 可启动相应的终端界面。`tar.gz` 便携包提供 `Achbit`、`achbit-cli` 和 `achbit-tui`，可通过手动替换整包更新。桌面环境需要提供 GTK、WebKitGTK 和用于完成提示音的 ALSA（`libasound2`）。工作区 Shell 的要求见[执行环境（英文）](product/execution-environments.md)。
+
+### Linux CLI 与 SSH Host
+
+没有桌面环境的服务器可使用精简包，内含 CLI 和 Host，需另备 Node.js。需要图形界面或全屏 TUI 时，请选择[桌面包](#在-linux-上安装)。
+
+1. 在服务器执行 `uname -m`。到 [GitHub Releases](https://github.com/Achbite/Achbit/releases) 下载对应架构的精简包。`x86_64` 选 `Achbit-CLI-<version>-linux-x64-minimal.tar.xz`，`aarch64` 选 `Achbit-CLI-<version>-linux-arm64-minimal.tar.xz`。把同名的 `.tar.xz.sha256` 校验文件下载到同一目录。
+2. 在下载目录中执行 `sha256sum -c`，命令后接 `.sha256` 文件名。校验通过后解压整包，保留目录结构。
+3. 用 SSH 登录账号进入解压目录，运行 `./achbit-cli --check-env`。系统需提供 glibc 2.28+（含 libm 和 ldd）、`libgcc_s.so.1`、`libdbus-1.so.3`、`/bin/sh`、coreutils 和支持 JSON 导入属性的 Node.js 20+（20.x 最低 20.10，推荐 22）。若 SSH 非交互式 Shell 找不到 Node.js，请在该环境中将 `ACHBIT_NODE` 设为其绝对路径。工作区沙箱命令还需要 Bubblewrap 和用户命名空间。
+4. 允许 SSH 本地 TCP 端口转发至服务器回环地址。在安装了桌面包的电脑上执行以下命令，把 `devbox` 和远端启动器路径换成实际值。
+
+```sh
+ssh devbox /opt/achbit/achbit-cli --check-env
+achbit-cli ssh connect --host devbox --remote-cli /opt/achbit/achbit-cli --wait
+```
+
+服务器没有可用的 Secret Service 时，先在远端选择新凭据的保存方式。可信服务器可用 `./achbit-cli auth storage file` 记住登录，密文和密钥分别保存在服务器当前账户下。如需仅在内存中保留凭据，先连接 GUI 或执行 `./achbit-cli start-host`，再用 `./achbit-cli auth storage ephemeral`，Host 重启后需重新登录。接着可在已连接的 GUI 添加 API Key，或执行 `./achbit-cli auth login openai-codex device`，在本地浏览器输入一次性设备码。详见 [SSH 登录说明](product/model-services.md#sign-in-over-ssh-on-linux)。
+
+精简包可按需[注册终端命令](#注册终端命令)，提供 `achbit` 和 `achbit-cli` 两个入口。升级需手动完成。先结束任务并关闭已连接的客户端，如有常驻 Host，用 `./achbit-cli stop-host` 停止，再整体替换程序目录。用户数据单独保存。
 
 ### 开始或继续会话
 
@@ -180,7 +216,7 @@ Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体�
 - **macOS 与 Linux**　按所用 Shell 自行注册。在 Linux 便携包目录中执行 `./achbit-cli path install --shell bash`，或执行 `./Achbit.AppImage --cli path install --shell bash`，并将 AppImage 文件名换成实际名称。`achbit path status --shell bash` 分别显示 Shell 配置中保存的入口和当前进程收到的 PATH。`achbit path remove --shell bash` 只移除带 Achbit 标记的条目。安装或移除后请重新打开终端。使用 Zsh 或 Fish 时将 `bash` 换成 `zsh` 或 `fish`。多个 Shell 可以共用 `~/.local/share/achbit/commands` 下的启动脚本，移除注册后这些脚本仍保留。无关启动器和符号链接指向的 Shell 配置不会被覆盖。
 - **Windows**　安装版通常已注册命令。便携包可在解压目录运行 `.\achbit-cli.bat path install`。`achbit path status` 分别显示已保存的用户 PATH 和当前进程 PATH。`achbit path remove` 移除由本次安装管理的条目，手工添加的其他路径会保留。重新打开终端即可应用更改。
 
-命令可用后，在项目目录试用 `achbit --minimal -C .`（对话）、`achbit-tui --minimal -C .`（全屏）或 `achbit --minimal ask "解释这个项目" -C .`（一次回答）。这些命令无需系统级 PATH 设置或全局运行时变量。
+命令可用后，在项目目录试用 `achbit --minimal -C .`（对话）或 `achbit --minimal ask "解释这个项目" -C .`（一次回答）。桌面包还提供 `achbit-tui --minimal -C .`（全屏）。无需修改系统级 PATH。
 
 ### 用户目录
 
@@ -192,7 +228,7 @@ Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体�
 | 临时文件 | 系统用户临时目录下的 `Achbit` | `%TEMP%\Achbit` | 系统临时目录下的 `Achbit` |
 | 日志 | `~/Library/Logs/Achbit` | `%LOCALAPPDATA%\Achbit\Logs` | `${XDG_STATE_HOME:-~/.local/state}/Achbit/log` |
 
-配置目录中的 `user/local/settings` 保存设置和模型配置，`user/local/secrets` 保存本地凭据。持久数据目录中的 `agent-runtime` 保存会话数据库、附件、工具记录和会话工作目录。被引用的预览、截屏和生成文件随会话保留，清理缓存时应保留它们。在 macOS 和 Windows 上，Chrome 文件工具以会话的私有工作目录作为根目录和进程工作目录，相对截屏路径也从该处解析。项目和附件目录不会自动加入根目录，上游系统临时目录仍可用。
+配置目录中的 `user/local/settings` 保存设置和模型配置，`user/local/secrets` 保存模型凭据索引。macOS 恢复加密凭据还需要数据目录中配套的密钥。Windows 使用系统凭据存储，Linux 默认使用系统密钥环。Linux 文件模式还需要数据目录中配套的 `model-credentials.key`，内存模式的凭据在 Host 停止后失效。切换前请同时升级 CLI 和 Host，并备份配置目录与数据目录。旧版 Linux 无法读取含文件模式或内存模式记录的索引。详见[模型凭据说明（英文）](product/model-services.md#external-cli-accounts)。持久数据目录中的 `agent-runtime` 保存会话数据库、附件、工具记录和会话工作目录。被引用的预览、截屏和生成文件随会话保留，清理缓存时应保留它们。在 macOS 和 Windows 上，Chrome 文件工具以会话的私有工作目录作为根目录和进程工作目录，相对截屏路径也从该处解析。项目和附件目录不会自动加入根目录，上游系统临时目录仍可用。
 
 缓存存放可以重新生成的内容。macOS WebKit 的网站存储使用系统 Library 目录。每次 Shell 调用有单独的临时目录，调用及其子进程结束后会移除。需要保留的文件请保存到会话工作目录或已授权的项目目录。GUI 启动诊断保存在日志目录的 `host-startup` 子目录。由 CLI 启动的后台服务写入 `achbit-kernel.log`。
 

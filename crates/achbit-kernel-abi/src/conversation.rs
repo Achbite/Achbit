@@ -1,5 +1,34 @@
 //! Shared value formats used by the Session journal and its Rust clients.
 
+pub const MAX_MESSAGE_FILESYSTEM_REFERENCES: usize = 8;
+
+/// Check the final attachment count before the client uploads text or the Host saves it.
+pub fn message_text_attachment<'a>(
+    command: &'a serde_json::Value,
+    field: &str,
+) -> Result<Option<&'a str>, (&'static str, &'static str)> {
+    let count = match command.get("filesystemReferences") {
+        None => 0,
+        Some(serde_json::Value::Array(items)) => items.len(),
+        Some(_) => {
+            return Err((
+                "filesystem_reference_invalid",
+                "filesystemReferences must be an array.",
+            ))
+        }
+    };
+    let attachment = command[field]
+        .as_str()
+        .filter(|text| text.len() > 32 * 1024);
+    if count + usize::from(attachment.is_some()) > MAX_MESSAGE_FILESYSTEM_REFERENCES {
+        return Err((
+            "conversation_filesystem_references_invalid",
+            "A message can contain at most eight filesystem references, including long text.",
+        ));
+    }
+    Ok(attachment)
+}
+
 /// Session identities are opaque SQLite TEXT keys. Filesystem consumers derive
 /// their own portable directory names from the full key.
 pub fn valid_session_identity(value: &str) -> bool {
@@ -47,4 +76,32 @@ pub fn valid_plugin_uri(value: &str) -> bool {
         && name.chars().chain(source.chars()).all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_')
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn message_text_attachment_uses_the_utf8_size_and_remaining_capacity() {
+        let mut input =
+            json!({"text":"文".repeat(10922) + "aa", "filesystemReferences": vec![json!({}); 8]});
+        assert_eq!(message_text_attachment(&input, "text"), Ok(None));
+        input["text"] = json!("文".repeat(10923));
+        assert_eq!(
+            message_text_attachment(&input, "text").unwrap_err().0,
+            "conversation_filesystem_references_invalid"
+        );
+        input["filesystemReferences"].as_array_mut().unwrap().pop();
+        assert_eq!(
+            message_text_attachment(&input, "text").unwrap(),
+            input["text"].as_str()
+        );
+        input["filesystemReferences"] = json!(null);
+        assert_eq!(
+            message_text_attachment(&input, "text").unwrap_err().0,
+            "filesystem_reference_invalid"
+        );
+    }
 }

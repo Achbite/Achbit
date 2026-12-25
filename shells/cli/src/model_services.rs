@@ -2,6 +2,129 @@ use super::*;
 use achbit_kernel_client::CollaborationSetting;
 use achbit_kernel_client::{ModelConnection, ModelProfile};
 
+pub(super) fn device_login(method: Option<&str>, ssh: bool) -> Result<bool, String> {
+    match method {
+        Some("device") => Ok(true),
+        Some("browser") => Ok(false),
+        None => Ok(ssh),
+        _ => Err(language().text("cli.loginMethod").into()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+use achbit_host_connection::credential_mode::CredentialMode;
+
+#[cfg(target_os = "linux")]
+fn storage_directory(host_data_dir: Option<&PathBuf>) -> Result<PathBuf, String> {
+    match host_data_dir {
+        Some(dir) => Ok(dir.clone()),
+        None => achbit_host_connection::UserDirectories::resolve()
+            .map(|dirs| dirs.data_dir)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn verify_credential_write(
+    client: &HttpKernelClient,
+    args: &Args,
+) -> Result<(), String> {
+    if !matches!(
+        args.command,
+        Command::AuthLogin { .. }
+            | Command::Configure(ConfigCommand::ConnectionSet {
+                key_file: Some(_),
+                ..
+            })
+    ) {
+        return Ok(());
+    }
+    // An explicit API target owns its own preferences. A selected directory
+    // takes precedence over an inherited endpoint in KernelBootstrap.
+    if args.host_data_dir.is_none()
+        && (args.api.is_some()
+            || std::env::var_os("ACHBIT_API_URL").is_some()
+            || std::env::var_os("ACHBIT_PORT").is_some())
+    {
+        return Ok(());
+    }
+    let dir = storage_directory(args.host_data_dir.as_ref())?;
+    if matches!(
+        CredentialMode::read(&dir).map_err(|e| e.to_string())?,
+        CredentialMode::File | CredentialMode::Ephemeral
+    ) {
+        verified_storage(client, &dir, None).await?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn storage(
+    client: &HttpKernelClient,
+    host_data_dir: Option<PathBuf>,
+    mode: Option<CredentialMode>,
+) -> Result<Outcome, String> {
+    let dir = storage_directory(host_data_dir.as_ref())?;
+    let selected = verified_storage(client, &dir, mode).await?;
+    println!(
+        "{}",
+        language().format("cli.authStorage", &[selected.name().into()])
+    );
+    Ok(Outcome::Done)
+}
+
+#[cfg(target_os = "linux")]
+async fn verified_storage(
+    client: &HttpKernelClient,
+    dir: &std::path::Path,
+    mode: Option<CredentialMode>,
+) -> Result<CredentialMode, String> {
+    // A forwarded endpoint must not select a writable path on the CLI machine.
+    let connection = achbit_host_connection::LocalHostConnection::discover(dir)
+        .map_err(|e| e.to_string())?
+        .filter(|local| local.identity.address == client.base_url())
+        .ok_or_else(|| language().text("cli.authStorageHost").to_owned())?;
+    let check = |instance: &Value| {
+        if instance["directories"]["dataDir"]
+            .as_str()
+            .map(std::path::Path::new)
+            != Some(dir)
+            || instance["hostInstanceId"] != connection.identity.instance_id
+            || instance["hostPid"] != connection.identity.pid
+        {
+            return Err(language().text("cli.authStorageHost").to_owned());
+        }
+        if instance["credentialStorageSelectable"] != true {
+            return Err(language().text("cli.authStorageUnsupported").to_owned());
+        }
+        Ok(())
+    };
+    let mut instance = client.host_instance().await.map_err(|e| e.to_string())?;
+    check(&instance)?;
+    if let Some(mode) = mode {
+        mode.save(dir).map_err(|e| e.to_string())?;
+        instance = client.host_instance().await.map_err(|e| e.to_string())?;
+        check(&instance)?;
+    }
+    let selected = CredentialMode::read(dir).map_err(|e| e.to_string())?;
+    if mode.is_some_and(|requested| requested != selected)
+        || !storage_matches(selected, &instance["credentialStorage"])
+    {
+        return Err(language().text("cli.authStorageMismatch").into());
+    }
+    Ok(selected)
+}
+
+#[cfg(target_os = "linux")]
+fn storage_matches(mode: CredentialMode, active: &Value) -> bool {
+    active
+        == match mode {
+            CredentialMode::Auto | CredentialMode::Keyring => "systemKeyring",
+            CredentialMode::File => "encryptedFile",
+            CredentialMode::Ephemeral => "ephemeral",
+        }
+}
+
 pub async fn connections(client: &HttpKernelClient) -> Result<Outcome, String> {
     let catalog = client
         .model_connections()
@@ -52,6 +175,10 @@ pub async fn login(
             return Err(crate::language().text("cli.loginOauth").into());
         }
         c.connection.id.clone()
+    } else if let Some(id) = pending_login(&catalog.connections, selector) {
+        // Retry a first sign-in after a failed store check without adding a second model.
+        println!("{}", language().format("cli.connection", &[id.to_owned()]));
+        id.to_owned()
     } else {
         let adapter = catalog
             .adapters
@@ -144,6 +271,23 @@ pub async fn login(
             .map_err(|e| e.to_string())?;
     }
     result
+}
+
+fn pending_login<'a>(
+    connections: &'a [achbit_kernel_client::ConnectionSummary],
+    adapter: &str,
+) -> Option<&'a str> {
+    let mut pending = connections.iter().filter(|c| {
+        c.connection.adapter_id == adapter
+            && c.connection.credential_kind == "oauth"
+            && c.connection.credential_ref.is_none()
+            && c.auth_status == "needsLogin"
+    });
+    let connection = pending.next()?;
+    pending
+        .next()
+        .is_none()
+        .then_some(connection.connection.id.as_str())
 }
 
 pub async fn usage(
@@ -418,6 +562,72 @@ pub async fn configure(
 #[cfg(test)]
 mod config_tests {
     use super::*;
+
+    #[test]
+    fn ssh_prefers_device_auth_and_respects_explicit_methods() {
+        assert!(device_login(None, true).unwrap());
+        assert!(!device_login(None, false).unwrap());
+        assert!(!device_login(Some("browser"), true).unwrap());
+        assert!(device_login(Some("device"), false).unwrap());
+        assert!(device_login(Some("invalid"), true).is_err());
+    }
+
+    #[test]
+    fn retry_only_reuses_a_single_unbound_subscription() {
+        let mut c: achbit_kernel_client::ConnectionSummary = serde_json::from_value(json!({
+            "id":"one", "name":"fixture", "adapterId":"openai-codex", "billingMode":"subscription",
+            "baseUrl":"https://chatgpt.com/backend-api/codex", "credentialKind":"oauth",
+            "authStatus":"needsLogin"
+        }))
+        .unwrap();
+        let target = "openai-codex";
+        assert_eq!(pending_login(std::slice::from_ref(&c), target), Some("one"));
+        assert_eq!(pending_login(&[c.clone(), c.clone()], target), None);
+        c.connection.credential_ref = Some("local-secret:one".into());
+        assert_eq!(pending_login(&[c], target), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn storage_selection_rejects_unknown_modes_and_remote_endpoints() {
+        use achbit_host_connection::credential_mode::CredentialMode;
+        let parse =
+            |words: &str| Args::parse(words.split_ascii_whitespace().map(String::from).collect());
+        assert_eq!(
+            parse("auth storage").unwrap().command,
+            Command::AuthStorage(None)
+        );
+        assert_eq!(
+            parse("auth storage ephemeral").unwrap().command,
+            Command::AuthStorage(Some(CredentialMode::Ephemeral))
+        );
+        for words in [
+            "auth storage invalid",
+            "auth storage file keyring",
+            "--api http://localhost auth storage file",
+            "auth storage --api-key-file -",
+        ] {
+            assert!(parse(words).is_err());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn credential_preference_must_match_the_live_backend() {
+        use achbit_host_connection::credential_mode::CredentialMode::*;
+        for (mode, backend) in [
+            (Auto, "systemKeyring"),
+            (Keyring, "systemKeyring"),
+            (File, "encryptedFile"),
+            (Ephemeral, "ephemeral"),
+        ] {
+            assert!(storage_matches(mode, &json!(backend)));
+            assert!(!storage_matches(mode, &json!("unavailable")));
+            assert!(!storage_matches(mode, &Value::Null));
+        }
+        assert!(!storage_matches(Ephemeral, &json!("systemKeyring")));
+        assert!(!storage_matches(File, &json!("ephemeral")));
+    }
 
     #[test]
     fn collaboration_commands_require_scoped_input_and_no_ambient_chat_target() {

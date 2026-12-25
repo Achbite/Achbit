@@ -1,7 +1,7 @@
 //! OpenSSH asks this GUI for authentication. Secrets stay in the native host,
 //! the isolated login view, and the system credential store; never in Session.
 use super::*;
-use achbit_host_connection::ssh::{SshAskpassRequest, SshAuthentication, SshTarget};
+use achbit_host_connection::ssh::{SshAskpassRequest, SshAuthentication, SshResolvedTarget};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -146,8 +146,11 @@ pub(super) struct Broker {
 }
 
 impl Broker {
-    pub(super) fn new(app: &tauri::AppHandle, target: &SshTarget) -> io::Result<Self> {
-        let resolved = target.resolve()?;
+    pub(super) fn new(
+        app: &tauri::AppHandle,
+        resolved: &SshResolvedTarget,
+        allow_prompt: bool,
+    ) -> io::Result<Self> {
         let endpoint = format!("{}@{}", resolved.user, resolved.endpoint);
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
@@ -157,6 +160,7 @@ impl Broker {
         let cancelled = Arc::new(AtomicBool::new(false));
         *app.state::<AuthUi>().attempt.lock().unwrap() = Some(cancelled.clone());
         let authentication = SshAuthentication {
+            allow_prompt,
             helper: std::env::current_exe()?
                 .parent()
                 .ok_or_else(|| io::Error::other("GUI directory unavailable"))?
@@ -209,6 +213,12 @@ impl Broker {
                                     Err(keyring::Error::NoEntry) => {}
                                     Err(reason) => error = Some(reason.to_string()),
                                 }
+                            }
+                            // Recovery can reuse verified saved credentials. Only an
+                            // explicit connection may ask for a secret or host approval.
+                            if !allow_prompt {
+                                cancelled.store(true, Ordering::Release);
+                                return Ok(None);
                             }
                             if !first {
                                 error = Some("authentication_rejected".into());

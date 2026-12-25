@@ -89,26 +89,28 @@ esac
 
 
 def sign(artifact):
+    command = ['pnpm', '--filter', '@achbit/achbit-gui-shell', 'exec', 'tauri', 'signer', 'sign']
+    if Path('/.dockerenv').exists():
+        command.append(str(artifact.resolve()))
+    else:
+        relative = artifact.resolve().relative_to(ROOT)
+        container = os.environ.get('CONTAINER_NAME', 'achbit-dev')
+        workdir = os.environ.get('WORKDIR_IN_CTNR', '/workspace')
+        # Pin the inspected container. A missing mount must not resolve to the current directory.
+        template = '{{.Id}} {{range .Mounts}}{{if eq .Destination ' + json.dumps(workdir) + '}}{{.Source}}{{end}}{{end}}'
+        evidence = subprocess.check_output(['docker', 'container', 'inspect', '-f', template, container], text=True)
+        container_id, _, mount = evidence.rstrip('\n').partition(' ')
+        if not container_id or not Path(mount).is_absolute() or Path(mount).resolve() != ROOT:
+            raise ValueError('Cannot verify the signing container worktree.')
+        command = ['docker', 'exec', '-e', 'TAURI_SIGNING_PRIVATE_KEY',
+            '-e', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD', '-w', workdir, container_id,
+            *command, workdir.rstrip('/') + '/' + str(relative)]
     environment = os.environ.copy()
     if not environment.get('TAURI_SIGNING_PRIVATE_KEY'):
         key = Path(environment.get('TAURI_SIGNING_PRIVATE_KEY_PATH',
             str(Path.home() / 'Library/Application Support/Achbit-build/updater.key')))
         environment['TAURI_SIGNING_PRIVATE_KEY'] = key.read_text().strip()
     environment.setdefault('TAURI_SIGNING_PRIVATE_KEY_PASSWORD', '')
-    command = ['pnpm', '--filter', '@achbit/achbit-gui-shell', 'exec', 'tauri', 'signer', 'sign']
-    if Path('/.dockerenv').exists():
-        command.append(str(artifact.resolve()))
-    else:
-        relative = artifact.resolve().relative_to(ROOT)
-        container = environment.get('CONTAINER_NAME', 'achbit-dev')
-        workdir = environment.get('WORKDIR_IN_CTNR', '/workspace')
-        mount = subprocess.check_output(['docker', 'inspect', '-f',
-            '{{range .Mounts}}{{if eq .Destination ' + json.dumps(workdir) + '}}{{.Source}}{{end}}{{end}}', container], text=True).strip()
-        if Path(mount).resolve() != ROOT:
-            raise ValueError('Signing container mounts another worktree.')
-        command = ['docker', 'exec', '-e', 'TAURI_SIGNING_PRIVATE_KEY',
-            '-e', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD', '-w', workdir, container,
-            *command, workdir.rstrip('/') + '/' + str(relative)]
     # Signer output may contain key setup hints; only print the public artifact path.
     result = subprocess.run(command, cwd=ROOT, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if result.returncode:

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Publish one GUI bundle through the real updater, preserving native files and user data."""
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -61,6 +62,65 @@ class UiUpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "index.html"):
             updater.replace_ui(self.assets, self.target)
         self.assertEqual(files(self.package), before)
+
+    def test_default_assets_follow_the_build_output_unless_overridden(self):
+        for output in ("", "out path", str(self.root / "absolute")):
+            with self.subTest(output=output), patch.dict(os.environ, ACHBIT_OUTPUT_DIR=output), \
+                    patch.object(updater, "__file__", str(self.root / "scripts/update-ui.py")):
+                expected = self.root / (output or "bin") / "ui/web-achbit-gui"
+                write(expected, "index.html", f"from {output}".encode())
+                for override in ([], ["--assets", str(self.assets)]):
+                    with patch.object(sys, "argv", [str(SCRIPT), "--package", str(self.package), *override]):
+                        self.assertEqual(updater.main(), 0)
+                    self.assertEqual(files(self.target), files(self.assets if override else expected))
+
+    def test_package_preserves_debug_hook_until_a_new_complete_one_arrives(self):
+        hook = b'<script src="./debug/ui.js"></script>\n'
+        app = self.root / "macos-arm64/Achbit-Debug.app"
+        paths = [(self.package, self.target), (app.parent, app / "Contents/Resources/web-achbit-gui")]
+        for package, target in paths:
+            with self.subTest(package=package), patch.object(updater, "sign_app") as sign, \
+                    patch.object(sys, "argv", [str(SCRIPT), "--package", str(package), "--assets", str(self.assets)]):
+                write(target, "index.html", b"<head>" + hook + b"</head>old")
+                write(target, "debug/ui.js", b"old script")
+                write(target, "debug/chunks/helper.js", b"old helper")
+                write(self.assets, "index.html", b"<head></head>new")
+                before = files(self.assets)
+                self.assertEqual(updater.main(), 0)
+                self.assertEqual(sign.called, package == app.parent)
+                self.assertEqual(files(self.assets), before)
+                self.assertEqual((target / "index.html").read_bytes(), b"<head>" + hook + b"</head>new")
+                self.assertEqual(files(target / "debug"), {"ui.js": b"old script", "chunks/helper.js": b"old helper"})
+                current = files(target)
+                write(self.assets, "index.html", b"<head>" + hook + b"</head>next")
+                self.assertEqual(updater.main(), 1)
+                self.assertEqual(files(target), current)
+                write(self.assets, "debug/ui.js", b"new script")
+                self.assertEqual(updater.main(), 0)
+                self.assertEqual(files(target), files(self.assets))
+                (self.assets / "debug/ui.js").unlink()
+                (self.assets / "debug").rmdir()
+
+    def test_stale_debug_folder_does_not_enable_diagnostics_in_normal_package(self):
+        write(self.target, "debug/ui.js", b"unreferenced")
+        write(self.assets, "index.html", b"<head></head>new")
+        updater.replace_ui(self.assets, self.target, preserve_diagnostics=True)
+        self.assertEqual(files(self.target), files(self.assets))
+
+    def test_normal_package_rejects_debug_assets_without_touching_live_files(self):
+        before = files(self.package)
+        write(self.assets, 'index.html', b'<head><script src="./debug/ui.js"></script></head>')
+        write(self.assets, 'debug/ui.js', b'diagnostics')
+        with self.assertRaisesRegex(ValueError, 'Debug installation'):
+            updater.replace_ui(self.assets, self.target, preserve_diagnostics=True)
+        self.assertEqual(files(self.package), before)
+
+    def test_plain_ui_output_does_not_inherit_debug_resources(self):
+        write(self.target, "index.html", b'<head><script src="./debug/ui.js"></script></head>')
+        write(self.target, "debug/ui.js", b"old debug build")
+        with patch.object(sys, "argv", [str(SCRIPT), "--output", str(self.target), "--assets", str(self.assets)]):
+            self.assertEqual(updater.main(), 0)
+        self.assertEqual(files(self.target), files(self.assets))
 
     def test_signing_failure_restores_app_resources(self):
         app = self.package / "Achbit.app"

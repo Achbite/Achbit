@@ -18,7 +18,7 @@ export function interfaceResourcesChanged(loaded: readonly string[], next: reado
 }
 function resources(document: Document): string[] {
   return Array.from(document.querySelectorAll('script[type="module"][src], link[rel="stylesheet"][href]'))
-    .map((element) => element.getAttribute('src') ?? element.getAttribute('href') ?? '').sort();
+    .map((element) => element.getAttribute('src') ?? element.getAttribute('href') ?? '');
 }
 
 /** Compare this window's entry assets with the published UI. No Kernel or Session version gate. */

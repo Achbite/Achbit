@@ -1,4 +1,4 @@
-use super::catalog::{catalog_session_ids, visible_session_ids};
+use super::catalog::{catalog_session_ids, request_statuses, visible_session_ids};
 use super::deletion::{deletion_cleanup_ids, partial_deletion_response};
 use super::resources::{
     read_document_resource, read_file_change_response, read_provider_file, read_reader_image,
@@ -7,6 +7,95 @@ use super::sessions::session_creation_failure;
 use super::titles::title_request_excerpt;
 use super::workspaces::prepare_session_workdir;
 use super::*;
+use std::future::ready;
+
+fn status_rows(ids: &[Value]) -> Value {
+    Value::Array(
+        ids.iter()
+            .map(|id| json!({"sessionId": id, "revision": 0, "run": null}))
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn status_batches_fit_the_transport_and_preserve_all_ids() {
+    let ids: Vec<_> = (0..25_000).map(|i| format!("session:{i:032x}")).collect();
+    let mut batches = 0;
+    let (all, supported) = request_statuses(&ids, |data| {
+        batches += 1;
+        assert_eq!(data["includeReadingWindowCapability"], true);
+        let frame = json!({
+            "protocolVersion": "achbit.local-agent",
+            "requestId": format!("host:{}", u64::MAX),
+            "operation": "statuses",
+            "data": data
+        });
+        assert!(frame.to_string().len() <= crate::session_service::MAX_FRAME_BYTES);
+        let statuses = status_rows(data["sessionIds"].as_array().unwrap());
+        ready(Ok(if batches == 1 {
+            json!({"statuses": statuses, "readingWindowVersion": 1})
+        } else {
+            statuses
+        }))
+    })
+    .await
+    .unwrap();
+    assert!(batches > 1);
+    assert_eq!(
+        Value::Array(all),
+        status_rows(json!(ids).as_array().unwrap())
+    );
+    assert!(!supported, "a legacy batch cannot promise reading windows");
+}
+
+#[tokio::test]
+async fn status_batches_negotiate_empty_catalogs_and_discard_partial_reads() {
+    let empty = request_statuses(&[], |data| {
+        assert_eq!(data["sessionIds"], json!([]));
+        ready(Ok(json!({"statuses":[], "readingWindowVersion":1})))
+    })
+    .await
+    .unwrap();
+    assert_eq!(empty, (vec![], true));
+
+    let ids = vec!["\\".repeat(300_000), "\"".repeat(300_000)];
+    let error = request_statuses(&ids, |data| {
+        if data["sessionIds"][0] == ids[1] {
+            return ready(Err(SessionServiceError::new(
+                "session_not_found",
+                "deleted",
+            )));
+        }
+        ready(Ok(status_rows(data["sessionIds"].as_array().unwrap())))
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "session_not_found");
+    for bad in [json!({}), json!([])] {
+        let error = request_statuses(&["a".into()], |_| ready(Ok(bad.clone())))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "session_service_response_invalid");
+    }
+}
+
+#[tokio::test]
+async fn status_batches_match_each_requested_id_once_even_when_reordered() {
+    let ids = ["a".into(), "b".into(), "a".into()];
+    let valid = status_rows(&[json!("a"), json!("a"), json!("b")]);
+    let (all, _) = request_statuses(&ids, |_| ready(Ok(valid.clone())))
+        .await
+        .unwrap();
+    assert_eq!(Value::Array(all), valid);
+
+    for unexpected in [json!("b"), json!("c"), Value::Null] {
+        let bad = status_rows(&[json!("a"), json!("b"), unexpected]);
+        let error = request_statuses(&ids, |_| ready(Ok(bad.clone())))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "session_service_response_invalid");
+    }
+}
 
 #[test]
 fn stale_catalog_after_neighbor_deletion_keeps_only_recoverable_roots() {

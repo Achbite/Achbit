@@ -36,21 +36,35 @@ impl ProviderTransport {
     }
 }
 
-pub(crate) fn safe_detail(message: &str, secret: Option<&str>) -> String {
-    let message = match secret.filter(|value| !value.is_empty()) {
+// Archive URLs arrive as a whole, including mixed-case schemes and spaces in queries.
+pub(crate) fn safe_url(value: &str, secret: Option<&str>) -> String {
+    let Ok(mut url) = reqwest::Url::parse(value) else {
+        return "[URL]".to_string();
+    };
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    redact_secret(url.as_str(), secret)
+        .chars()
+        .take(4096)
+        .collect()
+}
+
+fn redact_secret(message: &str, secret: Option<&str>) -> String {
+    match secret.filter(|value| !value.is_empty()) {
         Some(secret) => message.replace(secret, "[REDACTED]"),
         None => message.to_owned(),
-    };
-    let urls = regex::Regex::new(r#"https?://[^\s\"<>]+"#).expect("URL pattern");
+    }
+}
+
+pub(crate) fn safe_detail(message: &str, secret: Option<&str>) -> String {
+    let message = redact_secret(message, secret);
+    static URLS: OnceLock<regex::Regex> = OnceLock::new();
+    let urls =
+        URLS.get_or_init(|| regex::Regex::new(r#"(?i)https?://[^\s\"<>]+"#).expect("URL pattern"));
     urls.replace_all(&message, |captures: &regex::Captures<'_>| {
-        let Ok(mut url) = reqwest::Url::parse(&captures[0]) else {
-            return "[URL]".to_string();
-        };
-        let _ = url.set_username("");
-        let _ = url.set_password(None);
-        url.set_query(None);
-        url.set_fragment(None);
-        url.to_string()
+        safe_url(&captures[0], None)
     })
     .chars()
     .filter(|c| *c != '\0')
@@ -742,5 +756,17 @@ mod tests {
             assert!(!safe.contains(credential));
         }
         assert!(safe.contains("example.com/v1"));
+        assert_eq!(
+            safe_detail("Failed HtTp://user:pass@example.com/v1?token=abc#key", None),
+            "Failed http://example.com/v1"
+        );
+        assert_eq!(
+            safe_url(
+                "https://example.com/v1/secret?token=a b#key",
+                Some("secret")
+            ),
+            "https://example.com/v1/[REDACTED]"
+        );
+        assert_eq!(safe_url("https://[invalid?token=abc", None), "[URL]");
     }
 }

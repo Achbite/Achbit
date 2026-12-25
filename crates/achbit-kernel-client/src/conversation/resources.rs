@@ -1,4 +1,4 @@
-use achbit_kernel_abi::{valid_logical_path, valid_media_type};
+use achbit_kernel_abi::{valid_logical_path, valid_media_type, MAX_MESSAGE_FILESYSTEM_REFERENCES};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -97,7 +97,7 @@ pub(super) fn is_normalized_logical_path(value: &str) -> bool {
 }
 
 pub(crate) fn invalid_filesystem_references(references: &[FilesystemReference]) -> bool {
-    if references.len() > 8 {
+    if references.len() > MAX_MESSAGE_FILESYSTEM_REFERENCES {
         return true;
     }
     let mut reference_ids = HashSet::new();

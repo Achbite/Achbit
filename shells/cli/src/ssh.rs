@@ -154,7 +154,8 @@ fn execute(options: Options) -> io::Result<Value> {
             let listener = TcpListener::bind("127.0.0.1:0")?;
             let port = listener.local_addr()?.port();
             drop(listener);
-            let connection = SshGuiConnection::connect(&options.target, port, &token, &log, None)?;
+            let connection =
+                SshGuiConnection::connect(&options.target, &resolved, port, &token, &log, None)?;
             let result = json!({"ok":true,"state":"ready","resolved":resolved,"remoteHost":connection.receipt.daemon});
             drop(connection);
             Ok(result)

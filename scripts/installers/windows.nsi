@@ -132,7 +132,10 @@ Section "Uninstall"
     Delete "$SMPROGRAMS\Achbit\Achbit.lnk"
     Delete "$SMPROGRAMS\Achbit\Achbit TUI.lnk"
     RMDir "$SMPROGRAMS\Achbit"
-    DeleteRegKey HKCU "Software\Achbit"
+    ; PortableCommandPath belongs to the portable CLI, even after Setup is uninstalled.
+    DeleteRegValue HKCU "Software\Achbit" "InstallDir"
+    DeleteRegValue HKCU "Software\Achbit" "CommandPath"
+    DeleteRegKey /ifempty HKCU "Software\Achbit"
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Achbit"
   ${EndIf}
   !include "${UNINSTALL_FILES}"

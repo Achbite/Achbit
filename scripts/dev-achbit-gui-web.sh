@@ -11,6 +11,7 @@ DAEMON_PORT="${ACHBIT_DAEMON_PORT:-31246}"
 CONFIG_SOURCE="${ACHBIT_DEV_CONFIG_SOURCE:-}"
 RUNTIME_ROOT="${ACHBIT_DEV_CONFIG_ROOT:-}"
 RUNTIME_ROOT_OWNED=0
+GUIDE_ROOT=""
 DAEMON_PID=""
 HOST_PID=""
 VITE_PID=""
@@ -59,6 +60,7 @@ cleanup() {
   stop_owned_process "$VITE_PID"
   stop_owned_process "$HOST_PID"
   stop_owned_process "$DAEMON_PID"
+  if [ -n "$GUIDE_ROOT" ]; then rm -rf -- "$GUIDE_ROOT"; fi
   if [ -n "${ACHBIT_DEV_CONTROL:-}" ] && [ -d "$ACHBIT_DEV_CONTROL" ]; then
     rm -f -- "$ACHBIT_DEV_CONTROL/pid"
   fi
@@ -157,6 +159,11 @@ NODE_BIN="$(command -v node)"
 [ -x "$HOST_BIN" ] || fail "Host not found: $HOST_BIN" "缺少 Host：$HOST_BIN"
 [ -f "$SESSION_BRIDGE" ] || fail "Session bridge not found: $SESSION_BRIDGE" "缺少 Session bridge：$SESSION_BRIDGE"
 [ -f "$VITE_BIN" ] || fail "Vite not found: $VITE_BIN" "缺少 Vite：$VITE_BIN"
+if [ -z "${ACHBIT_RUNTIME_DIR:-}" ]; then
+  GUIDE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/achbit-guides.XXXXXX")"
+  python3 -I -S -B "$ROOT_DIR/scripts/package-runtime.py" guides "$ROOT_DIR" "$GUIDE_ROOT"
+  ACHBIT_RUNTIME_DIR="$GUIDE_ROOT"
+fi
 
 random_hex() {
   node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))"
@@ -170,6 +177,7 @@ env -u ACHBIT_HOST_UI_TOKEN \
   ACHBIT_HOST="$HOST" \
   ACHBIT_PORT="$DAEMON_PORT" \
   ACHBIT_USER_ROOT="$RUNTIME_ROOT" \
+  ACHBIT_RUNTIME_DIR="$ACHBIT_RUNTIME_DIR" \
   ACHBIT_SESSION_BRIDGE="$SESSION_BRIDGE" \
   ACHBIT_NODE="$NODE_BIN" \
   ACHBIT_HOST_SHELL_TOKEN="$SHELL_TOKEN" \

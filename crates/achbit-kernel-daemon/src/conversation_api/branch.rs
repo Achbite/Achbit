@@ -1,6 +1,6 @@
 //! Branching is a user operation. Host snapshots only message-owned resources,
 //! and publishes the destination catalog, provenance and ownership together.
-use super::attachments::{reference_storage_segment, valid_reference_logical_path};
+use super::attachments::reference_storage_segment;
 use super::sessions::create_registered_session;
 use super::*;
 use crate::local_agent_store::branch::{BranchSource, Delivery};
@@ -265,7 +265,7 @@ impl PreparedBranch {
             let logical = reference["logicalPath"]
                 .as_str()
                 .ok_or("Attachment path missing")?;
-            if !valid_reference_logical_path(logical)
+            if !valid_logical_path(logical)
                 || logical == "."
                 || logical.contains('/')
                 || logical.contains(':')
@@ -351,7 +351,7 @@ impl PreparedBranch {
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or("Invalid source filename.")?;
-        if !valid_reference_logical_path(logical) || logical.contains(':') {
+        if !valid_logical_path(logical) || logical.contains(':') {
             return Err("Invalid file path.".into());
         }
         let workspace_id = random_id("workspace").map_err(|e| e.message)?;

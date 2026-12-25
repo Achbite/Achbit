@@ -326,9 +326,10 @@ def wait_completed(
         if run.get("status") == "completed":
             return current
         if run.get("status") in {"failed", "cancelled", "indeterminate"}:
+            # Native Debug fixtures attach to a Host without owning its log.
+            logs = f"\ndaemon:\n{daemon.log_tail()}" if hasattr(daemon, "log_tail") else ""
             raise AssertionError(
-                f"Session 在到达 {label} 前终止：{run.get('status')} {current.get('terminalError')}"
-                f"\ndaemon:\n{daemon.log_tail()}"
+                f"Session 在到达 {label} 前终止：{run.get('status')} {current.get('terminalError')}{logs}"
             )
         return None
 

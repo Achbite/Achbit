@@ -328,7 +328,13 @@ async fn provider_archive_keeps_raw_stream_wire_request_and_delivered_events() {
         ));
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut profile = test_profile("openaiCompatible");
-        profile.base_url = Some(format!("http://{}/v1", listener.local_addr().unwrap()));
+        let address = listener.local_addr().unwrap();
+        let with_credentials = outcome == "completed";
+        profile.base_url = Some(if with_credentials {
+            format!("HtTp://archive-user:archive-pass@{address}/v1/chat/completions?token=archive-query#archive-fragment")
+        } else {
+            format!("http://{address}/v1")
+        });
         profile.api_key = Some("test-provider-key".into());
         let payload = raw.clone();
         let server = std::thread::spawn(move || {
@@ -344,6 +350,9 @@ async fn provider_archive_keeps_raw_stream_wire_request_and_delivered_events() {
                 request.extend_from_slice(&chunk[..count]);
                 if let Some(end) = request.windows(4).position(|p| p == b"\r\n\r\n") {
                     let headers = String::from_utf8_lossy(&request[..end]);
+                    if with_credentials {
+                        assert!(headers.starts_with("POST /v1/chat/completions?token=archive-query "));
+                    }
                     let length: usize = headers
                         .lines()
                         .find_map(|line| {
@@ -396,10 +405,17 @@ async fn provider_archive_keeps_raw_stream_wire_request_and_delivered_events() {
             .read_to_string(&mut log)
             .unwrap();
         assert!(!log.contains("test-provider-key"));
+        for credential in ["archive-user", "archive-pass", "archive-query", "archive-fragment"] {
+            assert!(!log.contains(credential));
+        }
         let lines: Vec<Value> = log
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
+        for stage in ["request.started", "response.headers"] {
+            let record = lines.iter().find(|line| line["type"] == stage).unwrap();
+            assert_eq!(record["data"]["url"], format!("http://{address}/v1/chat/completions"));
+        }
         let original: Vec<u8> = lines
             .iter()
             .filter(|line| line["type"] == "response.chunk")

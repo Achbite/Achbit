@@ -42,6 +42,46 @@ test('large GUI input uploads the complete text and submits only the resulting r
   assert.equal(seen.length, 2);
 });
 
+test('implicit UTF-8 text uploads share the eight attachment slots for messages and focus', async t => {
+  const { submitLocalAgentCommand } = await loadGuiModule(t, '/src/services/localAgentApi.ts');
+  const reference = i => ({ referenceId: 'ref:' + i, workspaceId: 'workspace:input', logicalPath: i + '.txt',
+    displayName: i + '.txt', kind: 'file', mediaType: 'text/plain', byteLength: 32769 });
+  const limit = '文'.repeat(10922) + 'aa';
+  const calls = [];
+  installGuiFetch(t, (url, init) => {
+    if (url.pathname.includes('/input-resources/')) {
+      calls.push('upload');
+      return Response.json({ ok: true, data: { reference: reference('text') } });
+    }
+    const command = JSON.parse(init.body);
+    calls.push(command.filesystemReferences.length);
+    return Response.json({ ok: true, data: { schemaVersion: 'achbit.command-reply.v3', commandId: command.commandId,
+      sessionId: command.sessionId, status: 'accepted', revision: 1 } });
+  });
+  for (const type of ['message.submit', 'context.focus']) {
+    const submit = (n, text) => submitLocalAgentCommand({ schemaVersion: 'achbit.command.v3', type, sessionId: 'session:limit',
+      commandId: 'command:limit', [type === 'message.submit' ? 'text' : 'task']: text,
+      filesystemReferences: Array.from({ length: n }, (_, i) => reference(i)) });
+    await submit(8, limit);
+    await submit(7, limit + 'x');
+    await assert.rejects(submit(8, limit + 'x'), /message_filesystem_reference_limit/u);
+    assert.deepEqual(calls.splice(0), [8, 'upload', 8]);
+  }
+});
+
+test('over-limit text fails before draft creation and pasted uploads', async t => {
+  const store = await loadGuiModelStore(t);
+  const calls = [];
+  installGuiFetch(t, url => { calls.push(url.pathname); throw new Error('unexpected request'); });
+  const pastes = Array.from({ length: 8 }, (_, i) => ({ inputId: 'paste:' + i, text: 'sample' }));
+  await assert.rejects(store.getState().sendMessage('文'.repeat(11000), [], [], pastes), /message_filesystem_reference_limit/u);
+  assert.deepEqual(calls, []);
+  const { localizedError } = await loadGuiModule(t, '/src/i18n.ts');
+  assert.equal(store.getState().error, 'message_filesystem_reference_limit');
+  assert.match(localizedError('zh-CN', store.getState().error), /长文本/u);
+  assert.match(localizedError('en-US', store.getState().error), /long text/iu);
+});
+
 test('GUI submits an image-only message and keeps its bound attachment', async t => {
   const journal = new InMemoryCommandJournal(), sessionId = 'session:image-only-gui';
   await createSession(journal, sessionId, [workspaceBinding]);

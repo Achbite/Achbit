@@ -176,8 +176,9 @@ export function readableResourceLinks(tree: Root): Root {
   };
   const visit = (node: RootContent): RootContent[] => {
     if (node.type === 'text') {
+      // A slash inside a word such as 年/月/日 cannot start an absolute path.
       const expression =
-        /(?<![\w:/])(?:file:\/\/\/|\/(?=[^/\s]+\/)|[A-Za-z]:[\\/])[^\s<>"`，。；：、（）「」『』【】“”‘’)]+/gu;
+        /(?<![\p{L}\p{M}\p{N}\p{Pc}:/])(?:file:\/\/\/|\/(?=[^/\s]+\/)|[A-Za-z]:[\\/])[^\s<>"`，。；：、（）「」『』【】“”‘’)]+/gu;
       const result: RootContent[] = [];
       let start = 0;
       // An unquoted interior folder can contain spaces ("Application Support/").

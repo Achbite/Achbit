@@ -197,16 +197,24 @@ pub(crate) fn store(
     next: Value,
     changes: Option<credential_vault::Changes>,
 ) -> Result<(), String> {
+    store_in(gui, next, changes.unwrap_or_default(), None)
+}
+
+pub(crate) fn store_in(
+    gui: &mut GuiState,
+    next: Value,
+    changes: credential_vault::Changes,
+    destination: Option<credential_vault::Storage>,
+) -> Result<(), String> {
     validate_llm_profile_store(&next)?;
     validate_window_edits(stored_document(gui)?, &next)?;
-    let changes = changes.unwrap_or_default();
     let replaced: Vec<_> = gui
         .rejected_subscriptions
         .keys()
         .filter(|key| changes.contains_key(*key))
         .cloned()
         .collect();
-    credential_vault::update(&gui.paths, &next, changes)?;
+    credential_vault::update(&gui.paths, &next, changes, destination)?;
     for key in replaced {
         gui.rejected_subscriptions.remove(&key);
     }

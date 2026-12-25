@@ -3,7 +3,7 @@ import type { ApprovalProjection, ConversationCommand, PendingAgentDecision, Ses
 import { selectPendingApproval } from './composerDecisions';
 import { getLocalAgentProjection, submitLocalAgentCommand } from '../../services/localAgentApi';
 import { watchConversationChanges } from '../../services/conversationEvents';
-import useAppStatusStore from '../../state/appStatusStore';
+import useAppStatusStore, { useRemoteConnectionId } from '../../state/appStatusStore';
 
 export type ChildDecisionCommand = Extract<ConversationCommand, {
   type: 'interaction.respond' | 'approval.respond' | 'plan.respond' | 'session.permissions.set';
@@ -30,6 +30,7 @@ export function pendingChildApproval(projection: SessionProjection | null, id: P
 
 /** This is a view of a child Session, not a child execution owner. */
 export function useAgentChildConversation(sessionId: string, expanded: boolean, route?: ChildReviewTarget) {
+  const connectionId = useRemoteConnectionId();
   const hostReady = useAppStatusStore(state => state.apiStatus === 'connected');
   const [projection, setProjection] = useState<SessionProjection | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
@@ -95,7 +96,7 @@ export function useAgentChildConversation(sessionId: string, expanded: boolean, 
       if (!controller.signal.aborted) setWatchError(errorText(error));
     });
     return () => controller.abort();
-  }, [sessionId, expanded, hostReady, refresh, watchAttempt]);
+  }, [sessionId, expanded, hostReady, refresh, watchAttempt, connectionId]);
 
   const submit = useCallback(async (command: ChildDecisionCommand) => {
     if (command.sessionId !== sessionId) throw new Error('child_decision_session_mismatch');

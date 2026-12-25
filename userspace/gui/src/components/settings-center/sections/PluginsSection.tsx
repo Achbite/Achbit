@@ -1,3 +1,4 @@
+import { useRemoteConnectionId } from '../../../state/appStatusStore';
 import { ConfirmRemoval } from '../ConfirmRemoval';
 import PluginMarketplace from './PluginMarketplace';
 import GitHubPluginAccount from './GitHubPluginAccount';
@@ -84,6 +85,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
   const [expanded, setExpanded] = useState<string | null>(null),
     [choosing, setChoosing] = useState(false);
   const [candidate, setCandidate] = useState<LocalPluginInspection | null>(null);
+  const connectionId = useRemoteConnectionId();
   const [updating, setUpdating] = useState<Item | null>(null);
   const installOrigin = useRef<HTMLElement | null>(null);
   const addButton = useRef<HTMLButtonElement>(null);
@@ -131,7 +133,7 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
       if (!controller.signal.aborted) setServiceError(errorText(reason));
     });
     return () => controller.abort();
-  }, [settings['plugins.services'], revision]);
+  }, [settings['plugins.services'], revision, connectionId]);
   useEffect(() => {
     const controller = new AbortController();
     for (const source of config.ui) {

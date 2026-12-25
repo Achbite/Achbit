@@ -76,6 +76,8 @@ pub async fn serve() -> Result<(), String> {
     directories.configure_child(&mut command);
     configure_runtime_child(&mut command, &resources).map_err(|error| error.to_string())?;
     command
+        .arg("--ssh-attach")
+        .arg(&directories.data_dir)
         .env("ACHBIT_HOST", "127.0.0.1")
         .env("ACHBIT_PORT", port.to_string())
         .env("ACHBIT_DAEMON_HOST", daemon_address.ip().to_string())

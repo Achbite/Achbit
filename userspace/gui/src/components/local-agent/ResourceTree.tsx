@@ -1,3 +1,4 @@
+import { useRemoteConnectionId } from '../../state/appStatusStore';
 import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties } from 'react';
 import { loadTreeChildren, type ResourceTreeNode as Node } from './resourceTreeLoader';
 import { ResourceTreeRows } from './ResourceTreeRows';
@@ -52,6 +53,7 @@ export function ResourceTree(props: ResourceTreeProps) {
 }
 
 function ResourceTreeContents({ sessionId, language, openTarget, visible, activeTarget, onAttach }: ResourceTreeProps) {
+  const connectionId = useRemoteConnectionId();
   const interaction = useInteractionFocus();
   const host = useConversationHost(), { resources } = host;
   const chinese = language === 'zh-CN';
@@ -180,7 +182,7 @@ function ResourceTreeContents({ sessionId, language, openTarget, visible, active
     features: [asyncDataLoaderFeature, hotkeysCoreFeature],
   });
   activeTree.current = tree;
-  useEffect(() => { if (visible) void tree.getRootItem().invalidateChildrenIds(true); }, [projectionKey, visible, tree]);
+  useEffect(() => { if (visible) void tree.getRootItem().invalidateChildrenIds(true); }, [projectionKey, visible, tree, connectionId]);
   const targetReference: ResourceReference | undefined = activeTarget?.kind === 'workspace'
     ? { workspaceId: activeTarget.workspaceId, logicalPath: activeTarget.logicalPath }
     : activeTarget?.kind === 'resource' ? activeTarget.resource : undefined;
@@ -262,9 +264,9 @@ function ResourceTreeContents({ sessionId, language, openTarget, visible, active
     setWatchError('');
     void resources.watchResources(sessionId, ids.map(id => nodes.current.get(id)!.entry!.resource), controller.signal, indices => {
       for (const index of indices) void tree.getItemInstance(ids[index]).invalidateChildrenIds(true);
-    }).catch(error => { if (!controller.signal.aborted) setWatchError(String(error)); });
+    }, connectionId).catch(error => { if (!controller.signal.aborted) setWatchError(String(error)); });
     return () => controller.abort();
-  }, [sessionId, watchKey, tree, resources, visible]);
+  }, [sessionId, watchKey, tree, resources, visible, connectionId]);
   const displayedItem = (id: string) => {
     const item = displayed.find(item => item.getId() === id);
     if (!item) throw new Error('resource_tree_item_unavailable');

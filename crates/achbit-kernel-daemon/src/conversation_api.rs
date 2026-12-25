@@ -56,6 +56,7 @@ use crate::prelude::*;
 use crate::HostState;
 use crate::ReadyState;
 use crate::{ApiResponse, AppState, SessionServiceError, SessionServiceProcess};
+use achbit_kernel_abi::{valid_logical_path, MAX_MESSAGE_FILESYSTEM_REFERENCES};
 use axum::response::{sse::Event, IntoResponse, Response, Sse};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -64,7 +65,6 @@ use std::convert::Infallible;
 use std::io::Read;
 use std::path::Path as StdPath;
 
-const MAX_MESSAGE_FILESYSTEM_REFERENCES: usize = 8;
 const MAX_REFERENCE_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_REFERENCE_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -269,8 +269,6 @@ pub(crate) struct DeleteConversationOptions {
     #[serde(default)]
     retry_cleanup: bool,
 }
-
-const INPUT_FILE_THRESHOLD: usize = 32 * 1024;
 
 fn check_session_write(gui: &crate::GuiState, session_id: &str) -> Result<(), SessionServiceError> {
     let pending = crate::session_deletion::pending_root(&gui.paths.catalog_store_path, session_id)

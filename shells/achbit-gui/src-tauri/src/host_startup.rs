@@ -10,7 +10,10 @@ pub(super) fn start_host_processes(
 ) -> HostStartupStatusV1 {
     let deadline = Instant::now() + startup::STARTUP_BUDGET;
     let attempt_id = startup_attempt_id();
-    let Some(_startup_lease) = processes.begin_startup() else {
+    let Some(_startup_lease) = processes.begin_startup(target.ssh.is_some()) else {
+        if !processes.is_shutting_down() {
+            return status.read();
+        }
         return status.update(
             &attempt_id,
             "stopped",
@@ -24,15 +27,15 @@ pub(super) fn start_host_processes(
         );
     };
     if let Some(ssh) = &target.ssh {
-        return ssh_gui::connect(
+        return ssh_gui::SshWindow {
             app,
             ssh,
             target,
-            host_tokens,
+            tokens: host_tokens,
             processes,
             status,
-            &attempt_id,
-        );
+        }
+        .connect(&attempt_id, false);
     }
     if env_truthy("ACHBIT_SHELL_CONNECT_ONLY") {
         let result = achbit_host_connection::HostClientLease::connect_until(

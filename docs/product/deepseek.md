@@ -14,7 +14,7 @@ Download a package offered for your platform from [Achbit Releases](https://gith
 | Windows x64 | Install Windows Setup and use the Start menu, or open the portable `Achbit.exe`. | `.\achbit-cli.bat`, `.\achbit-tui.bat` |
 | Linux x64 / ARM64 | Extract the matching archive and run `./Achbit`. | `./achbit-cli`, `./achbit-tui` |
 
-Packages include their runtime. Windows portable packages require WebView2; Linux GUI requires GTK/WebKitGTK. See [installation details](../distribution.md).
+Desktop packages include their Node.js runtime. Windows portable packages require WebView2 and the Linux GUI requires GTK/WebKitGTK. The [minimal Linux CLI and SSH Host](../distribution.md#linux-cli-and-ssh-host) uses the server's Node.js installation.
 
 If you are running Achbit from source instead, follow [Build from a source checkout](operations.md#build-from-a-source-checkout), then continue with the connection setup below.
 

@@ -7,6 +7,7 @@ import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useSettingsStore } from '../../state/settingsStore';
 import { stillLocal } from '../../state/localInputs';
 import useAppStatusStore from '../../state/appStatusStore';
+import { useHostWatchError } from '../shared/useHostWatchError';
 import { usePresentedCommittedContent } from '../../presentation/PresentationRuntime';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { JumpToLatest } from './JumpToLatest';
@@ -49,10 +50,11 @@ interface LocalAgentPanelProps {
   headerTarget?: HTMLElement | null;
   onReaderLayoutChange?: (layout: ConversationReaderLayout) => void;
   readerNavigation?: ReaderNavigation;
+  whenChatVisible?: React.ReactNode;
   inspectedAttempt?: string;
 }
 
-const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', headerTarget, onReaderLayoutChange, readerNavigation, inspectedAttempt }) => {
+const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', headerTarget, onReaderLayoutChange, readerNavigation, inspectedAttempt, whenChatVisible }) => {
   const effectiveSettings = useSettingsStore((state) => state.effectiveSettings);
   const showReasoning = effectiveSettings['gui.showReasoning'] === true;
   const language = normalizeUiLanguage(effectiveSettings['workbench.language']);
@@ -113,6 +115,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
     || Boolean(projection?.terminalError);
   useProfilesUpdated(refreshProfiles);
   const updates = useConversationUpdates(refresh, hostReady);
+  const watchError = useHostWatchError(updates.error, hostReady);
   const viewport = useConversationViewport({
     sessionId,
     loading,
@@ -202,6 +205,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
       {review.layer}
       {headerTarget ? createPortal(header, headerTarget) : header}
       <ConversationSurface floatingFor={floatingFor} title={title || t(language, 'agent.conversation.main')} language={language}
+        whenVisible={!graphOpen && whenChatVisible}
         input={composer.textareaRef} leaveMember={memberView ? leaveMember : undefined}
         nativePage={activeReader?.kind === 'browser' && hasNativeBrowser()}
         hasDraft={Boolean(composer.draft || composer.editingMessage)}
@@ -250,7 +254,7 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
       {jump && (accessoryDock?.isConnected ? createPortal(jump, accessoryDock) : jump)}
       </div>
 
-      {updates.error && <DismissibleError language={language} onDismiss={updates.dismiss}>{updates.error}
+      {watchError && <DismissibleError language={language} onDismiss={updates.dismiss}>{watchError}
         <button type="button" onClick={updates.retry}>{t(language, 'achbitGui.statusAction.retry')}</button>
       </DismissibleError>}
       <ConversationComposer key={`composer:${sessionId}`}

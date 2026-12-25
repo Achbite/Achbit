@@ -1,6 +1,6 @@
 # Create a team for the current conversation
 
-Use `projectMembers` for projectId, scopeSessionId, the team, available executors and models. Use the two paths from **Achbit product resources** on this guide's file result. For each Host Shell call supply the reason as the string `requestHostPermission`. No source, private files, general status checks or UI are needed.
+Use `projectMembers` for projectId, scopeSessionId, the team, available executors and models. For the CLI steps below, read the installed [operations guide](operations.md) with the built-in file reader. The planner can also read this installed guide instead. Use `achbitCli` and `hostDataDirectory` from **Achbit product resources**. Both paths require a native session with a Shell tool and Host execution enabled. For each Host Shell call supply the reason as the string `requestHostPermission`. No source, private files, general status checks or UI are needed.
 
 Run `"<achbitCli>" --host-data-dir "<hostDataDirectory>" templates list` once to check for an existing template. Reuse an exact match. For a new template, choose an unused ID. With the same executable and Host arguments run `templates save --input -` and pass one JSON object on stdin. Example for two roles:
 

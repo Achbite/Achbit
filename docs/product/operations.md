@@ -42,7 +42,7 @@ The Kernel names for basic file, Shell and web operations are `fs.read`, `fs.wri
 
 Choose **Computer Use** for a page in Achbit’s Reader or a native window. Reader tools need the originating GUI; desktop control needs its helper and OS permissions. Inspect the target first. Native coordinate input needs a foreground observation; if input was dispatched but its screenshot failed, observe again rather than repeating it. For a tab already open in the user’s Chrome, choose **Chrome** instead: allow Chrome’s connection prompt if intended, then identify the tab by its returned `pageId`.
 
-Paste PNG, JPEG, GIF or WebP images into the GUI composer to add removable thumbnail attachments (up to 8 MiB each, within the shared eight-attachment limit). Upload occurs when the message is sent, including image-only messages; a failed upload preserves the draft for retry.
+Paste PNG, JPEG, GIF or WebP images into the GUI composer to add removable thumbnails. Each [image attachment](model-services.md#image-attachments) can be up to 8 MiB after preparation. For larger sources up to 32 MiB, pasting sends the original to the connected Host for resizing, including the remote Host over SSH. This step does not archive the image or send it to a model. Sending the message uploads the prepared attachments, even for image-only messages. A failed upload preserves the draft for retry.
 
 User images and GUI observations supply pixels for one successful request. Later requests retain references; `session.read` with `view: images` and exact current-session image IDs reopens them. A live thumbnail, file path or presented artifact is not model visual input.
 
@@ -206,7 +206,7 @@ Summary/tools views include input rejections and permission-review decisions. Us
 
 ## Attachments, file links and notices
 
-In the composer, choose **Files and folders** to attach several folders in one selection. Select files separately if you want both kinds in the same message. Each folder counts as one of the eight attachments; its contents are not uploaded.
+In the composer, choose **Files and folders** to attach several folders in one selection. Select files separately if you want both kinds in the same message. Each folder counts as one of the eight attachments. Its contents are not uploaded. A message body over 32 KiB in UTF-8 uses one of those eight slots, leaving seven for files, folders and pasted attachments.
 
 File and folder attachments have separate open and remove controls. Click a folder to open that directory in the system file manager. Click an image to enlarge it over the current conversation; Escape closes it without opening a Reader tab or editor. Other files, including HTML and PDF, follow **Settings → Files & preview → Open files with** (Achbit Reader or Visual Studio Code). In Reader, ordinary HTML is read-only and PDFs support paging. Previewing a draft attachment does not send it or create a Session.
 
@@ -226,9 +226,13 @@ Settings → Appearance controls fonts, sizes and colors. The default is System.
 
 For a new terminal Session use `achbit --minimal -C .`, `achbit --minimal ask "Explain this project" -C .` or `achbit-tui --minimal -C .`. The shortcut applies the existing `/simloop` Session command before the first task. It does not select the GUI's permission-bearing minimal creation preset, change global settings or grant Host Shell access. Use `/fullloop` to restore the creation recipe, subject to its existing ceiling. An existing Session is never rebound by this flag. Run `achbit path --help` for opt-in user PATH registration.
 
-When stdin and stdout are terminals, CLI chat keeps native scrollback and TUI keeps its full-screen view. Both support grapheme/cell-aware cursor movement, Home/End, Delete, Ctrl+W, Alt+U undo, Alt+Enter newline, local Up/Down recall and Ctrl+R reverse search. A completion or search Enter selects into the draft rather than sending it. Use `@` to choose a scoped file or plugin, F2 to explicitly review pending human approvals, and Escape to return without deciding. The first Ctrl+C requests cancellation of active work without dropping the Session; a second within one second closes the client. `ask --plain`, `read`, redirected output and plain TUI remain non-editor paths.
+When stdin and stdout are terminals, CLI chat keeps native scrollback and TUI keeps its full-screen view. Both support grapheme/cell-aware cursor movement, Home/End, Delete, Ctrl+W, Alt+U undo, Alt+Enter newline, local Up/Down recall and Ctrl+R reverse search. Use `@` to choose a scoped file or plugin. In the `@` menu or reverse search, Enter puts the selection in the draft. Press F2 to review pending human approvals and Esc to return without deciding. The first Ctrl+C requests cancellation of active work without dropping the Session. Press it again within one second to close the client. `ask --plain`, `read`, redirected output and plain TUI remain non-editor paths.
+
+Type `/` to filter commands. Use ↑/↓ to select a suggestion and Esc to dismiss the menu. In CLI chat, **Tab** completes the command and **Enter** submits exactly what you typed. In the TUI, **Tab** or **Enter** accepts a suggestion while the menu is open. Press Enter again to submit.
 
 The standalone TUI opens a local draft, not a new saved Session. Its welcome card shows the workspace passed with `-C` (or indicates that no folder is attached), one way to start, and `/sessions` and `/model` after initialization. Narrow terminals stack the two groups. You can type while initialization finishes; opening an existing Session or sending the first message gives the reading area back to the conversation.
+
+In the TUI, press **F3** to browse conversation turns. Use ↑/↓ and Enter to jump, click a turn, or press Esc to close the list. **F6** returns to the latest turn.
 
 In the standalone TUI, **F4** opens the reply mascot picker without touching your draft. Preview with ↑/↓, Enter to apply, or Esc to keep the current choice. `/pet` opens the same picker; `/pet feiwan|jiangyuan|ahuang|sixi|huajuan|text` selects directly. This window alone redraws existing, streaming and future replies; it does not change the GUI pet, submit a message or save a global preference. Color terminals render the official rest frames as compact character-cell portraits; text mode, unsupported color or unavailable artwork uses `答：` (English: `AI:`). Art adapted from the [Achbit Team sprite sheets](composer-pet-art-license.md). The rotating activity glyph above the input follows the run, not the mascot. Set `ACHBIT_TUI_REDUCED_MOTION=1` for a static working indicator; settled runs do not animate.
 
@@ -258,7 +262,7 @@ For installers, automatic updates and the location of user data, see [Installati
 
 | What changed? | When will I see it? |
 | --- | --- |
-| Saved GUI fonts, sizes or colors | Immediately in the GUI. New TUI windows read the preference; use `/font follow` in an existing macOS TUI window. |
+| Saved GUI fonts, sizes or colors | Immediately in the GUI. New dedicated TUI windows read the terminal font and code size. Use `/font follow` to reload those two settings in an existing dedicated window on macOS or Windows. |
 | Enabled display plugin's installed manifest or compiled entry | The GUI replaces the module. For edits in the source directory, compile TypeScript to the declared JavaScript entry and import it with the plugin's **Update** action. |
 | Selected external Skill or CLI plugin content; CLI plugin registration, Skill mounts, MCP configuration or tool plugin enablement | Before the next model request, even in the same run. Already-issued requests, pending approvals and executing calls keep their captured content and bindings. |
 | Saved provider profiles, permission defaults or execution environment | The next run captures the settings. Permission revocation is still checked before execution. |
@@ -282,6 +286,7 @@ From the checkout on the **host**, run `make shell`. It creates or reuses the de
 | macOS Apple Silicon | `bash ./build.sh --stage package-macos` | `bin/macos-arm64/` |
 | Windows x64 | `bash ./build.sh --stage package-windows` | `bin/win64/` |
 | Linux, matching the container architecture | `bash ./build.sh --stage package-linux` | `bin/linux-x64/` or `bin/linux-arm64/` |
+| [Linux CLI and SSH Host](../distribution.md#linux-cli-and-ssh-host), x64 and ARM64 | Prepare the SDK once with `bash scripts/prepare-linux-cli.sh`, then run `bash ./build.sh --stage package-linux-cli` | Both minimal archives and checksums in `bin/` |
 
 After the build, `exit` the container and open the GUI or terminal launcher on the target OS (for example, `open bin/macos-arm64/Achbit.app` on the Mac). See the [repository build instructions](https://github.com/Achbite/Achbit#build-from-source) for checkout and launch commands. For an isolated Debug package, use [Debug control](debug-control.md).
 
@@ -311,7 +316,9 @@ Background completions appear as borderless notices stacked upward from the bott
 
 A completion sound can fail even when the popup appears, and a popup can fail even when the sound plays. The workbench names the affected channel and keeps the error detail. If it cannot receive completion events, **Retry** reconnects the listener without resubmitting the task or replaying completed history.
 
-Transient conversation notifications use one notice layer: each Session keeps at most three entries, which can be dismissed and leave after 8 seconds. A newly observed completed model handoff (for example “已切换至 …”) uses this layer; loading history, revisiting a conversation, and refreshing a model name do not repeat it. Local success feedback such as saving or importing uses the same default lifetime. Copy feedback stays on its button for 1.5 seconds. Failures (including input and attachment errors) and approvals keep their actionable state until resolved or explicitly dismissed.
+Each conversation keeps up to three temporary notices. The latest warning appears first, or the latest notice if there are no warnings. Select **+N** to see the rest. Each notice can be dismissed and expires after 8 seconds by default. A newly observed completed model handoff (for example “已切换至 …”) uses this layer. Loading history, revisiting a conversation and refreshing a model name do not repeat it. Local success feedback such as saving or importing uses the same default lifetime. Message copy buttons briefly show a checkmark on success. Input and attachment errors and approvals keep their actionable state until resolved or explicitly dismissed.
+
+In the sidebar, choose **… → Copy chat ID** for any chat without opening it. A workbench notice appears above Settings and any update control. It lasts 2 seconds on success or 8 seconds if copying fails.
 
 A queued message left unapplied when its run ends gets one inline recovery offer in its own conversation, not a toast, desktop notification or blocking prompt. The actions stay available on that visit. After you have seen the offer, reopening the conversation or restarting the app leaves only **Unsent message history**, which you can expand to recover the text and attachments to your draft without sending. **×** dismisses only the displayed messages on this device, including after a restart; it does not erase Session history. A later submission is a new message even if its text is identical.
 

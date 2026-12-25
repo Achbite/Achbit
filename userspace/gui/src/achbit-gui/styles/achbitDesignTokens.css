@@ -68,6 +68,7 @@
   --ac-navigation-controls-height: var(--ac-titlebar-height);
   --ac-navigation-control-gap: 2px;
   --ac-navigation-title-gap: 8px;
+  --ac-sidebar-footer-row-height: 45px;
   --ac-control-size: 30px;
   --ac-control-size-compact: 24px;
   --ac-control-size-large: 36px;

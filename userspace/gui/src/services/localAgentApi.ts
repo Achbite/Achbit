@@ -1,6 +1,7 @@
 import focusAttachment from '../../../../contracts/agent-runtime/focus-attachment.txt?raw';
 import { EventSourceParserStream } from 'eventsource-parser/stream';
 import { pastedImageBytes, type PastedImageInput } from './pastedImage';
+import { shouldUploadMessageText } from './pastedText';
 import {
   type AgentRecipe,
   type AgentSettings,
@@ -303,7 +304,7 @@ export async function submitLocalAgentCommand(
       if (hostBinding) command = { ...command, hostBinding };
     }
     const content = command.type === 'message.submit' ? command.text : command.task;
-    if (new TextEncoder().encode(content).byteLength > 32 * 1024) {
+    if (shouldUploadMessageText(content, command.filesystemReferences?.length ?? 0)) {
       const reference = await uploadConversationPastedText(command.sessionId, command.commandId, content, signal);
       const filesystemReferences = [...(command.filesystemReferences ?? []), reference];
       command = command.type === 'message.submit' ? { ...command, text: '', filesystemReferences }

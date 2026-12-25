@@ -290,7 +290,13 @@ pub(super) fn workspace(db: &Connection, domain: &str, scope: Option<&str>) -> R
     let cwd = rows.first().map(|v| v["root"].clone());
     let bindings: Vec<_> = rows
         .into_iter()
-        .map(|x| json!({"workspaceId":x["workspaceId"],"displayName":x["displayName"]}))
+        .map(|mut x| {
+            let root = x["root"].take();
+            if let (Some(path), Value::String(label)) = (root.as_str(), &mut x["displayName"]) {
+                crate::conversation_catalog::shorten_folder_label(path, label);
+            }
+            json!({"workspaceId":x["workspaceId"],"displayName":x["displayName"]})
+        })
         .collect();
     Ok(json!({"bindings":bindings,"cwd":cwd}))
 }
@@ -328,12 +334,17 @@ pub(crate) fn base_bindings(
     let mut stmt=db.prepare("WITH roots(id,ord) AS (
         SELECT workspace_id,position FROM project_workspace_bindings WHERE project_id=?2
         UNION ALL SELECT workspace,2147483648+position FROM session_extra_workspace_bases WHERE session=?1)
-        SELECT w.workspace_id,w.display_name FROM roots JOIN workspaces w ON w.workspace_id=id GROUP BY w.workspace_id ORDER BY min(ord),w.workspace_id").map_err(|e|e.to_string())?;
+        SELECT w.workspace_id,w.display_name,w.canonical_root FROM roots JOIN workspaces w ON w.workspace_id=id GROUP BY w.workspace_id ORDER BY min(ord),w.workspace_id").map_err(|e|e.to_string())?;
     let rows = stmt
         .query_map(params![s, project], |row| {
+            let mut display_name = row.get(1)?;
+            crate::conversation_catalog::shorten_folder_label(
+                &row.get::<_, String>(2)?,
+                &mut display_name,
+            );
             Ok(crate::conversation_catalog::WorkspaceBindingDisplayRecord {
                 workspace_id: row.get(0)?,
-                display_name: row.get(1)?,
+                display_name,
             })
         })
         .map_err(|e| e.to_string())?;

@@ -8,7 +8,7 @@ export function createResourceSubscriptions<T>(key: (resource: T) => string,
     unavailable: (indices: number[], error: unknown) => void) => Promise<void>) {
   type Subscriber = { resources: T[]; changed(indices: number[]): void; initialized: boolean; fail(error: unknown): void };
   type Connection = { resources: T[]; covered?: Set<string>; signature: string; abort: AbortController; timer?: ReturnType<typeof setTimeout> };
-  type Hub = { sessionId: string; subscribers: Set<Subscriber>; active?: Connection; pending?: Connection; scheduled: boolean };
+  type Hub = { id: string; sessionId: string; subscribers: Set<Subscriber>; active?: Connection; pending?: Connection; scheduled: boolean };
   const hubs = new Map<string, Hub>();
   function stop(connection?: Connection) {
     if (!connection) return;
@@ -28,7 +28,7 @@ export function createResourceSubscriptions<T>(key: (resource: T) => string,
   function fail(hub: Hub, error: unknown) {
     stop(hub.pending); stop(hub.active);
     hub.pending = undefined; hub.active = undefined;
-    if (hubs.get(hub.sessionId) === hub) hubs.delete(hub.sessionId);
+    if (hubs.get(hub.id) === hub) hubs.delete(hub.id);
     for (const subscriber of [...hub.subscribers]) subscriber.fail(error);
   }
   function schedule(hub: Hub) {
@@ -36,11 +36,11 @@ export function createResourceSubscriptions<T>(key: (resource: T) => string,
     hub.scheduled = true;
     queueMicrotask(() => {
       hub.scheduled = false;
-      if (hubs.get(hub.sessionId) !== hub) return;
+      if (hubs.get(hub.id) !== hub) return;
       const resources = [...new Map([...hub.subscribers].flatMap(subscriber => subscriber.resources.map(resource => [key(resource), resource] as const))).entries()]
         .sort(([a], [b]) => a.localeCompare(b)).map(([, resource]) => resource);
       if (!resources.length) {
-        stop(hub.pending); stop(hub.active); hubs.delete(hub.sessionId); return;
+        stop(hub.pending); stop(hub.active); hubs.delete(hub.id); return;
       }
       const signature = JSON.stringify(resources.map(key));
       if (hub.active?.signature === signature) { stop(hub.pending); hub.pending = undefined; initialize(hub); return; }
@@ -74,11 +74,13 @@ export function createResourceSubscriptions<T>(key: (resource: T) => string,
       }).catch(error => { if (!connection.abort.signal.aborted) fail(hub, error); });
     });
   }
-  return function watch(sessionId: string, resources: T[], signal: AbortSignal, changed: (indices: number[]) => void): Promise<void> {
+  return function watch(sessionId: string, resources: T[], signal: AbortSignal, changed: (indices: number[]) => void, connectionId: string | null = null): Promise<void> {
     if (signal.aborted || !resources.length) return Promise.resolve();
     return new Promise((resolve, reject) => {
-      let hub = hubs.get(sessionId);
-      if (!hub) { hub = { sessionId, subscribers: new Set(), scheduled: false }; hubs.set(sessionId, hub); }
+      // A reconnect can resubscribe before the old stream's cleanup microtask.
+      const id = JSON.stringify([connectionId, sessionId]);
+      let hub = hubs.get(id);
+      if (!hub) { hub = { id, sessionId, subscribers: new Set(), scheduled: false }; hubs.set(id, hub); }
       const owner = hub;
       const dispose = () => {
         signal.removeEventListener('abort', onAbort);

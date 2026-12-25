@@ -92,6 +92,7 @@ fn print_help() {
 
 fn command_help(topic: &str) {
     let key = match topic.trim_start_matches('/') {
+        "auth" => "cli.authUsage",
         "config" | "settings" => "cli.configUsage",
         "session" | "sessions" | "list" | "new" | "resume" | "fork" | "rename" | "delete"
         | "move" | "status" => "cli.manageUsage",
@@ -275,6 +276,8 @@ async fn main() {
 enum Command {
     Help,
     Connections,
+    #[cfg(target_os = "linux")]
+    AuthStorage(Option<achbit_host_connection::credential_mode::CredentialMode>),
     Configure(model_services::ConfigCommand),
     AuthLogin {
         selector: String,
@@ -521,14 +524,24 @@ impl Args {
                 Some("connections" | "models") if positional.len() == 1 => Command::Connections,
                 Some("auth") => match positional.get(1).map(String::as_str) {
                     Some("status") if positional.len() == 2 => Command::Connections,
+                    #[cfg(target_os = "linux")]
+                    Some("storage") if positional.len() <= 3 && api.is_none() => {
+                        let mode = positional
+                            .get(2)
+                            .map(|name| name.parse())
+                            .transpose()
+                            .map_err(|_| crate::language().text("cli.authUsage"))?;
+                        Command::AuthStorage(mode)
+                    }
                     Some("login") if (3..=4).contains(&positional.len()) => {
-                        let method = positional.get(3).map(String::as_str).unwrap_or("browser");
-                        if !matches!(method, "browser" | "device") {
-                            return Err(crate::language().text("cli.loginMethod").into());
-                        }
+                        let ssh = env::var_os("SSH_CONNECTION").is_some()
+                            || env::var_os("SSH_CLIENT").is_some();
                         Command::AuthLogin {
                             selector: positional[2].clone(),
-                            device_code: method == "device",
+                            device_code: model_services::device_login(
+                                positional.get(3).map(String::as_str),
+                                ssh,
+                            )?,
                         }
                     }
                     Some("logout") if positional.len() == 3 => Command::AuthLogout {
@@ -805,7 +818,7 @@ async fn resolve_cli_filesystem_references(
     files: &[String],
     directories: &[String],
 ) -> Result<Vec<FilesystemReference>, String> {
-    if files.len() + directories.len() > 8 {
+    if files.len() + directories.len() > achbit_kernel_abi::MAX_MESSAGE_FILESYSTEM_REFERENCES {
         return Err(crate::language().text("cli.attachmentLimit").to_string());
     }
     let references = files
@@ -837,6 +850,8 @@ async fn run(client: &HttpKernelClient, args: Args) -> Result<Outcome, String> {
     {
         return Err(crate::language().text("cli.fileOptions").to_string());
     }
+    #[cfg(target_os = "linux")]
+    model_services::verify_credential_write(client, &args).await?;
     match args.command {
         Command::Help => Ok(Outcome::Done),
         Command::Storage(filter) => {
@@ -891,6 +906,10 @@ async fn run(client: &HttpKernelClient, args: Args) -> Result<Outcome, String> {
             Ok(Outcome::Done)
         }
         Command::Connections => model_services::connections(client).await,
+        #[cfg(target_os = "linux")]
+        Command::AuthStorage(mode) => {
+            model_services::storage(client, args.host_data_dir, mode).await
+        }
         Command::Configure(command) => model_services::configure(client, command).await,
         Command::AuthLogin {
             selector,

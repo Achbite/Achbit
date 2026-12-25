@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from difflib import unified_diff
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -316,6 +317,11 @@ class Workflow:
                 'Development container mounts another worktree; use the matching make shell configuration')
         self.container_run('bash', '-c', 'command -v cargo && command -v pnpm && command -v node && command -v python3')
         self.receipt['version'] = self.data.get('version', project_version(self.root))
+        if self.data['mode'] == 'release' and 'linux' in self.data['release']['platforms']:
+            machine = self.container_run('uname', '-m').splitlines()[-1]
+            require(machine in ('aarch64', 'x86_64'), f'Unsupported Linux architecture: {machine}')
+            self.linux_arm = machine == 'aarch64'
+            self.container_run('bash', 'scripts/build-platforms.sh', '--check-linux-cli')
         if self.data['mode'] == 'local':
             return
         self.git('check-ref-format', '--branch', self.data['base'])
@@ -465,9 +471,16 @@ class Workflow:
                 names = [prefix + 'win64.zip', prefix + 'win64-setup.exe']
                 target = 'windows-x86_64'
             else:
-                arch = self.container_run('uname', '-m').splitlines()[-1]
-                require(arch in ('aarch64', 'x86_64'), f'Unsupported Linux architecture: {arch}')
-                suffix, target = ('arm64', 'linux-aarch64') if arch == 'aarch64' else ('x64', 'linux-x86_64')
+                suffix, target = ('arm64', 'linux-aarch64') if self.linux_arm else ('x64', 'linux-x86_64')
+                for arch in ('x64', 'arm64'):
+                    archive = output / f'Achbit-CLI-{version}-linux-{arch}-minimal.tar.xz'
+                    checksum = archive.with_suffix('.xz.sha256')
+                    require(archive.is_file() and archive.stat().st_size and checksum.is_file(),
+                            f'Missing Linux CLI archive or checksum: {archive.name}')
+                    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+                    require(checksum.read_text() == f'{digest}  {archive.name}\n',
+                            f'Invalid Linux CLI checksum: {archive.name}')
+                    artifacts.extend([archive, checksum])
                 names = [prefix + f'linux-{suffix}.tar.gz', prefix + f'linux-{suffix}.AppImage']
             selected = [output / name for name in names]
             require(all(p.is_file() and p.stat().st_size for p in selected), f'Missing or empty {platform} artifacts: {names}')
@@ -491,7 +504,10 @@ class Workflow:
 
     def publish(self):
         with self.stage('package'):
-            self.build(['package-' + p for p in self.data['release']['platforms']])
+            stages = ['package-' + p for p in self.data['release']['platforms']]
+            if 'package-linux' in stages:
+                stages.append('package-linux-cli')
+            self.build(stages)
         with self.stage('sign-feed'):
             artifacts, updates = self.artifact_paths()
             env = {**os.environ, 'CONTAINER_NAME': self.container, 'WORKDIR_IN_CTNR': self.workdir}

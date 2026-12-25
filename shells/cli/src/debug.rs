@@ -613,8 +613,13 @@ async fn launch(args: &Args, root: &Path) -> Result<(), String> {
     if !args.flag("headless") {
         let started = Instant::now();
         let log = File::create(dirs.log_dir.join("debug-gui.log")).map_err(|e| e.to_string())?;
+        let mut command = Command::new(gui_binary);
+        // WKWebsiteDataStore ignores the WebView directory on macOS. Scope only this
+        // Debug GUI to the requested state root, leaving the Host environment intact.
+        #[cfg(target_os = "macos")]
+        command.env("HOME", root).env("CFFIXED_USER_HOME", root);
         let mut gui = achbit_host_connection::process::spawn_independent_shell(
-            Command::new(gui_binary)
+            command
                 .current_dir(&workspace)
                 .stdin(Stdio::null())
                 .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
