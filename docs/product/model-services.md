@@ -24,6 +24,29 @@ achbit-cli --model PROFILE_ID ask "Explain this code."
 
 In the TUI, `/model` or `/connection` opens the terminal picker; `/model PROFILE_ID` selects directly. CLI chat and TUI `/model` select the profile to send with subsequent input in that terminal conversation. Neither this terminal override nor `--model … ask` is an edit to the new-conversation default. To explicitly change the default profile from the CLI, use `models default PROFILE_ID`. For DeepSeek setup, see the [DeepSeek setup guide](deepseek.md).
 
+### Sign in over SSH on Linux
+
+Run these commands on the server as the SSH user, with the same user root as the desktop connection. `auth storage` shows the preference for new credentials. If the server has no unlocked Secret Service, choose a mode before adding a key or signing in.
+
+| Command | New API keys and subscription sign-ins |
+| --- | --- |
+| `achbit-cli auth storage auto` | Default. Use Secret Service and show the available alternatives if it fails. |
+| `achbit-cli auth storage keyring` | Require Secret Service. |
+| `achbit-cli auth storage file` | Remember credentials across Host restarts using encrypted files on the server. |
+| `achbit-cli auth storage ephemeral` | Keep values only in this Host's memory. Connect the GUI first or run `achbit-cli start-host` so the Host stays up between CLI calls. |
+
+Use these commands to remember a subscription on a trusted server.
+
+```sh
+achbit-cli auth storage file
+achbit-cli auth login openai-codex device
+achbit-cli auth status
+```
+
+Under SSH, omitting the method selects `device`. The Host checks storage before requesting a code. Open the displayed provider URL in a local browser and enter the one-time code for the sign-in you started. The remote Host receives and refreshes the tokens. When retrying by adapter, the CLI reuses a connection if exactly one is waiting for sign-in and has no credential reference. For a specific account, pass its connection ID instead. Use `achbit-cli auth logout CONNECTION_ID` to clear the login on the server.
+
+The same selection applies to **Models & services** in the connected GUI and to `connections set --api-key-file -`. Supply the key on stdin. Changing the default does not move existing credentials. Refresh uses the original store. To change an existing login's storage, sign in again under the new preference. SSH reconnection to the same Host preserves memory credentials. After a Host restart, sign in again by ID or re-enter the key. The model configuration remains available.
+
 ## Configure through the CLI
 
 The configuration CLI requires a native session with a Shell tool and Host execution enabled under the current permission policy. Read the installed [operations guide](operations.md) with the built-in file reader to obtain `achbitCli` and `hostDataDirectory` in **Achbit product resources**. These resources remain in the sent conversation history without changing the Shell tool declaration. `--host-data-dir` attaches to that existing Host and never starts another instance. It overrides inherited ACHBIT_API_URL/ACHBIT_PORT and selects the actual Host data directory even when Shell HOME is task-local. `ACHBIT_USER_ROOT` remains the way to start/select an independent instance outside a task.
@@ -62,11 +85,11 @@ Open **Settings → Agent management**, select a registered Codex or DeepSeek Ha
 
 Member task execution has a separate permission boundary. A successful account check applies to the registered CLI profile. The member session keeps its own execution history and sandbox.
 
-**Models & services** configures the connections used directly by Achbit, including its own Codex Coding Plan login. On macOS, the Host encrypts its API keys and subscription credentials with AES-256-GCM. The encrypted files live under `config/user/local/secrets/encrypted-credentials/`. The random key lives separately at `data/model-credentials.key` with owner-only permissions. To restore these credentials from a backup, restore the configuration and its matching key. A process with access to both can decrypt them.
+**Models & services** configures the connections used directly by Achbit, including its own Codex Coding Plan login. On macOS and in Linux `file` mode, the Host encrypts its API keys and subscription credentials with AES-256-GCM. The encrypted files live under `config/user/local/secrets/encrypted-credentials/`. The random key lives separately at `data/model-credentials.key` with owner-only permissions. To restore these credentials from a backup, restore the configuration and its matching key. A process with access to both can decrypt them.
 
 An existing macOS Keychain credential moves on first use of its connection. macOS may ask for access to the old item during that step. Achbit reads the encrypted replacement back before removing the old item. If migration fails, the original remains available for retry. New credentials, normal model requests and token refreshes use the local encrypted files. External CLI accounts use the vendor's own credential store.
 
-Windows uses Credential Manager and Linux uses Secret Service. On Windows, saving, migrating or rotating a key makes its new entry persistent for the current user on this device. Existing Windows entries retain their original persistence until rotated. Older plaintext configurations on all platforms are removed once every imported value is verified. The connection list reports configured references, and a model request verifies access.
+Windows uses Credential Manager and Linux defaults to Secret Service. On Windows, saving, migrating or rotating a key makes its new entry persistent for the current user on this device. Existing Windows entries retain their original persistence until rotated. Older plaintext configurations on all platforms are removed once every imported value is verified in durable storage. The connection list reports configured references, and a model request verifies access.
 
 ## API and Coding Plan selection
 

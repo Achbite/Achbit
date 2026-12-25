@@ -56,6 +56,8 @@ ssh devbox /opt/achbit/achbit-cli --check-env
 achbit-cli ssh connect --host devbox --remote-cli /opt/achbit/achbit-cli --wait
 ```
 
+If Secret Service is unavailable, choose how the SSH Host stores new credentials. On a trusted server run `./achbit-cli auth storage file` to remember them. The encryption key and encrypted files both live under your server account. For memory only, connect the GUI first or run `./achbit-cli start-host`, then use `./achbit-cli auth storage ephemeral`. A Host restart clears memory credentials. You can now add an API key in the connected GUI or run `./achbit-cli auth login openai-codex device` and enter the one-time code in your local browser. See [SSH sign-in](product/model-services.md#sign-in-over-ssh-on-linux).
+
 [Optional PATH registration](#terminal-command-registration) adds `achbit` and `achbit-cli` for this package. Upgrade manually. Finish tasks, close connected clients, stop any persistent Host with `./achbit-cli stop-host`, then replace the complete program directory. Keep user data separate.
 
 ### Start or resume a conversation
@@ -184,6 +186,8 @@ Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体�
 ssh devbox /opt/achbit/achbit-cli --check-env
 achbit-cli ssh connect --host devbox --remote-cli /opt/achbit/achbit-cli --wait
 ```
+
+服务器没有可用的 Secret Service 时，先在远端选择新凭据的保存方式。可信服务器可用 `./achbit-cli auth storage file` 记住登录，密文和密钥分别保存在服务器当前账户下。如需仅在内存中保留凭据，先连接 GUI 或执行 `./achbit-cli start-host`，再用 `./achbit-cli auth storage ephemeral`，Host 重启后需重新登录。接着可在已连接的 GUI 添加 API Key，或执行 `./achbit-cli auth login openai-codex device`，在本地浏览器输入一次性设备码。详见 [SSH 登录说明](product/model-services.md#sign-in-over-ssh-on-linux)。
 
 精简包可按需[注册终端命令](#注册终端命令)，提供 `achbit` 和 `achbit-cli` 两个入口。升级需手动完成。先结束任务并关闭已连接的客户端，如有常驻 Host，用 `./achbit-cli stop-host` 停止，再整体替换程序目录。用户数据单独保存。
 
