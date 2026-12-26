@@ -3,7 +3,7 @@ import test from 'node:test';
 import { admitSessionEvents } from '../dist/local-agent/admission.js';
 import { prepareApprovalReview } from '../dist/local-agent/approvalReview.js';
 import { buildAgentProviderRequest } from '../dist/local-agent/contextComposer.js';
-import { cancelRun } from '../dist/local-agent/loopTools.js';
+import { cancelRun, dispatchPendingTools } from '../dist/local-agent/loopTools.js';
 import { loopSnapshot } from '../dist/index.js';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
 import { assertRuntimeContract } from './support/runtimeContract.mjs';
@@ -255,4 +255,33 @@ test('cold stop cannot report an approved GitHub write as unexecuted without a k
     if (facts.length) assert.equal(result.settlement.error.code, 'tool_effect_outcome_unknown');
     assert.doesNotThrow(() => admitSessionEvents(current, committed));
   }
+});
+
+for (const reject of [false, true]) test('service shutdown preserves an outstanding approval when the wait '
+  + (reject ? 'rejects' : 'wakes'), async () => {
+  const approvalId = 'approval:login';
+  const { current, journal } = await snapshot(call('github.actions.logs'),
+    event('approval.requested', { approvalId, preview: {
+      summary: 'Connect GitHub', effects: ['network'], logicalTargets: ['https://api.github.com'],
+      operation: { toolName: 'github.actions.logs', arguments: {} }, reviewPolicy: { githubConnection: true },
+    } }, { callId: 'call:read' }),
+    event('run.waiting', { reason: 'approval', detail: 'Waiting for GitHub.' }));
+  const stop = new AbortController();
+  const readSnapshot = async () => loopSnapshot(sessionId, await readEvents(journal, sessionId));
+  const deps = {
+    readSnapshot,
+    async waitForChange() {
+      stop.abort('session_service_stopped');
+      if (reject) throw stop.signal.reason;
+    },
+    async commit(change) {
+      const events = typeof change === 'function' ? change(await readSnapshot()) : [change];
+      for (const item of events) await journal.append(item);
+      return readSnapshot();
+    },
+  };
+  await assert.rejects(dispatchPendingTools(current, deps, runId, stop.signal, 'recover'), reason => reason === stop.signal.reason);
+  const restored = await readSnapshot();
+  assert.deepEqual(restored.events, current.events);
+  assert.equal(restored.state.pendingApproval.approvalId, approvalId);
 });

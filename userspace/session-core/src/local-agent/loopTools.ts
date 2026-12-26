@@ -442,13 +442,22 @@ export async function dispatchPendingTools(snapshot: LoopSnapshot, deps: AgentLo
     // Later order barriers were never submitted, even if the current segment failed.
     const current = await deps.readSnapshot();
     const unresolved = new Set(pendingToolRequests(current.events, runId).map(event => event.callId));
-    for (const event of pending.slice(enteredSegmentEnd)) if (unresolved.has(event.callId)) await deps.commit({
-      type: 'tool.not-executed', sessionId: event.sessionId, runId, callId: event.callId,
-      payload: { attemptId: event.payload.attemptId, reason: 'cancelled' },
-    });
+    for (const event of pending.slice(enteredSegmentEnd)) if (unresolved.has(event.callId)) {
+      await markNotExecuted(deps, signal, event);
+    }
     throw error;
   }
   return undefined;
+}
+
+async function markNotExecuted(deps: AgentLoopDeps, signal: AbortSignal, event: ToolRequestEvent, predecessorCallId?: string) {
+  await deps.commit(current => {
+    // Service shutdown suspends the run. The same unanswered gate must survive restart.
+    if (signal.reason === 'session_service_stopped' && awaitingApproval(current.events, event)) return [];
+    return [{ type: 'tool.not-executed', sessionId: event.sessionId, runId: event.runId, callId: event.callId,
+      payload: { attemptId: event.payload.attemptId, reason: predecessorCallId ? 'dependencyFailed' : 'cancelled',
+        ...(predecessorCallId ? { predecessorCallId } : {}) } }];
+  });
 }
 
 async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent[], dependencies: Map<string, string[]>,
@@ -474,24 +483,20 @@ async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent
     if (!failure || signal.aborted && failure.error === signal.reason) failure = { error };
     controller.abort(error);
   };
-  const markNotExecuted = async (event: ToolRequestEvent, predecessorCallId?: string) => {
-    await deps.commit({ type: 'tool.not-executed', sessionId: event.sessionId, runId, callId: event.callId,
-      payload: { attemptId: event.payload.attemptId, reason: predecessorCallId ? 'dependencyFailed' : 'cancelled',
-        ...(predecessorCallId ? { predecessorCallId } : {}) } });
-  };
   try {
     while (true) {
       const snapshot = await deps.readSnapshot();
       const pending = new Set(pendingToolRequests(snapshot.events, runId).map(event => event.callId));
+      if (signal.reason === 'session_service_stopped') signal.throwIfAborted();
       const remaining = segment.filter(event => pending.has(event.callId));
       if (!remaining.length && !active.size) break;
       for (const event of remaining) {
         if (active.has(event.callId)) continue;
-        if (controller.signal.aborted) { await markNotExecuted(event); approvals.delete(event.callId); continue; }
+        if (controller.signal.aborted) { await markNotExecuted(deps, signal, event); approvals.delete(event.callId); continue; }
         const predecessors = dependencies.get(event.callId) ?? [];
         const failed = deps.toolExecution !== 'parallel'
           && predecessors.find(id => !pending.has(id) && snapshot.state.activities[`tool:${id}`]?.status !== 'completed');
-        if (failed) { await markNotExecuted(event, failed); continue; }
+        if (failed) { await markNotExecuted(deps, signal, event, failed); continue; }
         if (predecessors.some(id => pending.has(id))) continue;
         const waiting = approvals.get(event.callId);
         if (waiting) {
@@ -560,7 +565,7 @@ async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent
       try {
         if ('error' in completed) throw completed.error;
         if (completed.reply.status === 'approvalRequired') {
-          if (controller.signal.aborted) await markNotExecuted(event);
+          if (controller.signal.aborted) await markNotExecuted(deps, signal, event);
           else queuedGates.set(event.callId, { reply: completed.reply, permissions: completed.permissions, fileGrants: completed.fileGrants });
         } else await acceptToolReply(deps, event, completed.reply, controller.signal);
       } catch (error) {
@@ -575,14 +580,14 @@ async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent
     for (const item of await Promise.all(active.values())) {
       if ('error' in item) {
         stop(item.error);
-        if (reviewing === item.event.callId) await markNotExecuted(item.event);
-      } else if ('accepted' in item || item.reply.status === 'approvalRequired') await markNotExecuted(item.event);
+        if (reviewing === item.event.callId) await markNotExecuted(deps, signal, item.event);
+      } else if ('accepted' in item || item.reply.status === 'approvalRequired') await markNotExecuted(deps, signal, item.event);
       else await acceptToolReply(deps, item.event, item.reply, controller.signal);
     }
     const current = await deps.readSnapshot();
     for (const event of segment) if (!active.has(event.callId)
       && pendingToolRequests(current.events, runId).some(item => item.callId === event.callId)
-      && !current.events.some(item => item.type === 'tool.started' && item.callId === event.callId)) await markNotExecuted(event);
+      && !current.events.some(item => item.type === 'tool.started' && item.callId === event.callId)) await markNotExecuted(deps, signal, event);
   } finally { signal.removeEventListener('abort', onAbort); }
   if (failure) throw failure.error;
   signal.throwIfAborted();
