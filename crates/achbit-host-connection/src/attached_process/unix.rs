@@ -52,7 +52,7 @@ fn terminate(process: &Process, deadline: Instant) -> io::Result<()> {
             pause(deadline)?;
         }
         if process.state()? == State::Stopped {
-            let children = process.children()?;
+            let children = process.children(deadline)?;
             if process.state()? == State::Stopped {
                 let mut errors = Vec::new();
                 for child in children {
@@ -93,6 +93,45 @@ mod tests {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn force_quit_follows_each_generation_of_a_live_process_tree() {
+        struct Descendant(Process);
+        impl Drop for Descendant {
+            fn drop(&mut self) {
+                let _ = self.0.signal(libc::SIGKILL);
+            }
+        }
+
+        let mut host = Fixture(
+            Command::new("sh")
+                .args(["-c", "sh -c 'sleep 60 & echo $$ $!; wait' & wait"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut line = String::new();
+        BufReader::new(host.0.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let descendants: Vec<_> = line
+            .split_ascii_whitespace()
+            .map(|pid| Descendant(Process::open(pid.parse().unwrap()).unwrap()))
+            .collect();
+        assert_eq!(descendants.len(), 2);
+        assert!(descendants
+            .iter()
+            .all(|p| p.0.state().unwrap() != State::Exited));
+        let target = PinnedProcess(Process::open(host.0.id() as i32).unwrap());
+        target
+            .terminate_tree(Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        assert!(target.0.state().unwrap() == State::Exited);
+        assert!(descendants
+            .iter()
+            .all(|p| p.0.state().unwrap() == State::Exited));
     }
 
     #[test]

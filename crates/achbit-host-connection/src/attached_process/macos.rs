@@ -85,7 +85,7 @@ impl Process {
         }
     }
 
-    pub(super) fn children(&self) -> io::Result<Vec<Self>> {
+    pub(super) fn children(&self, _deadline: std::time::Instant) -> io::Result<Vec<Self>> {
         let mut pids = vec![0i32; 32];
         loop {
             let bytes = i32::try_from(pids.len() * size_of::<i32>()).map_err(io::Error::other)?;

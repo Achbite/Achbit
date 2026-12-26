@@ -113,37 +113,14 @@ fn linux_group_has_live_members(group: libc::pid_t) -> io::Result<bool> {
         if pgid != group {
             continue;
         }
-        let stat = match fs::read(entry.path().join("stat")) {
-            Ok(bytes) => bytes,
+        let stat = match crate::linux_proc::Stat::read(pid) {
+            Ok(stat) => stat,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
         };
-        // comm can contain spaces, ')' and non-UTF8 bytes. Fields following
-        // its final ')' are ASCII. Recheck pgrp in that same status snapshot.
-        let fields = stat
-            .iter()
-            .rposition(|byte| *byte == b')')
-            .and_then(|end| std::str::from_utf8(&stat[end + 1..]).ok())
-            .ok_or_else(|| io::Error::other("Invalid service process status"))?;
-        let mut fields = fields.split_ascii_whitespace();
-        let state = fields
-            .next()
-            .ok_or_else(|| io::Error::other("Missing service process state"))?;
-        let observed_group: libc::pid_t = fields
-            .nth(1)
-            .and_then(|id| id.parse().ok())
-            .ok_or_else(|| io::Error::other("Missing service process group"))?;
-        if observed_group == group {
-            if !matches!(state, "Z" | "X") {
-                return Ok(true);
-            }
-            // A leader can call pthread_exit while another thread continues.
-            // num_threads is field 20, following the observed pgrp (field 5).
-            let threads: usize = fields
-                .nth(14)
-                .and_then(|n| n.parse().ok())
-                .ok_or_else(|| io::Error::other("Missing service thread count"))?;
-            if threads > 1 {
+        // Recheck the group in the same snapshot as the process state.
+        if stat.group == group {
+            if !stat.exited() {
                 return Ok(true);
             }
             saw_exited = true;
@@ -156,17 +133,7 @@ fn linux_group_has_live_members(group: libc::pid_t) -> io::Result<bool> {
             || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH));
     }
     // A restricted procfs can omit processes of other users entirely.
-    let mounts = fs::read_to_string("/proc/self/mounts")?;
-    Ok(!mounts.lines().any(|line| {
-        let mut fields = line.split_ascii_whitespace();
-        fields.nth(1) == Some("/proc")
-            && fields.next() == Some("proc")
-            && fields.next().is_some_and(|opts| {
-                !opts
-                    .split(',')
-                    .any(|v| v.starts_with("hidepid=") && !matches!(v, "hidepid=0" | "hidepid=off"))
-            })
-    }))
+    Ok(!crate::linux_proc::lists_all_processes()?)
 }
 
 fn unfinished_launches(directory: &Path) -> io::Result<bool> {

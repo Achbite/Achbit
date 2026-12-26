@@ -12,6 +12,8 @@ mod client_lease;
 pub mod computer_use;
 pub mod development_service;
 pub mod installation;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod linux_proc;
 pub mod loopback_http;
 pub mod member_mcp;
 pub mod process;
