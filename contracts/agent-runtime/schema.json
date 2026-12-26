@@ -4626,7 +4626,7 @@
         "reviewPolicy": {"$ref": "#/$defs/JsonObject"},
         "revalidation": {
           "type": "object", "additionalProperties": false, "required": ["authorityId", "reason"],
-          "properties": {"authorityId": {"$ref": "#/$defs/Id"}, "reason": {"enum": ["revoked", "scopeChanged", "reviewUnavailable"]}}
+          "properties": {"authorityId": {"$ref": "#/$defs/Id"}, "reason": {"enum": ["revoked", "scopeChanged", "reviewUnavailable", "githubAuthentication"]}}
         },
         "operation": {
           "type": "object",

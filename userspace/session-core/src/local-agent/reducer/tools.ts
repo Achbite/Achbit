@@ -93,6 +93,15 @@ export function applyApprovalRequested(
   const previousApproval = next.pendingApprovals.find(item => item.callId === event.callId);
   if (previousApproval) settleActivity(next, approvalActivityId(previousApproval.approvalId), 'cancelled');
   writableRecord(next, 'activities');
+  // Older journals recorded the login probe as a start. The connection
+  // challenge confirms this same operation still awaits authorization.
+  const tool = next.activities[toolActivityId(event.callId)];
+  const preview = event.payload.preview;
+  if (tool?.status === 'active' && tool.runId === event.runId && preview.reviewPolicy?.githubConnection === true
+    && preview.operation?.toolName === tool.label && tool.label.startsWith('github.')) {
+    const { startedAt: _probe, ...pending } = tool;
+    next.activities[tool.activityId] = { ...pending, status: 'requested' };
+  }
   const approval = {
     approvalId: event.payload.approvalId,
     runId: event.runId,

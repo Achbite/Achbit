@@ -1,6 +1,6 @@
 import { KERNEL_REQUEST_VERSION, KERNEL_REPLY_VERSION, providerRuntimeForPurpose } from '@achbit/protocol';
 import type {
-  SessionEvent, PlanAuthority, ToolExecutionRequest, LocalAgentError, NewSessionEvent, ToolExecutionReply,
+  SessionEvent, PlanAuthority, EffectPreview, ToolExecutionRequest, LocalAgentError, NewSessionEvent, ToolExecutionReply,
   ToolExecutionRecord, ToolInputRejection, RunSettlement, RunRuntimeSnapshot, PreparedToolDescriptor,
 } from '@achbit/protocol';
 import type { LoopSnapshot, AgentLoopDeps, LoopResult, LoopCommand, ExpectedToolRecordIdentity } from './loopTypes.js';
@@ -367,6 +367,14 @@ export function interruptedApprovalReviews(snapshot: LoopSnapshot, runId: string
         error: { code: 'approval_review_interrupted', message: reason } } }));
 }
 
+// A permission change cannot answer a pending login question. An explicit
+// denial still returns to Kernel admission and never dispatches the plugin.
+function connectionPending(preview: EffectPreview, state: SessionState) {
+  if (preview.reviewPolicy?.githubConnection !== true) return false;
+  const permission = preview.reviewPolicy.subject === 'network' ? 'agent.permissions.networkRead' : 'agent.permissions.external';
+  return (state.publishedPermissions ?? state.permissionOverrides)[permission] !== 'deny';
+}
+
 /** Execution is concurrent; all facts still pass through the Actor's serial commit port. */
 export async function dispatchPendingTools(snapshot: LoopSnapshot, deps: AgentLoopDeps, runId: string, signal: AbortSignal, restore?: 'resume' | 'recover'): Promise<LoopResult | undefined> {
   // The turn already captured pending proposals. Execution still obtains current permissions and effects.
@@ -378,7 +386,7 @@ export async function dispatchPendingTools(snapshot: LoopSnapshot, deps: AgentLo
     const changedAt = restore === 'resume' ? snapshot.events.findLast(event => event.type === 'session.permissions.updated')?.sequence ?? 0 : 0;
     const permissions = JSON.stringify(snapshot.state.publishedPermissions ?? snapshot.state.permissionOverrides);
     for (const approval of snapshot.state.pendingApprovals) {
-      if (approval.runId === runId && approval.sequence > changedAt) priorWaits.set(approval.callId, permissions);
+      if (approval.runId === runId && (approval.sequence > changedAt || connectionPending(approval.preview, snapshot.state))) priorWaits.set(approval.callId, permissions);
     }
   }
   const parallel = deps.toolExecution === 'parallel';
@@ -489,7 +497,8 @@ async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent
         const waiting = approvals.get(event.callId);
         if (waiting) {
           const approval = latestApproval(snapshot.events, runId, event.callId);
-          if (!approval.resolved && JSON.stringify(snapshot.state.publishedPermissions ?? snapshot.state.permissionOverrides) === waiting) continue;
+          if (!approval.resolved && (JSON.stringify(snapshot.state.publishedPermissions ?? snapshot.state.permissionOverrides) === waiting
+            || (approval.requested && connectionPending(approval.requested.payload.preview, snapshot.state)))) continue;
           approvals.delete(event.callId);
         }
         if (deps.toolExecution !== 'parallel' && active.size >= 4) continue;
@@ -499,7 +508,7 @@ async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent
           queuedGates.delete(event.callId);
           // Keep one gate processor in the existing pool. Its Provider/evidence reads may take
           // time; the other slots must still publish terminals and admit independent successors.
-          if (gate.fileGrants === fileGrants(snapshot)) {
+          if (gate.fileGrants === fileGrants(snapshot) || connectionPending(gate.reply.preview, snapshot.state)) {
             reviewing = event.callId;
             active.set(event.callId, acceptToolReply(deps, event, gate.reply, controller.signal).then(
               accepted => ({ event, accepted, permissions: gate.permissions }), error => ({ event, error })));
@@ -581,6 +590,15 @@ async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent
   return undefined;
 }
 
+// A missing kernel record proves nothing about a dispatch after approval.
+// Recovery and a cold stop must use the same evidence of a still-pending wait.
+export function awaitingApproval(events: readonly SessionEvent[], request: ToolRequestEvent): boolean {
+  const { runId, callId } = request;
+  const { requested, resolved } = latestApproval(events, runId, callId);
+  return !!requested && !resolved && !events.some(event => event.type === 'tool.started'
+    && event.runId === runId && event.callId === callId && event.sequence > requested.sequence);
+}
+
 export async function cancelRun(
   snapshot: LoopSnapshot,
   command: Extract<LoopCommand, { type: 'cancel' }>,
@@ -606,7 +624,7 @@ export async function cancelRun(
     if (reply.status !== 'notFound') {
       await commitToolRecord(reply.record, expectedToolRecordIdentity(snapshot, current), commit);
       if (reply.record.outcome === 'indeterminate') indeterminate = reply.record.error;
-    } else if (latestApproval(snapshot.events, command.runId, current.callId).requested) {
+    } else if (awaitingApproval(snapshot.events, current)) {
       await commit({ type: 'tool.not-executed', sessionId: snapshot.state.sessionId, runId: command.runId,
         callId: current.callId, payload: { attemptId: current.payload.attemptId, reason: 'cancelled' } });
     } else {

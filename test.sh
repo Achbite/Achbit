@@ -119,6 +119,7 @@ run_workspace_shell() {
 run_cli_e2e() {
   python3 -I -S ./scripts/tests/owned-daemon.py
   python3 -I -S ./scripts/tests/plugin-repair-cli.py
+  python3 -I -S ./scripts/tests/github-connection-cli.py
   if [ "$profile" = full ]; then
     dev_printf '[test] Local Agent runtime and shared projection shells\n' '[test] 本地 Agent 真实链路与共享投影壳\n'
   fi

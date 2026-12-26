@@ -572,6 +572,7 @@ struct AttemptCompletion {
     phase: ActivePhase,
     cancel_phase: Option<ActivePhase>,
     outcome_claimed: bool,
+    approval_pending: bool,
     complete: bool,
 }
 
@@ -629,12 +630,22 @@ impl AttemptControl {
         complete.notify_all();
     }
 
-    fn completed_before_execution(&self) -> bool {
+    // A cancel request may already hold a copy of this control when the
+    // provider confirms that the requested effect still needs approval.
+    fn mark_approval_pending(&self) {
+        let (state, _) = self.completion.as_ref();
+        state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .approval_pending = true;
+    }
+
+    fn completed_without_effect(&self) -> bool {
         let (state, _) = self.completion.as_ref();
         let state = state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.complete && state.phase == ActivePhase::Prepared
+        state.complete && (state.phase == ActivePhase::Prepared || state.approval_pending)
     }
 
     fn wait_complete(&self, timeout: Duration) -> bool {
@@ -936,6 +947,11 @@ impl PreparedEffect {
         }
     }
 
+    fn is_direct_github(&self) -> bool {
+        self.source_binding.is_none()
+            && self.binding.provider_ref() == "tool-provider:first-party:github"
+    }
+
     fn is_github_write(&self) -> bool {
         self.scope == PreparedEffectScope::External
             && self.binding.provider_ref() == "tool-provider:first-party:github"
@@ -1206,10 +1222,14 @@ impl LocalToolRecordStore {
         })
     }
 
-    fn read(&self, call_id: &str) -> Result<Option<Value>, LocalAgentKernelError> {
-        let connection = self.connection.lock().map_err(|_| {
+    fn lock_records(&self) -> Result<std::sync::MutexGuard<'_, Connection>, LocalAgentKernelError> {
+        self.connection.lock().map_err(|_| {
             LocalAgentKernelError::new("tool_record_lock_failed", "ToolRecord store lock poisoned.")
-        })?;
+        })
+    }
+
+    fn read(&self, call_id: &str) -> Result<Option<Value>, LocalAgentKernelError> {
+        let connection = self.lock_records()?;
         let encoded = connection
             .query_row(
                 "SELECT record_json FROM tool_records
@@ -1246,14 +1266,7 @@ impl LocalToolRecordStore {
         let encoded = serde_json::to_string(record).map_err(|error| {
             LocalAgentKernelError::new("tool_record_encode_failed", error.to_string())
         })?;
-        self.connection
-            .lock()
-            .map_err(|_| {
-                LocalAgentKernelError::new(
-                    "tool_record_lock_failed",
-                    "ToolRecord store lock poisoned.",
-                )
-            })?
+        self.lock_records()?
             .execute(
                 "INSERT INTO tool_records(
                      record_id, session_id, run_id, call_id, attempt_id, tool_name,

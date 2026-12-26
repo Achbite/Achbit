@@ -3,6 +3,7 @@ import test from 'node:test';
 import { admitSessionEvents } from '../dist/local-agent/admission.js';
 import { prepareApprovalReview } from '../dist/local-agent/approvalReview.js';
 import { buildAgentProviderRequest } from '../dist/local-agent/contextComposer.js';
+import { cancelRun } from '../dist/local-agent/loopTools.js';
 import { loopSnapshot } from '../dist/index.js';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
 import { assertRuntimeContract } from './support/runtimeContract.mjs';
@@ -24,7 +25,7 @@ const settlement = (fields = {}) => event('provider.turn.settled', {
   outcome: 'completed', orderedCallIds: ['call:read'], ...fields,
 });
 
-async function snapshot(...extra) {
+async function runningJournal() {
   const journal = new InMemoryCommandJournal();
   await createSession(journal, sessionId);
   await journal.append({ type: 'input.accepted', sessionId,
@@ -32,6 +33,11 @@ async function snapshot(...extra) {
   await journal.append({ type: 'message.committed', sessionId,
     payload: { messageId: 'message:input', role: 'user', content: 'Inspect the change.', filesystemReferences: [], pluginSelections: [] } });
   await journal.append(event('run.started', { inputMessageId: 'message:input', workspaceBindings: [], runtimeSnapshot: runtime }));
+  return journal;
+}
+
+async function snapshot(...extra) {
+  const journal = await runningJournal();
   const receipt = { providerRequestId: requestId, purpose: 'approvalReview', responseConstraint: 'normal',
     dynamicInstructionBytes: 0, messages: [], workspaceBindings: [], tools: [],
     reviewInput: { instructions: 'Read the exact evidence.', content: 'original evidence '.repeat(2000) },
@@ -189,4 +195,64 @@ test('approval context admits declared read aliases and keeps decisions and Plan
     pendingPlan: { review: { status: 'reviewing', providerRequestId: requestId } } } };
   assert.throws(() => admitSessionEvents(planSnapshot, [event('context.composed', reading.receipt)]), /approval_review_context_invalid/);
   assert.doesNotThrow(() => admitSessionEvents(planSnapshot, [event('context.composed', { ...final.receipt, providerRequestId: requestId })]));
+});
+
+test('GitHub login can revalidate a previous per-call grant in the public approval event', () => {
+  const approval = revalidation => event('approval.requested', {
+    approvalId: 'approval:login',
+    preview: {
+      summary: 'Connect GitHub, then allow this call once.',
+      effects: ['network'], logicalTargets: ['https://api.github.com'], approvalReviewer: 'user',
+      authorizationContext: { networkEnvironment: { kind: 'networkTools' } },
+      operation: { toolName: 'github.actions.logs', arguments: { repository: 'org/repo', jobId: 42 } },
+      reviewPolicy: { subject: 'network', mode: 'ask', reviewGrant: 'thisCallOnly', githubConnection: true, cause: 'github_auth_required' },
+      revalidation,
+    },
+  }, { schemaVersion: 'achbit.session-event.v5', eventId: 'event:login', sequence: 15, occurredAt: '123', callId: 'call:logs' });
+  const authorityId = 'approval:previous';
+  assertRuntimeContract('SessionEvent', approval({ authorityId, reason: 'githubAuthentication' }));
+  assert.throws(() => assertRuntimeContract('SessionEvent', approval({ authorityId, reason: 'unknown' })));
+  assert.throws(() => assertRuntimeContract('SessionEvent', approval({ reason: 'githubAuthentication' })));
+});
+
+test('an older GitHub login probe leaves the requested action pending on replay', async () => {
+  const ids = { callId: 'call:read' }, toolName = 'github.actions.logs';
+  const start = event('tool.started', { attemptId: 'attempt:read', startedAt: '100' }, ids);
+  const cancel = event('tool.not-executed', { attemptId: 'attempt:read', reason: 'cancelled' }, ids);
+  const approval = event('approval.requested', { approvalId: 'approval:login', preview: {
+    summary: 'Connect GitHub', effects: ['network'], logicalTargets: ['https://api.github.com'],
+    operation: { toolName, arguments: {} }, reviewPolicy: { githubConnection: true },
+  } }, ids);
+  const { current } = await snapshot(call(toolName), start, approval);
+  assert.equal(current.events.filter(e => e.type === 'tool.started').length, 1);
+  assert.doesNotThrow(() => admitSessionEvents(current, [cancel]));
+  assert.doesNotThrow(() => admitSessionEvents(current, [start]));
+  assert.throws(() => admitSessionEvents(current, [start, start]), /tool_started_without_request/);
+  const running = await snapshot(call(toolName), start);
+  assert.throws(() => admitSessionEvents(running.current, [cancel]), /tool_not_executed_started/);
+  assert.throws(() => admitSessionEvents(running.current, [start]), /tool_started_without_request/);
+});
+
+test('cold stop cannot report an approved GitHub write as unexecuted without a kernel record', async () => {
+  const ids = { callId: 'call:read' }, toolName = 'github.issue.create';
+  const approvalId = 'approval:write';
+  const approval = event('approval.requested', { approvalId, preview: {
+    summary: 'Create issue', effects: ['external'], logicalTargets: ['org/repo'],
+    operation: { toolName, arguments: {} },
+  } }, ids);
+  const allow = event('approval.resolved', { approvalId, commandId: 'command:allow', authorityId: 'authority:write', decision: 'allow' }, ids);
+  const start = event('tool.started', { attemptId: 'attempt:read', startedAt: '100' }, ids);
+  for (const facts of [[], [allow], [allow, start]]) {
+    const journal = await runningJournal();
+    for (const fact of [call(toolName), approval, ...facts]) await journal.append(fact);
+    const current = loopSnapshot(sessionId, await readEvents(journal, sessionId));
+    const committed = [];
+    const result = await cancelRun(current, { type: 'cancel', runId }, {
+      composition: { kernel: { cancel: async () => ({ status: 'notFound' }) } },
+    }, async e => { committed.push(e); });
+    assert.equal(result.settlement.outcome, facts.length ? 'indeterminate' : 'cancelled');
+    assert.deepEqual(committed.map(e => e.type), facts.length ? ['run.finishing'] : ['tool.not-executed', 'run.finishing']);
+    if (facts.length) assert.equal(result.settlement.error.code, 'tool_effect_outcome_unknown');
+    assert.doesNotThrow(() => admitSessionEvents(current, committed));
+  }
 });

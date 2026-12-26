@@ -257,10 +257,7 @@ fn managed_shell_cannot_start_without_an_identity_or_repeat_when_its_receipt_is_
 #[test]
 fn restart_indeterminate_attempt_without_progress_or_job_is_not_released() {
     let (kernel, req, _) = kernel_with_request(Arc::new(NoExecution), "process", json!({}));
-    kernel
-        .records
-        .track_shell_launch(&req, Some("workspace"))
-        .unwrap();
+    kernel.records.track_process_launch(&req, false).unwrap();
     kernel
         .records
         .insert(
@@ -282,4 +279,48 @@ fn restart_indeterminate_attempt_without_progress_or_job_is_not_released() {
             .len(),
         1
     );
+}
+
+#[test]
+fn github_probe_and_record_release_only_the_matching_process_launch() {
+    let (kernel, req, _) = kernel_with_request(Arc::new(NoExecution), "process", json!({}));
+    let store = &kernel.records;
+    let pending = || {
+        store.connection.lock().unwrap().query_row(
+            "SELECT count(*) FROM unconfirmed_runtime_resources WHERE reason='process_unconfirmed'",
+            [], |row| row.get::<_, i64>(0)
+        ).unwrap()
+    };
+    store.track_process_launch(&req, true).unwrap();
+    assert!(!store.unresolved_cache_user().unwrap());
+    let mut wrong = req.clone();
+    wrong.attempt_id = "attempt:other".into();
+    assert!(store.finish_github_probe(&wrong).is_err());
+    assert_eq!(pending(), 1);
+    assert!(store.track_process_launch(&req, true).is_err());
+    store.finish_github_probe(&req).unwrap();
+    assert!(store.finish_github_probe(&req).is_err());
+    assert_eq!(pending(), 0);
+
+    store.track_process_launch(&req, true).unwrap();
+    let record = json!({"recordId":"record:github","sessionId":req.session_id,"runId":req.run_id,
+        "callId":req.call_id,"attemptId":req.attempt_id,"toolName":"github.actions.logs",
+        "preparedEffect":{"operation":"github.actions.logs"},"outcome":"completed","startedAt":"1","completedAt":"2"});
+    store.connection.lock().unwrap().execute_batch(
+        "CREATE TRIGGER reject_record AFTER INSERT ON tool_records BEGIN SELECT RAISE(ABORT,'lost receipt'); END;"
+    ).unwrap();
+    assert!(store
+        .insert(&record)
+        .unwrap_err()
+        .message
+        .contains("lost receipt"));
+    assert_eq!(pending(), 1);
+    store
+        .connection
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER reject_record")
+        .unwrap();
+    store.insert(&record).unwrap();
+    assert_eq!(pending(), 0);
 }

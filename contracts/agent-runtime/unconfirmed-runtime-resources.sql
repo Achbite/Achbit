@@ -26,3 +26,16 @@ BEGIN
       AND call_id = NEW.call_id AND attempt_id = NEW.attempt_id
       AND job_id = '' AND reason IN ('workspace_shell_unconfirmed','process_unconfirmed');
 END;
+
+-- A GitHub CLI may be running before the plugin can distinguish an actual
+-- result from a login challenge. The latter has no record and is cleared by
+-- its execution owner only after the plugin has exited.
+CREATE TRIGGER IF NOT EXISTS github_execution_recorded
+AFTER INSERT ON tool_records
+WHEN NEW.operation GLOB 'github.?*' AND NEW.outcome <> 'denied'
+BEGIN
+    DELETE FROM unconfirmed_runtime_resources
+    WHERE session_id = NEW.session_id AND run_id = NEW.run_id
+      AND call_id = NEW.call_id AND attempt_id = NEW.attempt_id
+      AND job_id = '' AND reason = 'process_unconfirmed';
+END;

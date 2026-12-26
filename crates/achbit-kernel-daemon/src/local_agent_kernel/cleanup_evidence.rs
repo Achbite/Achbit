@@ -25,27 +25,20 @@ impl LocalToolRecordStore {
             .map_err(|e| LocalAgentKernelError::new("tool_record_schema_failed", e.to_string()))
     }
 
-    // Shell progress is asynchronous. A managed start may have no separate
-    // tool.started event at all. Register before spawning, never on approval.
-    pub(super) fn track_shell_launch(
+    // Register before spawning, never on approval. The tool record replaces
+    // this evidence atomically unless a login probe confirms no dispatch.
+    pub(super) fn track_process_launch(
         &self,
         request: &LocalToolExecutionRequest,
-        scope: Option<&str>,
+        host_process: bool,
     ) -> Result<(), LocalAgentKernelError> {
-        let reason = if scope == Some("host") {
+        let reason = if host_process {
             "process_unconfirmed"
         } else {
             SHELL
         };
         let count = self
-            .connection
-            .lock()
-            .map_err(|_| {
-                LocalAgentKernelError::new(
-                    "tool_record_lock_failed",
-                    "ToolRecord store lock poisoned.",
-                )
-            })?
+            .lock_records()?
             .execute(
                 "INSERT INTO unconfirmed_runtime_resources
                 (session_id,run_id,call_id,attempt_id,job_id,reason)
@@ -67,21 +60,45 @@ impl LocalToolRecordStore {
         if count != 1 {
             return Err(LocalAgentKernelError::new(
                 "tool_execution_registration_failed",
-                "Could not register a unique Shell execution identity.",
+                "Could not register a unique process execution identity.",
+            ));
+        }
+        Ok(())
+    }
+
+    // A connection challenge has no ToolRecord. Only the process that
+    // returned it can relinquish this launch, before Session sees the gate.
+    pub(super) fn finish_github_probe(
+        &self,
+        request: &LocalToolExecutionRequest,
+    ) -> Result<(), LocalAgentKernelError> {
+        let removed = self
+            .lock_records()?
+            .execute(
+                "DELETE FROM unconfirmed_runtime_resources
+             WHERE session_id=?1 AND run_id=?2 AND call_id=?3 AND attempt_id=?4
+               AND job_id='' AND reason='process_unconfirmed'",
+                params![
+                    request.session_id,
+                    request.run_id,
+                    request.call_id,
+                    request.attempt_id
+                ],
+            )
+            .map_err(|error| {
+                LocalAgentKernelError::new("tool_execution_cleanup_failed", error.to_string())
+            })?;
+        if removed != 1 {
+            return Err(LocalAgentKernelError::new(
+                "tool_execution_cleanup_failed",
+                "Could not confirm the GitHub login probe's process identity.",
             ));
         }
         Ok(())
     }
 
     pub(super) fn unresolved_cache_user(&self) -> Result<bool, LocalAgentKernelError> {
-        self.connection
-            .lock()
-            .map_err(|_| {
-                LocalAgentKernelError::new(
-                    "tool_record_lock_failed",
-                    "ToolRecord store lock poisoned.",
-                )
-            })?
+        self.lock_records()?
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM unconfirmed_runtime_resources WHERE reason=?1)",
                 [SHELL],
@@ -99,9 +116,7 @@ impl LocalToolRecordStore {
         let attempts = serde_json::to_string(&facts.attempts).map_err(|error| {
             LocalAgentKernelError::new("tool_record_encode_failed", error.to_string())
         })?;
-        let db = self.connection.lock().map_err(|_| {
-            LocalAgentKernelError::new("tool_record_lock_failed", "ToolRecord store lock poisoned.")
-        })?;
+        let db = self.lock_records()?;
         let mut missing = Vec::new();
         // A committed active ToolRecord can precede the first process.updated.
         // A status/wait control observes another call and owns no new job.

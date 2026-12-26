@@ -7,7 +7,7 @@ import {
   localAgentError,
 } from './loopFacts.js';
 import {
-  pendingToolRequests, commitToolRecord, expectedToolRecordIdentity, latestApproval, cancelRun,
+  pendingToolRequests, commitToolRecord, expectedToolRecordIdentity, awaitingApproval, cancelRun,
   dispatchPendingTools, interruptedApprovalReviews,
 } from './loopTools.js';
 import {
@@ -104,13 +104,9 @@ export async function runAgentLoop(
 
     if (command.type === 'recover') {
       const pending = pendingToolRequests(snapshot.events, runId);
-      const unresolved = pending.find(request => {
-        // An answer arriving during this Actor's record lookups is not an unknown
-        // dispatch by the old executor. Classify only work outstanding at restart.
-        const { requested, resolved } = latestApproval(initial.events, runId, request.callId);
-        return !requested || resolved || initial.events.some(event => event.type === 'tool.started'
-          && event.runId === runId && event.callId === request.callId && event.sequence > requested.sequence);
-      });
+      // An answer arriving during this Actor's record lookups is not a dispatch
+      // by the old executor. Classify only work outstanding at restart.
+      const unresolved = pending.find(request => !awaitingApproval(initial.events, request));
       if (unresolved) {
         await commit({
           type: 'run.finishing',
