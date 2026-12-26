@@ -6,6 +6,8 @@ This directory contains the current local Agent Runtime machine contracts. It ha
 
 ## Current contracts
 
+The Debug Host installs [the observation cursor table](debug-observation.sql) in the receiving catalog on first binding. It owns the source and target identities, budget, contiguous acknowledgement and interruption status. Session owns the actual mail in its journal. Deleting the target Session cascades to its cursors. The table contains no credentials, local source root or message body.
+
 | Fact owner | Database creation contract | Current `user_version` | Responsibilities |
 | --- | --- | ---: | --- |
 | Host Catalog | `catalog.sql` | 2 | Projects, Host-private workspaces, project directory-index templates, Session classification, original file/directory locations, and Session-owned text resources and work directories |

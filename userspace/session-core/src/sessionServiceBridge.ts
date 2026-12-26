@@ -58,7 +58,7 @@ export interface BridgeExtension {
 export async function startSessionServiceBridge(extensionFactory?: (send: (value: unknown) => Promise<void>) => BridgeExtension): Promise<void> {
   const extension = extensionFactory?.(writeFrame);
   const notifications = new SessionNotifications(writeFrame);
-  const observers = [notifications, ...(extension?.observation ? [extension.observation] : [])];
+  const observers: SessionObservationSink[] = [notifications, ...(extension?.observation ? [extension.observation] : [])];
   const logDir = process.env.ACHBIT_LOG_DIR;
   let readingCacheLog: WriteStream | undefined;
   const observation: SessionObservationSink = {
@@ -70,9 +70,9 @@ export async function startSessionServiceBridge(extensionFactory?: (send: (value
         readingCacheLog.write(JSON.stringify({ at: new Date().toISOString(), ...usage }) + '\n');
       }
     },
-    accept(input) {
+    accept(input, publicResult) {
       for (const observer of observers) {
-        try { observer.accept(input); }
+        try { observer.accept(input, publicResult); }
         catch (error) { try { observer.failed(input.sessionId, error); } catch { /* Observers never own execution. */ } }
       }
     },

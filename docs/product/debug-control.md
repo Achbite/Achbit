@@ -174,6 +174,28 @@ To select plugins, read `components list` and supply `pluginSelections` in `task
 
 Forwarded child decisions retain `sourceSessionId` and `agentRoute`; respond using the child's identity. A newly created root conversation copies the current subagent defaults. Use `session.subagent-settings.set` with the complete `settings` object to update an existing root conversation. Its projection’s `subagentSettings` is the saved selection; its running task keeps its original runtime snapshot. Saving does not start a model request or change another conversation. Session work mode uses `task respond --session-id ID --command '{"type":"session.mode.set","mode":"minimal"}'` (or `"full"`). `task inspect` reports the saved `projection.mode` and the current `projection.run.mode` separately. The selection applies to the next run; it does not cancel the current task or change model, permissions, sandbox or history. GUI/CLI/TUI `/SimLoop` and `/FullLoop` shortcuts ignore command-name case and submit this same command.
 
+### Deliver observations to another Session
+
+Delivery is off by default. Attach two separate local Debug Hosts and choose an existing root Session in each attached workspace. Use the source's `inspect` and `attach` receipts. Run the following commands on the receiver. A binding can send future public text and streamed tool output to the **receiver's configured Provider**, which may incur charges. Use a test Provider and disposable workspaces for verification.
+
+```sh
+./achbit-debug observe bind --session-id TARGET --source-root /absolute/source-state \
+  --source-instance-id INSTANCE --source-control-id CONTROL --source-session-id SOURCE \
+  --source-run-id RUN --input-budget-tokens 4096
+./achbit-debug observe binding --session-id TARGET --binding-id BINDING
+./achbit-debug observe unbind --session-id TARGET --binding-id BINDING
+```
+
+Choose an active source run or omit `--source-run-id` to observe the Session through the next run settlement. The source Host checks its own attachment and workspace. The receiver checks the selected instance and target workspace. Keep the returned `bindingId`. Only one live binding for this source instance, source Session and target Session is allowed. No model tool can create a binding.
+
+The Host opens a dedicated follow subscription with `observe.subscribeResults`. Both ends require explicit support for public results. The source excludes internal turns, child decisions and results from runs that have received observation mail. This prevents reciprocal bindings from waking one another repeatedly. The collaboration bus assigns each delivery the binding ID and observation sequence. Session records untrusted `debug.observation` mail and owns the single Agent Loop. An idle Session can wake with tools and web search disabled. A running Session can accept one unread delivery at a time under its existing permissions. Further delivery waits for Session changes. The bus can hold up to 32 more batches during this wait. Overflow interrupts the binding at the last confirmed position. Heartbeats, wait timeouts, decision prompts, references alone and empty batches cannot start inference or answer a decision.
+
+The default per-delivery limit is 4096 estimated tokens. Choose 512 through 32768. The receiver caps the limit against measured context when available and reserves space for the source identity and escaping. The source uses smaller batches. Text offsets count UTF-16 code units and tool stream offsets count bytes. Inspect `sourceInstanceId`, `sourceSessionId`, `subscriptionId`, sequence and item ranges together when reassembling output.
+
+`lastAcknowledgedSequence` covers consecutive processed frames including metadata. `deliveries` counts frames accepted by Session and `lastRunId` identifies the latest receiving run. A receipt confirms journal admission. Check the run separately for completion. A gap, disconnect or receiver restart leaves an interrupted binding with a `missingRange` after the last confirmed sequence. An unknown end remains `unknown`. Check both journals before creating a new binding. There is no automatic reconnect, replay or cancellation of the source operation. Unbinding or detaching releases the route and leaves admitted work intact.
+
+For a local source-tree regression, build the CLI and daemon with their `debug-control` features, the first-party binaries and the shared userspace packages. Run `python3 -I -S -B scripts/tests/debug-observation-binding.py` in the development container. It starts two isolated Hosts and local test Providers.
+
 ## Measurements
 
 ```sh

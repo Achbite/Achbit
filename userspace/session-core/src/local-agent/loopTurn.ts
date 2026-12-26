@@ -240,8 +240,8 @@ export async function settleProviderTurn(
       }
       let deferForAgents = false;
       await commit((current) => {
-        deferForAgents = Boolean(capabilities.controls && (current.state.agentTasks.some(task => task.parentRunId === runId && task.status === 'running')
-          || latestAgentEvidenceSequence(current.events, runId) !== agentEvidenceRevision));
+        deferForAgents = latestAgentEvidenceSequence(current.events, runId) !== agentEvidenceRevision
+          || Boolean(capabilities.controls && current.state.agentTasks.some(task => task.parentRunId === runId && task.status === 'running'));
         if (deferForAgents || current.state.queuedInputs.some(input => input.runId === runId)) return [];
         return current.state.interactions.some(item => item.runId === runId && item.status === 'pending') ? [{
           type: 'run.waiting', sessionId: current.state.sessionId, runId,

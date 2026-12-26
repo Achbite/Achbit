@@ -1,3 +1,4 @@
+import { isObservationTrigger, isObservationId } from '../observationDelivery.js';
 import type { RunInputPort, AgentAssignmentStart, RunInput } from './commandPorts.js';
 import {
   type ConversationCommand, type CommandReply, providerNeedsContinuation, type NewSessionEvent,
@@ -36,7 +37,7 @@ export async function handleProviderContinuation(
   const runtime = state.runRuntimeSnapshots[command.runId]!;
   const messageId = started.payload.inputMessageId;
   const original = state.messages.find(message => message.messageId === messageId
-    && (message.role === 'user' || message.role === 'system' && (runtime.projectAssignment || started.payload.continuation)));
+    && (message.role === 'user' || isObservationTrigger(message) || message.role === 'system' && (runtime.projectAssignment || started.payload.continuation)));
   if (!original) throw new Error('run_input_message_missing');
   const continuation = { runId: command.runId, providerRequestId: turn.providerRequestId,
     retryAt: failure.error.diagnostics?.providerError?.retryAt ?? 0 };
@@ -99,7 +100,7 @@ export async function handleRunInput(
   command: RunInput,
   options: RunInputOptions = {},
 ): Promise<CommandReply> {
-  const { edit, assignment, continuation, projectRunId, dutyReadOnly, projectOpinion, projectWorkspaceBindings } = options;
+  const { edit, assignment, continuation } = options;
   const submittedText = command.type === 'message.submit' ? command.text : command.task;
   const journalCommand = continuation?.command ?? edit?.command ?? command;
   const manualPlan = command.type === 'message.submit' && command.planMode === 'manual';
@@ -143,17 +144,38 @@ export async function handleRunInput(
   if (before.state.run && !isTerminal(before.state.run.status)) {
     return await port.recordRejection(command, 'run_release_pending', 'Resource release for the current run is still pending.');
   }
-  const recipe = recipeForMode(before.state.recipe, before.state.mode);
-  const controls = recipe.tools?.controls;
-  if (manualPlan && ((controls && !controls.includes('plan.publish'))
-    || (recipe.configuration ?? before.state.agentContext?.configuration)?.controls.id === 'none')) {
-    return await port.recordRejection(journalCommand, 'plan_tool_unavailable', 'The current agent cannot submit plans.');
+  if (manualPlan) {
+    const recipe = recipeForMode(before.state.recipe, before.state.mode);
+    const controls = recipe.tools?.controls;
+    if ((controls && !controls.includes('plan.publish'))
+      || (recipe.configuration ?? before.state.agentContext?.configuration)?.controls.id === 'none') {
+      return await port.recordRejection(journalCommand, 'plan_tool_unavailable', 'The current agent cannot submit plans.');
+    }
   }
+  const prepared = await prepareInputRun(port, before, options, command);
+  if (prepared.error) return port.recordRejection(journalCommand, prepared.error.code, prepared.error.message);
+  const { runId, runtimeSnapshot } = prepared;
+  const events = runStartEvents(port, command, options, before, prepared);
+  const reply = await admitPreparedRun(port, runId, runtimeSnapshot.kernelCatalogSnapshotRef,
+    () => port.commitCommand(journalCommand, events, acceptedReply(command)));
+  await assignment?.beforeRunStart(runId);
+  port.startLoop({ type: 'start', runId });
+  return reply;
+}
+
+/** Use the same runtime preparation for user commands and trusted mailbox wakeups.
+ * Mailbox content is never scanned for links, overrides or resource references. */
+export async function prepareInputRun(port: RunInputPort, before: LoopSnapshot, options: RunInputOptions & { observationId?: string },
+  command?: RunInput) {
+  const { assignment, continuation, projectRunId, dutyReadOnly, projectOpinion, projectWorkspaceBindings } = options;
+  const submittedText = command?.type === 'message.submit' ? command.text : command?.task ?? '';
+  const manualPlan = command?.type === 'message.submit' && command.planMode === 'manual';
+  const recipe = recipeForMode(before.state.recipe, before.state.mode);
   await port.configureMode(before.state.mode);
-  const messageId = continuation?.messageId ?? port.nextId('message');
+  const messageId = continuation?.messageId ?? options.observationId ?? port.nextId('message');
   const runId = projectRunId ?? port.nextId('run');
-  const profileId = command.profileId ?? before.state.modelSettings?.profileId ?? port.profileId;
-  const reasoningEffortOverride = command.reasoningEffortOverride !== undefined
+  const profileId = command?.profileId ?? before.state.modelSettings?.profileId ?? port.profileId;
+  const reasoningEffortOverride = command?.reasoningEffortOverride !== undefined
     ? command.reasoningEffortOverride
     : before.state.modelSettings && profileId === before.state.modelSettings.profileId
       ? before.state.modelSettings.reasoningEffortOverride : null;
@@ -165,7 +187,7 @@ export async function handleRunInput(
   const continuedAssignment = assignmentStart?.runtimeSnapshot;
   const assignedBindings = projectWorkspaceBindings ?? assignmentStart?.workspaceBindings;
   // A delegated resource is a readable address, not a new working directory.
-  const directoryReferences = assignment || projectRunId ? [] : command.filesystemReferences?.filter(reference => reference.kind === 'directory') ?? [];
+  const directoryReferences = assignment || projectRunId ? [] : command?.filesystemReferences?.filter(reference => reference.kind === 'directory') ?? [];
   const runWorkspaceBindings = appendResourceBindings(assignedBindings ?? before.state.workspaceBindings, directoryReferences);
   const previousRun = before.state.run?.runId;
   const previousView = previousRun ? before.state.runToolViews[previousRun] ?? before.state.runRuntimeSnapshots[previousRun] : undefined;
@@ -192,17 +214,17 @@ export async function handleRunInput(
       }),
     } : {}),
     environment: savedSessionEnvironment(before.events),
-    ...(command.hostBinding ? { hostBinding: { ...command.hostBinding } } : {}),
+    ...(command?.hostBinding ? { hostBinding: { ...command.hostBinding } } : {}),
     ...(profileId ? { profileId } : {}),
     ...(reasoningEffortOverride ? { reasoningEffortOverride } : {}),
-    ...(command.pluginSelections?.length
+    ...(command?.pluginSelections?.length
       ? { pluginSelections: command.pluginSelections.map((selection) => ({ ...selection })) }
       : {}),
   });
   if (prepared.runtimeSnapshot.mode !== undefined && prepared.runtimeSnapshot.mode !== before.state.mode) {
     await port.releaseRun({ sessionId: port.sessionId, runId,
       kernelCatalogSnapshotRef: prepared.runtimeSnapshot.kernelCatalogSnapshotRef });
-    return port.recordRejection(journalCommand, 'session_mode_preparation_mismatch', 'The run mode differs from the saved session mode.');
+    return { error: { code: 'session_mode_preparation_mismatch', message: 'The run mode differs from the saved session mode.' } };
   }
   const worker = (options.classicWorker && projectRunId || continuedAssignment?.classicWorker) && !dutyReadOnly;
   const settings = prepared.runtimeSnapshot.subagentSettings;
@@ -211,7 +233,7 @@ export async function handleRunInput(
       ...settings, enabled: true, maxConcurrent: Math.min(3, settings.maxConcurrent),
       maxMembersPerSession: Math.min(3, settings.maxMembersPerSession),
     } } : {}),
-    collaborationRole: before.state.mode === 'minimal' ? 'standard' as const : before.state.collaborationRole,
+    collaborationRole: before.state.mode === 'minimal' || isObservationId(messageId) ? 'standard' as const : before.state.collaborationRole,
     ...(projectRunId || continuedAssignment ? { projectAssignment: true as const } : {}),
     ...(dutyReadOnly || continuedAssignment?.dutyReadOnly ? { dutyReadOnly: true as const } : {}),
     ...(projectOpinion || continuedAssignment?.projectOpinion ? { projectOpinion: true as const } : {}),
@@ -226,24 +248,21 @@ export async function handleRunInput(
   if (continuation && contextStart) {
     await port.releaseRun({ sessionId: port.sessionId, runId,
       kernelCatalogSnapshotRef: runtimeSnapshot.kernelCatalogSnapshotRef });
-    return port.recordRejection(journalCommand, 'provider_continuation_model_changed', 'The model connection changed. Select a current model to continue.');
+    return { error: { code: 'provider_continuation_model_changed', message: 'The model connection changed. Select a current model to continue.' } };
   }
   if ((contextStart || before.state.contextHandoff?.status === 'reading')
     && !runtimeSnapshot.tools.some(tool => tool.name === 'session.read' && tool.availability === 'callable')) {
     await port.releaseRun({ sessionId: port.sessionId, runId,
       kernelCatalogSnapshotRef: runtimeSnapshot.kernelCatalogSnapshotRef });
-    return port.recordRejection(journalCommand, 'model_handoff_reader_unavailable', 'The current agent cannot take over without access to session history.');
+    return { error: { code: 'model_handoff_reader_unavailable', message: 'The current agent cannot take over without access to session history.' } };
   }
-  const events = runStartEvents(port, command, options, before, {
-    runId, messageId, runtimeSnapshot, reasoningEffortOverride, runWorkspaceBindings, directoryReferences, contextStart,
-  });
-  let reply: CommandReply;
+  return { runId, messageId, runtimeSnapshot, reasoningEffortOverride, runWorkspaceBindings, directoryReferences, contextStart };
+}
+
+export async function admitPreparedRun<T>(port: RunInputPort, runId: string, kernelCatalogSnapshotRef: string,
+  commit: () => Promise<T>): Promise<T> {
   try {
-    reply = await port.commitCommand(
-      journalCommand,
-      events,
-      acceptedReply(command),
-    );
+    return await commit();
   } catch (error) {
     if (error instanceof CommandConfirmationFailure) {
       // We verified this exact run.started batch, but still cannot verify
@@ -254,16 +273,13 @@ export async function handleRunInput(
       await port.releaseRun({
         sessionId: port.sessionId,
         runId,
-        kernelCatalogSnapshotRef: runtimeSnapshot.kernelCatalogSnapshotRef,
+        kernelCatalogSnapshotRef,
       });
     } catch (releaseError) {
       throw new AggregateError([error, releaseError], 'run_admission_release_failed');
     }
     throw error;
   }
-  await assignment?.beforeRunStart(runId);
-  port.startLoop({ type: 'start', runId });
-  return reply;
 }
 
 function runStartEvents(

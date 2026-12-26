@@ -1,3 +1,4 @@
+import { isObservationMail, observationForModel } from '../observationDelivery.js';
 import {
   type SessionEvent, SESSION_CONTROL_INTERACTION_REQUEST, SESSION_CONTROL_PLAN_PUBLISH,
   SESSION_CONTROL_TODO_UPDATE, SESSION_CONTROL_ARTIFACT_PRESENT, SESSION_CONTROL_PLUGIN_ACTIVATE,
@@ -260,6 +261,13 @@ export function appendAgentUpdate(
     pendingRunEvidence.push({ contributionId: `scheduled-input:${event.eventId}`, contributionKind: 'journalMessages', label: 'Scheduled follow-up',
       sourceSequence: event.sequence, message: { role: 'user', content: event.payload.text } });
   } else if (event.type === 'agent.message.received') {
+    if (isObservationMail(event.payload)) {
+      const { sourceMemberId, deliveryId, text } = event.payload;
+      pendingRunEvidence.push({ contributionId: `agent-message:${event.eventId}`, contributionKind: 'journalMessages',
+        label: 'Attached instance observation', sourceSequence: event.sequence,
+        message: observationForModel(sourceMemberId, deliveryId, text) });
+      return;
+    }
     if (replay.deliveredByWait.has(event.eventId)) return;
     pendingRunEvidence.push({ contributionId: `agent-message:${event.eventId}`, contributionKind: 'journalMessages', label: 'Collaborator message',
       sourceSequence: event.sequence,

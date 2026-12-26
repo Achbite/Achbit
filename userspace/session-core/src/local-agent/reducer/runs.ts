@@ -1,3 +1,4 @@
+import { isObservationTrigger } from '../observationDelivery.js';
 import {
   type SessionState, type ReplayIndexes, writableRecord, cloneRunRuntimeSnapshot, runActivityId,
   assertCurrentRun, settleActivity, approvalActivityId, requiredRunRuntimeSnapshot, sameRunSettlement,
@@ -33,7 +34,7 @@ export function applyRunStarted(
   writableRecord(next, 'runRuntimeSnapshots');
   {
     const inputMessage = next.messages.find((message) => (
-      message.messageId === event.payload.inputMessageId && (message.role === 'user'
+      message.messageId === event.payload.inputMessageId && (message.role === 'user' || isObservationTrigger(message)
         || message.role === 'system' && (event.payload.runtimeSnapshot.projectAssignment || event.payload.continuation))
     ));
     if (!inputMessage) throw new Error('run_input_message_missing');

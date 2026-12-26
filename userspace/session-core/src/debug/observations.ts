@@ -6,6 +6,7 @@ import type { SessionObservationInput, SessionObservationSink } from '../local-a
 type Item = Record<string, unknown>;
 type Subscription = {
   id: string; sessionId: string; runId?: string; budget: number; sequence: number; lastSentSequence: number; lastEventSequence: number;
+  publicResultsOnly: boolean;
   phase: 'active' | 'closed' | 'failed'; pending: Item[]; pendingBytes: number; oldestAt?: number;
   currentRequest?: string; currentTextKey?: string; committedStreams: Map<string, string>;
   firstTextSent: boolean; textTimer?: ReturnType<typeof setTimeout>;
@@ -16,6 +17,22 @@ type Subscription = {
 type TaskRoute = { taskId: string; agentSessionId: string; parentRunId: string; childRunId?: string };
 const MAX_QUEUE_BYTES = 4 * 1024 * 1024;
 
+// A bound batch can wake a model. Fill its text allowance without splitting
+// surrogate pairs. Reserve six bytes for control escapes and lone surrogates.
+function boundTextEnd(text: string, start: number, available: number): number {
+  let end = start;
+  while (end < text.length) {
+    const point = text.codePointAt(end)!;
+    const bytes = point < 0x20 || (point >= 0xd800 && point <= 0xdfff) ? 6
+      : point === 0x22 || point === 0x5c ? 2
+      : point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+    if (bytes > available && end > start) break;
+    available -= bytes;
+    end += point > 0xffff ? 2 : 1;
+  }
+  return end;
+}
+
 /** Debug-only derivation from original facts. The queue owns deliveries, never execution. */
 export class DebugObservations implements SessionObservationSink {
   readonly subscriptions = new Map<string, Subscription>();
@@ -25,11 +42,12 @@ export class DebugObservations implements SessionObservationSink {
   private taskOwners = new Map<string, { revision: number; tasks: Map<string, TaskRoute> }>();
   constructor(readonly send: (frame: unknown) => Promise<void>, readonly now = () => Date.now()) {}
 
-  subscribe(input: { subscriptionId: string; sessionId: string; runId?: string; inputBudgetTokens?: number }): Item {
+  subscribe(input: { subscriptionId: string; sessionId: string; runId?: string; inputBudgetTokens?: number; publicResultsOnly?: boolean }): Item {
     if (!input.subscriptionId || !input.sessionId || this.subscriptions.has(input.subscriptionId)) throw new Error('observation_subscription_invalid');
     const budget = input.inputBudgetTokens ?? 100000;
     if (!Number.isSafeInteger(budget) || budget < 256) throw new Error('observation_input_budget_invalid');
     const subscription: Subscription = { id: input.subscriptionId, sessionId: input.sessionId, ...(input.runId ? { runId: input.runId } : {}),
+      publicResultsOnly: input.publicResultsOnly === true,
       budget: Math.min(100000, budget), sequence: 0, lastSentSequence: 0, lastEventSequence: 0, phase: 'active', pending: [], pendingBytes: 0,
       firstTextSent: false, committedStreams: new Map(), ranges: new Map(), attempts: new Map(), calls: new Map(), childDecisionSequences: new Map() };
     this.subscriptions.set(subscription.id, subscription);
@@ -82,7 +100,7 @@ export class DebugObservations implements SessionObservationSink {
   failed(sessionId: string, error: unknown): void {
     for (const s of this.subscriptions.values()) if (s.sessionId === sessionId && s.phase === 'active') this.fail(s, 'observation_capture_failed', String(error));
   }
-  accept(input: SessionObservationInput): void {
+  accept(input: SessionObservationInput, publicResult?: () => boolean): void {
     if (input.kind === 'event') {
       this.trackTasks(input.event);
       this.childDecision(input.event);
@@ -94,7 +112,8 @@ export class DebugObservations implements SessionObservationSink {
       if (s.runId && runId && s.runId !== runId) continue;
       try {
         s.lastActivityAt = new Date(this.now()).toISOString();
-        if (input.kind === 'event') this.event(s, input.event);
+        if (input.kind === 'event') this.event(s, input.event, publicResult);
+        else if (s.publicResultsOnly && !publicResult?.()) continue;
         else if (input.kind === 'draft') this.draft(s, input.draft);
         else if (input.progress.type === 'output') {
           const call = s.calls.get(input.callId);
@@ -133,7 +152,7 @@ export class DebugObservations implements SessionObservationSink {
           if (task.agentSessionId !== childSessionId || task.childRunId !== childRunId) continue;
           const agentRoute = [...route, { ...task, parentSessionId, childRunId }];
           for (const s of this.subscriptions.values()) {
-            if (s.phase !== 'active' || s.sessionId !== parentSessionId || s.runId && s.runId !== task.parentRunId
+            if (s.publicResultsOnly || s.phase !== 'active' || s.sessionId !== parentSessionId || s.runId && s.runId !== task.parentRunId
               || event.sequence <= (s.childDecisionSequences.get(event.sessionId) ?? 0)) continue;
             try {
               s.childDecisionSequences.set(event.sessionId, event.sequence);
@@ -153,6 +172,7 @@ export class DebugObservations implements SessionObservationSink {
   private draft(s: Subscription, draft: AssistantDraftProjection): void {
     if (draft.activity?.purpose && draft.activity.purpose !== 'agent') return;
     const attempt = draft.providerAttemptId ?? s.attempts.get(draft.turnId);
+    if (s.publicResultsOnly && attempt) s.attempts.set(draft.turnId, attempt);
     for (const block of draft.blocks) {
       if (block.kind === 'providerHosted' || !block.content.trim()) continue;
       const key = `text:${attempt ?? 'unknown'}:${block.streamId}`;
@@ -164,7 +184,7 @@ export class DebugObservations implements SessionObservationSink {
         range: { unit: 'utf16', start: previous, end: block.content.length }, text: block.content.slice(previous) }, block.content.slice(previous));
     }
   }
-  private event(s: Subscription, event: SessionEvent): void {
+  private event(s: Subscription, event: SessionEvent, publicResult?: () => boolean): void {
     if (event.sequence <= s.lastEventSequence) return;
     s.lastEventSequence = event.sequence;
     if (event.type === 'provider.attempt.updated') { s.attempts.set(event.payload.providerRequestId, event.payload.providerAttemptId); s.currentRequest = event.payload.providerRequestId; }
@@ -174,14 +194,18 @@ export class DebugObservations implements SessionObservationSink {
     const base = { kind: 'event', eventId: event.eventId, eventSequence: event.sequence, eventType: event.type,
       occurredAt: event.occurredAt, ...('runId' in event ? { runId: event.runId } : {}), ...('callId' in event ? { callId: event.callId } : {}) };
     if ((event.type === 'message.committed' && event.payload.role === 'assistant') || event.type === 'narrative.committed') {
+      if (s.publicResultsOnly && !publicResult?.()) return;
       const requestId = 'providerRequestId' in event.payload ? event.payload.providerRequestId : '';
       const attempt = s.attempts.get(requestId);
       // streamIdentity uses request/output keys. A committed item references drafts instead of repeating their body.
       const identity = event.type === 'narrative.committed' ? event.payload.narrativeId : event.payload.messageId;
       const streamId = s.committedStreams.get(identity) ?? providerTextStreamId(s.sessionId, event.runId!, requestId);
       const seen = s.ranges.get(`text:${attempt ?? 'unknown'}:${streamId}`) ?? 0;
-      if (seen && event.payload.content.length > seen) this.add(s, { kind: 'text', providerRequestId: requestId,
+      if ((seen || (s.publicResultsOnly && event.payload.content.trim())) && event.payload.content.length > seen) {
+        this.add(s, { kind: 'text', providerRequestId: requestId,
+        ...(s.publicResultsOnly ? { runId: event.runId, eventSequence: event.sequence } : {}),
         providerAttemptId: attempt, outputItemId: streamId, phase: 'committed', range: { unit: 'utf16', start: seen, end: event.payload.content.length }, text: event.payload.content.slice(seen) });
+      }
       const payload = { ...event.payload, ...(seen ? { content: undefined, contentReference: { source: 'sessionJournal', eventSequence: event.sequence }, draftCommitted: true } : {}) };
       this.add(s, { ...base, payload });
       if (!seen && event.payload.content.trim()) this.flush(s, s.firstTextSent ? 'textAfterTools' : 'firstText');
@@ -222,6 +246,9 @@ export class DebugObservations implements SessionObservationSink {
   }
   private add(s: Subscription, item: Item): void {
     if (s.phase !== 'active') return;
+    // The binding transports allowlisted results only. Never turn a large
+    // public response into a private journal reference on the receiving Host.
+    if (s.publicResultsOnly && item.kind !== 'text' && item.kind !== 'toolOutput') return;
     let bytes = Buffer.byteLength(JSON.stringify(item));
     if (bytes > s.budget * 3 && (item.kind === 'text' || item.kind === 'toolOutput')) {
       const range = item.range as { unit: string; start: number; end: number };
@@ -233,8 +260,9 @@ export class DebugObservations implements SessionObservationSink {
       const available = s.budget * 3 - Buffer.byteLength(JSON.stringify(empty));
       const chunkSize = Math.max(1, Math.floor(available / (item.kind === 'text' ? 6 : 4)));
       for (let offset = 0; offset < content.length;) {
-        let end = Math.min(offset + chunkSize, content.length);
-        if (typeof content === 'string' && end < content.length && /[\uD800-\uDBFF]/u.test(content[end - 1]!)) end++;
+        let end = s.publicResultsOnly && typeof content === 'string'
+          ? boundTextEnd(content, offset, available) : Math.min(offset + chunkSize, content.length);
+        if (!s.publicResultsOnly && typeof content === 'string' && end < content.length && /[\uD800-\uDBFF]/u.test(content[end - 1]!)) end++;
         const part = content.slice(offset, end);
         const fragment = { ...item, range: { unit: range.unit, start: range.start + offset, end: range.start + end },
           ...(item.kind === 'text' ? { text: part } : { bytes: part }) };
@@ -270,7 +298,7 @@ export class DebugObservations implements SessionObservationSink {
     if (s.pendingBytes >= s.budget * 3) this.flush(s, s.budget < 100000 ? 'inputBudget' : 'tokenBudget');
   }
   private flush(s: Subscription, reason: string): void {
-    if (!s.pending.length || s.phase !== 'active') return;
+    if (s.phase !== 'active' || (!s.pending.length && !(s.publicResultsOnly && reason === 'runSettled'))) return;
     this.clearTimers(s);
     const value = { protocolVersion: LOCAL_AGENT_PROTOCOL_VERSION, type: 'debug.observation', subscriptionId: s.id,
       observationId: `${s.id}:${++s.sequence}`, sequence: s.sequence, sessionId: s.sessionId, runId: s.runId,

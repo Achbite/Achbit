@@ -195,7 +195,7 @@ export async function runAgentLoop(
           }
         }
         deps.activity?.checkpoint(snapshot);
-        const agentEvidenceRevision = capabilities.controls ? latestAgentEvidenceSequence(snapshot.events, runId) : 0;
+        const agentEvidenceRevision = latestAgentEvidenceSequence(snapshot.events, runId);
         const audience=coordinatorAudience(runtime, snapshot.events, runId);
         const preparedProviderRequest = await capabilities.context.prepare({
           sessionId: snapshot.state.sessionId,

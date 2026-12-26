@@ -252,6 +252,7 @@ impl SessionServiceProcess {
         session_id: &str,
         run_id: Option<&str>,
         input_budget_tokens: Option<u64>,
+        public_results_only: bool,
     ) -> Result<(String, DebugObservationReceiver), SessionServiceError> {
         let id = format!(
             "observation:{}",
@@ -275,7 +276,20 @@ impl SessionServiceProcess {
         if let Some(budget) = input_budget_tokens {
             data["inputBudgetTokens"] = json!(budget);
         }
-        if let Err(error) = self.request("debug.subscribe", data) {
+        if public_results_only {
+            data["publicResultsOnly"] = json!(true);
+        }
+        let result = self.request("debug.subscribe", data).and_then(|reply| {
+            if public_results_only && reply["publicResultsOnly"] != true {
+                self.debug_unsubscribe(&id)?;
+                return Err(SessionServiceError::new(
+                    "observation_filter_unavailable",
+                    "The source Session cannot isolate public observation results.",
+                ));
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
             responses
                 .lock()
                 .map_err(|_| transport_lock_error())?
@@ -1162,7 +1176,7 @@ input.on('line', line => {
 "#).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).unwrap();
         let service = SessionServiceProcess::from_process(child).unwrap();
         let (id, mut receiver) = service
-            .debug_subscribe("session:test", None, Some(4096))
+            .debug_subscribe("session:test", None, Some(4096), false)
             .unwrap();
         let observed = receiver
             .blocking_recv()
@@ -1195,7 +1209,7 @@ input.on('line', line => {
 "#).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).unwrap();
         let service = SessionServiceProcess::from_process(child).unwrap();
         let (id, mut receiver) = service
-            .debug_subscribe("session:test", None, Some(256))
+            .debug_subscribe("session:test", None, Some(256), false)
             .unwrap();
         // Subscribe and health replies share the same stdout reader as this burst.
         assert_eq!(

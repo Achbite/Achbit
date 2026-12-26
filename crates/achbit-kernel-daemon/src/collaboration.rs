@@ -31,6 +31,8 @@ mod model_config;
 mod model_view;
 mod native;
 pub(crate) mod network;
+#[cfg(feature = "debug-control")]
+pub(crate) mod observation_bus;
 mod opinion;
 mod pairing;
 mod reader_snapshot;

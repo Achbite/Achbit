@@ -1,8 +1,17 @@
+import { isObservationMail, isObservationTrigger } from '../../dist/local-agent/observationDelivery.js';
 import { SESSION_EVENT_VERSION } from '@achbit/protocol';
 import { assertRuntimeContract } from './runtimeContract.mjs';
 import { projectAgentLifecycleEvent } from '../../dist/local-agent/agentLifecycle.js';
 import { projectRunLifecycleEvent } from '../../dist/local-agent/runLifecycle.js';
 import { projectResourceEvent } from '../../dist/local-agent/resourceProjection.js';
+
+function isObservationInput(events, message) {
+  if (!isObservationTrigger(message.payload)) return false;
+  const start = events[message.sequence];
+  return start?.type === 'run.started' && start.payload.inputMessageId === message.payload.messageId
+    && events.some(mail => mail.type === 'agent.message.received' && mail.runId === start.runId
+      && mail.sequence > start.sequence && isObservationMail(mail.payload) && mail.payload.deliveryId === message.payload.messageId);
+}
 
 /** Test storage adapter. SQLite atomicity is verified by the store tests. */
 export class InMemoryCommandJournal {
@@ -91,9 +100,10 @@ export class InMemoryCommandJournal {
     const edits = all.filter(e => e.type === 'conversation.revised').map(e => e.payload);
     const projectInputs = new Set(all.filter(e => e.type === 'run.started' && e.payload.runtimeSnapshot.projectAssignment)
       .map(e => e.payload.inputMessageId));
-    const inputs = all.filter(e => e.type === 'message.committed' && (e.payload.role === 'user' || e.payload.role === 'system' && projectInputs.has(e.payload.messageId))
+    const inputs = all.filter(e => e.type === 'message.committed' && (e.payload.role === 'user' || e.payload.role === 'system' && projectInputs.has(e.payload.messageId)
+      || isObservationInput(all, e))
       && !edits.some(r => r.fromSequence <= e.sequence && e.sequence <= r.throughSequence));
-    const user = inputs.filter(e => !projectInputs.has(e.payload.messageId));
+    const user = inputs.filter(e => e.payload.role === 'user' && !projectInputs.has(e.payload.messageId));
     const starts = inputs.filter(e => !e.runId).map(e => e.sequence);
     const index = Math.max(0, starts.findLastIndex(sequence => sequence <= anchor));
     const start = index ? starts[index] : 1, next = starts[index+1] ?? null, end = next === null ? revision : next-1;
@@ -137,7 +147,8 @@ export class InMemoryCommandJournal {
     const events = this.#events.get(sessionId) ?? [];
     const start = events.find(e => e.sequence === startSequence && e.type === 'run.started');
     const message = events.findLast(e => e.sequence < startSequence && e.type === 'message.committed'
-      && (e.payload.role === 'user' || e.payload.role === 'system' && start?.payload.runtimeSnapshot.projectAssignment)
+      && (e.payload.role === 'user' || e.payload.role === 'system' && start?.payload.runtimeSnapshot.projectAssignment
+        || isObservationInput(events, e))
       && e.payload.messageId === start?.payload.inputMessageId);
     if (!message) throw new Error('run_input_message_missing');
     const {messageId, content, filesystemReferences=[]} = message.payload;

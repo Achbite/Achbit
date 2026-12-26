@@ -27,12 +27,19 @@ const HELP: &str = r#"Achbit Debug CLI (debug-only)
   observe subscribe --session-id ID [--run-id ID]
   observe --subscription-id ID [--follow] [--wait-ms 180000]
   observe status --subscription-id ID
+  observe bind --session-id TARGET --source-root ABSOLUTE_DIR --source-instance-id ID
+    --source-control-id ID --source-session-id SESSION [--source-run-id RUN] [--input-budget-tokens N]
+  observe binding|unbind --session-id TARGET --binding-id ID
   metrics query|export [--kind tool|component|ui|event|session|run|provider|usage] [--params @JSON_FILE]
   result read --operation-id ID | --record-id ID | --session-id ID --event-sequence N
 Every connected command requires --state-root DIR (or explicit ACHBIT_USER_ROOT).
 --control-id ID overrides the local attachment receipt. --params JSON or @FILE supplies
 structured method parameters. Results go to stdout; errors use JSON on stderr.
 Observation streams and metrics export use JSONL. Failed terminal operations exit nonzero.
+Observation delivery is off by default. Bind on the receiving Debug Host. Both local
+Hosts must already be attached. Delivered observations may wake the target model.
+Only future events are observed. The input budget is 512 to 32768 tokens (default 4096).
+Unbinding stops observation delivery and leaves the source task running.
 stop requires launch ownership; gui stop closes the exact GUI and confirms its process exit.
 instances inspects only the selected state root. detach does not cancel Session tasks.
 The CLI never starts an Agent Loop for tools or UI actions. Timeout does not cancel work.
@@ -882,6 +889,62 @@ mod tests {
         assert!(args.flag("no-wait"));
         assert_eq!(args.params().unwrap()["input"]["path"], "one file.txt");
     }
+    #[test]
+    fn debug_observation_binding_keeps_source_and_target_distinct() {
+        let args = Args::parse(
+            &[
+                "observe",
+                "bind",
+                "--state-root",
+                "/target",
+                "--session-id",
+                "original",
+                "--source-root",
+                "/source",
+                "--source-instance-id",
+                "instance",
+                "--source-control-id",
+                "attached",
+                "--source-session-id",
+                "observed",
+                "--source-run-id",
+                "run",
+                "--input-budget-tokens",
+                "4096",
+            ]
+            .map(str::to_string),
+        )
+        .unwrap();
+        assert_eq!(args.method, "observe.bind");
+        assert_eq!(
+            args.params().unwrap(),
+            json!({
+                "sessionId": "original", "sourceRoot": "/source", "sourceInstanceId": "instance",
+                "sourceControlId": "attached", "sourceSessionId": "observed",
+                "sourceRunId": "run", "inputBudgetTokens": 4096
+            })
+        );
+        for action in ["binding", "unbind"] {
+            let command = Args::parse(
+                &[
+                    "observe",
+                    action,
+                    "--session-id",
+                    "original",
+                    "--binding-id",
+                    "route",
+                ]
+                .map(str::to_string),
+            )
+            .unwrap();
+            assert_eq!(command.method, format!("observe.{action}"));
+            assert_eq!(
+                command.params().unwrap(),
+                json!({"sessionId":"original","bindingId":"route"})
+            );
+        }
+    }
+
     #[test]
     fn missing_values_and_invalid_inputs_are_rejected() {
         assert!(Args::parse(&["tools", "call", "--tool"].map(str::to_string)).is_err());

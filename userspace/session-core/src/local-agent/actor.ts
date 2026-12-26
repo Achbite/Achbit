@@ -1,3 +1,5 @@
+import { receiveObservation } from './actor/observation.js';
+import type { ObservationDelivery } from './observationDelivery.js';
 import {
   type LoopSnapshot, type LoopCommand, runAgentLoop, uncompletedProviderComposition,
   pendingToolRequests, providerTurnTerminalEvent,
@@ -9,7 +11,7 @@ import {
   providerRuntimeForPurpose, type RunSettlement,
 } from '@achbit/protocol';
 import type { AgentComposition, SessionCapabilities } from './plugins.js';
-import type { SessionObservationSink, SessionObservationInput } from './observation.js';
+import { isPublicResult, type SessionObservationSink, type SessionObservationInput } from './observation.js';
 import type { AgentSessionRuntime } from './agentManager.js';
 import { approvalNeedsAgentReview } from './approvalReview.js';
 import { RunTiming } from './runTiming.js';
@@ -211,6 +213,13 @@ export class SessionActor {
         }
         throw error;
       }
+    });
+  }
+
+  async receiveObservation(delivery: ObservationDelivery) {
+    return this.enqueue(async () => {
+      this.assertOperational();
+      return receiveObservation(this.commandPort(), delivery);
     });
   }
 
@@ -1132,7 +1141,10 @@ export class SessionActor {
 
 
   private publishObservation(input: SessionObservationInput): void {
-    try { this.#observation?.accept(input); }
+    try {
+      const snapshot = this.#journal.current;
+      this.#observation?.accept(input, () => isPublicResult(input, snapshot));
+    }
     catch (error) { try { this.#observation?.failed(this.sessionId, error); } catch { /* Observer failures never own business state. */ } }
   }
 

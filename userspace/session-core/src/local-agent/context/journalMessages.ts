@@ -1,3 +1,4 @@
+import { isObservationTrigger } from '../observationDelivery.js';
 import type { WorkspaceBindingDisplay, RunRuntimeSnapshot, SessionEvent } from '@achbit/protocol';
 import { providerWorkspaceBindings, providerFilesystemReferences } from '../providerToolCodec.js';
 import type { FileAddresses } from '../fileAddresses.js';
@@ -81,6 +82,7 @@ export function appendConversationMessage(
           content: `Current workspace and resource handles (primary is the default; addresses, not access grants): ${JSON.stringify(currentHandles)}` },
       });
     }
+    if (isObservationTrigger(event.payload)) return; // The matching mailbox event carries the model data.
     const contributionId = `message:${event.payload.messageId}`;
     const projectInput = projectInputs.has(contributionId);
     messages.push({

@@ -23,6 +23,25 @@ struct Navigation {
     label: String,
 }
 
+// A Host observation starts a turn but never becomes a user navigation item.
+// Match the original system marker to its run and mailbox receipt, including
+// when a later provider continuation points back to that same marker.
+const OBSERVATION_INPUT: &str = "m.payload_json->>'$.content'='Attached instance observation'
+    AND EXISTS (SELECT 1 FROM session_events origin JOIN session_events mail
+      ON mail.session_id=origin.session_id AND mail.run_id=origin.run_id AND mail.sequence>origin.sequence
+      WHERE origin.session_id=m.session_id AND origin.sequence=m.sequence+1 AND origin.event_type='run.started'
+        AND origin.payload_json->>'$.inputMessageId'=m.payload_json->>'$.messageId'
+        AND mail.event_type='agent.message.received' AND mail.payload_json->>'$.messageType'='debug.observation'
+        AND mail.payload_json->>'$.messageId'=m.payload_json->>'$.messageId'
+        AND mail.payload_json->>'$.deliveryId'=m.payload_json->>'$.messageId'
+        AND length(mail.payload_json->>'$.sourceMemberId')=44
+        AND substr(mail.payload_json->>'$.sourceMemberId',1,12)='observation-'
+        AND substr(mail.payload_json->>'$.sourceMemberId',13) NOT GLOB '*[^a-f0-9]*'
+        AND substr(m.payload_json->>'$.messageId',1,45)=(mail.payload_json->>'$.sourceMemberId')||':'
+        AND length(m.payload_json->>'$.messageId') BETWEEN 46 AND 65
+        AND substr(m.payload_json->>'$.messageId',46,1) GLOB '[1-9]'
+        AND substr(m.payload_json->>'$.messageId',46) NOT GLOB '*[^0-9]*')";
+
 // Read each selected payload by its journal primary key, including sparse prior inputs.
 // Materialize the page's terminal jobs once. Inlining this CTE rescans the page
 // for each legacy context message, even when only one job has completed.
@@ -123,16 +142,17 @@ impl SessionCatalogReader {
         let mut navigation = Vec::new();
         let mut starts = vec![1_i64];
         {
-            let mut q = tx.prepare("WITH project_inputs(id) AS MATERIALIZED (
+            let mut q = tx.prepare(&format!("WITH project_inputs(id) AS MATERIALIZED (
                        SELECT DISTINCT json_extract(payload_json,'$.inputMessageId') FROM session_events
                        WHERE session_id=?1 AND event_type='run.started' AND json_extract(payload_json,'$.runtimeSnapshot.projectAssignment')=1)
                     SELECT m.sequence,m.run_id,json_extract(m.payload_json,'$.messageId'),
                        coalesce(nullif(substr(trim(json_extract(m.payload_json,'$.content')),1,180),''),json_extract(m.payload_json,'$.filesystemReferences[0].displayName'),''),
-                       p.id IS NOT NULL
+                       p.id IS NOT NULL OR json_extract(m.payload_json,'$.role')='system'
                     FROM session_events m LEFT JOIN project_inputs p ON p.id=json_extract(m.payload_json,'$.messageId')
                     WHERE m.session_id=?1 AND m.event_type='message.committed'
-                    AND (json_extract(m.payload_json,'$.role')='user' OR (p.id IS NOT NULL AND json_extract(m.payload_json,'$.role')='system'))
-                    ORDER BY m.sequence").map_err(&error)?;
+                    AND (json_extract(m.payload_json,'$.role')='user' OR (json_extract(m.payload_json,'$.role')='system'
+                         AND (p.id IS NOT NULL OR ({OBSERVATION_INPUT}))))
+                    ORDER BY m.sequence")).map_err(&error)?;
             let mut rows = q.query([id]).map_err(&error)?;
             let mut has_start = false;
             while let Some(r) = rows.next().map_err(&error)? {
@@ -267,16 +287,17 @@ impl SessionCatalogReader {
         let error = |e| sql_error("session_overview_read_failed")(e);
         if let Some(sequence) = run_input {
             let input: Option<String> = connection.query_row(
-                "SELECT json_object('messageId',json_extract(m.payload_json,'$.messageId'),
+                &format!("SELECT json_object('messageId',json_extract(m.payload_json,'$.messageId'),
                    'content',json_extract(m.payload_json,'$.content'),'filesystemReferences',json((
                    SELECT json_group_array(json_object('displayName',json_extract(value,'$.displayName')))
                    FROM json_each(m.payload_json,'$.filesystemReferences'))))
                  FROM session_events r JOIN session_events m ON m.session_id=r.session_id AND m.sequence<r.sequence
                    AND m.event_type='message.committed' AND (json_extract(m.payload_json,'$.role')='user'
-                     OR (json_extract(m.payload_json,'$.role')='system' AND json_extract(r.payload_json,'$.runtimeSnapshot.projectAssignment')=1))
+                     OR (json_extract(m.payload_json,'$.role')='system' AND
+                         (json_extract(r.payload_json,'$.runtimeSnapshot.projectAssignment')=1 OR ({OBSERVATION_INPUT}))))
                    AND json_extract(m.payload_json,'$.messageId')=json_extract(r.payload_json,'$.inputMessageId')
                  WHERE r.session_id=?1 AND r.sequence=?2 AND r.event_type='run.started'
-                 ORDER BY m.sequence DESC LIMIT 1",params![id,sequence],|row|row.get(0)).optional().map_err(error)?;
+                 ORDER BY m.sequence DESC LIMIT 1"),params![id,sequence],|row|row.get(0)).optional().map_err(error)?;
             return decode_json(
                 &input.ok_or_else(|| {
                     LocalAgentStoreError::new(
@@ -345,6 +366,48 @@ impl SessionCatalogReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observation_wakes_require_matching_mail_and_stay_out_of_user_navigation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("observation.sqlite");
+        let id = "session:observer";
+        let journal = LocalAgentJournal::open(&path).unwrap();
+        journal
+            .create_session(id, "Observer", &json!([]), None, None)
+            .unwrap();
+        let source = "observation-0123456789abcdef0123456789abcdef";
+        let title = "Attached instance observation";
+        for n in 1..=3 {
+            let key = format!("{source}:{n}");
+            let role = if n == 3 { "user" } else { "system" };
+            journal
+                .append(&json!({"type":"message.committed","sessionId":id,
+                "payload":{"messageId":key,"role":role,"content":title}}))
+                .unwrap();
+            journal.append(&json!({"type":"run.started","sessionId":id,"runId":key,"payload":{
+                "inputMessageId":key,"workspaceBindings":[],"runtimeSnapshot":super::super::tests::runtime_snapshot()}})).unwrap();
+            if n == 1 {
+                journal
+                    .append(
+                        &json!({"type":"agent.message.received","sessionId":id,"runId":key,
+                    "payload":{"sourceMemberId":source,"deliveryId":key,"messageId":key,
+                        "messageType":"debug.observation","text":"untrusted body"}}),
+                    )
+                    .unwrap();
+            }
+        }
+        let reader = SessionCatalogReader::open(&path).unwrap();
+        let first = reader.transcript_facts(id, Some(3), None).unwrap().unwrap();
+        assert_eq!(first.navigation.len(), 1);
+        assert_eq!(first.navigation[0].key, format!("{source}:3"));
+        assert_eq!(first.next, Some(7));
+        assert_eq!(
+            reader.overview_facts(id, None, Some(3)).unwrap()["content"],
+            title
+        );
+        assert!(reader.overview_facts(id, None, Some(6)).is_err());
+    }
 
     #[test]
     fn project_wakes_keep_their_turn_boundary_and_only_the_typed_message_is_navigable() {

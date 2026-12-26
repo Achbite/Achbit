@@ -1,3 +1,4 @@
+import { isObservationMail } from '../observationDelivery.js';
 import type {
   NewSessionEvent, SessionEvent, SessionProjection, AssistantDraftProjection, CommandJournalPort,
   ConversationCommand, CommandReply,
@@ -91,6 +92,7 @@ export class SessionJournal {
       // A lost handoff must not strand the child or a newly resumed review.
       // Never swallow a publication/observer failure after the write returned.
       if (!writeReturned && events.some(event => event.type.startsWith('agent.task.')
+        || (event.type === 'agent.message.received' && isObservationMail(event.payload))
         || (event.type === 'plan.review.requested' && event.runId === resumedRun(current, recovered)))
         && matchesEventBatch(current, recovered, events)) return;
       throw error;

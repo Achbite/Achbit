@@ -1,3 +1,4 @@
+import type { ObservationDelivery, ObservationReceipt } from './observationDelivery.js';
 import { LoopFailure } from './loopFailure.js';
 import {
   type WorkspaceBindingDisplay, type ConversationPort, type CommandJournalPort, type AgentHostPort,
@@ -53,6 +54,7 @@ export interface SessionServicePort extends ConversationPort {
   /** Optional: replacement services must explicitly opt in before a Host advertises this view. */
   readonly readingWindowVersion?: 1;
   createSession: SessionService['createSession'];
+  receiveObservation?: SessionService['receiveObservation'];
   submitProject?: SessionService['submitProject'];
   recoverProjectRun?: SessionService['recoverProjectRun'];
   deleteSession: SessionService['deleteSession'];
@@ -96,7 +98,7 @@ export class SessionService implements ConversationPort {
   readonly #idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #archive: ArchiveReader;
   readonly #deletingSessionIds = new Set<string>();
-  readonly #submissions = new Map<string, Set<Promise<CommandReply>>>();
+  readonly #submissions = new Map<string, Set<Promise<unknown>>>();
   readonly #lifetime = new AbortController();
   #disposeTask?: Promise<void>;
   readonly #agents?: AgentManager;
@@ -333,7 +335,20 @@ export class SessionService implements ConversationPort {
       () => actor.submitProject(command, runId, dutyReadOnly, requiresPlanner, projectOpinion, workspaceBindings, classicWorker)));
   }
 
-  private async submitWhileOpen(sessionId: string, submit: () => Promise<CommandReply>): Promise<CommandReply> {
+  /** Host mailbox only. This input is never decoded as a conversation command. */
+  async receiveObservation(sessionId: string, delivery: ObservationDelivery): Promise<ObservationReceipt> {
+    this.assertOpen();
+    const captured = { ...delivery };
+    if (!this.#actors.has(sessionId) && (await this.agentRelations(sessionId)).agentContext) {
+      throw new Error('agent_session_requires_managed_task');
+    }
+    return this.withActor(sessionId, actor => {
+      this.assertOpen();
+      return this.submitWhileOpen(sessionId, () => actor.receiveObservation(captured));
+    });
+  }
+
+  private async submitWhileOpen<T>(sessionId: string, submit: () => Promise<T>): Promise<T> {
     if (this.#deletingSessionIds.has(sessionId)) throw new Error('session_delete_in_progress');
     const pending = submit();
     let submissions = this.#submissions.get(sessionId);
@@ -808,7 +823,8 @@ export class SessionService implements ConversationPort {
       [recoveredOpening]: opening, mode, createComposition,
       onLoopFinished: () => this.scheduleIdleRetirement(sessionId),
       ...(this.observation ? { observation: {
-        accept: input => this.observation!.accept({ ...input, parentSessionId: first.payload.agentContext?.parentSessionId ?? null }),
+        accept: (input, publicResult) => this.observation!.accept(
+          { ...input, parentSessionId: first.payload.agentContext?.parentSessionId ?? null }, publicResult),
         failed: (id, error) => this.observation!.failed(id, error),
         activityChanged: id => this.observation!.activityChanged?.(id),
       } satisfies SessionObservationSink } : {}),

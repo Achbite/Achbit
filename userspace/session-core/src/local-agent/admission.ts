@@ -1,3 +1,4 @@
+import { isObservationMail, isObservationTrigger } from './observationDelivery.js';
 import { decodeAgentCapabilities, decodeAgentSettings, decodeContextManagementSettings, isManagedProcessSnapshot } from '@achbit/protocol';
 import { isSessionAuthorizationScope } from '@achbit/protocol';
 import { isLocalAgentErrorValue, SESSION_CONTROL_PLUGIN_ACTIVATE, SESSION_EVENT_VERSION } from '@achbit/protocol';
@@ -232,6 +233,14 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
       break;
     }
     case 'message.committed':
+      if (isObservationTrigger(event.payload)) {
+        const start = batch[index + 1];
+        if (state.agentContext || start?.type !== 'run.started' || start.payload.inputMessageId !== event.payload.messageId
+          || !batch.some(mail => mail.type === 'agent.message.received' && mail.runId === start.runId
+            && isObservationMail(mail.payload) && mail.payload.deliveryId === event.payload.messageId)) {
+          throw new Error('observation_trigger_unpaired');
+        }
+      }
       if (event.payload.branchOrigin) throw new Error('branch_import_creation_only');
       if ('assignmentTaskId' in event.payload && (event.payload.role !== 'user' || !state.agentContext)) {
         throw new Error('agent_assignment_input_invalid');

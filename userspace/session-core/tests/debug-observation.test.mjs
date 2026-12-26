@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as nextTick } from 'node:timers/promises';
 import { DebugObservations } from '../dist/debug/observations.js';
+import { SessionService } from '../dist/index.js';
+import { isPublicResult } from '../dist/local-agent/observation.js';
 import { providerTextStreamId } from '../dist/local-agent/streamIdentity.js';
+import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
+import { createSession, emptyKernel, fakeRunPreparation, messageCommand, providerEvent } from './local-agent-fixtures.mjs';
+import { completed } from './support/agentWakeFixture.mjs';
 
 const sessionId = 'session:observe', runId = 'run:observe';
 const draft = (attempt, content, request = 'request:one') => ({ kind: 'draft', sessionId, draft: {
@@ -13,6 +18,96 @@ const event = (sequence, type, payload, extra = {}) => ({ kind: 'event', session
   schemaVersion: 'achbit.session-event', eventId: `event:${sequence}`, sessionId, runId,
   sequence, type, payload, occurredAt: new Date().toISOString(), ...extra,
 } });
+
+test('bound subscriptions suppress private planner output and stop relaying once this run receives observations', async t => {
+  const frames = [], hub = new DebugObservations(async frame => frames.push(frame));
+  const journal = new InMemoryCommandJournal();
+  await createSession(journal, sessionId);
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  let mode = 'planner';
+  const service = new SessionService(journal, { async create() {
+    return { composition: { kernel: emptyKernel(), runPreparation: fakeRunPreparation({ contextWindowTokens: 8192 }).port,
+      provider: { async *stream(request) {
+        if (mode === 'busy') { started.resolve(); await resume.promise; }
+        yield providerEvent(request.requestId, 'text.delta', { text: mode + '.' });
+        yield providerEvent(request.requestId, 'completed', {});
+      } }, async dispose() {} } };
+  } }, undefined, undefined, undefined, hub);
+  t.after(async () => { resume.resolve(); await service.dispose(); hub.dispose(); });
+  const sourceId = 'observation-' + 'a'.repeat(32);
+  const mail = n => ({ sourceId, deliveryId: sourceId + ':' + n, budgetTokens: 512, text: 'Evidence' });
+  for (mode of ['planner', 'idle', 'busy', 'public']) {
+    frames.length = 0;
+    hub.subscribe({ subscriptionId: mode + '-diagnostic', sessionId });
+    if (mode !== 'busy') hub.subscribe({ subscriptionId: mode, sessionId, publicResultsOnly: true });
+    if (mode === 'planner') {
+      await service.submit({ schemaVersion: 'achbit.command.v3', sessionId, commandId: 'c:planner',
+        type: 'session.collaboration.set', role: 'planner' });
+      await service.submitProject(messageCommand(sessionId, 'c:project', 'Private work'), 'r:internal', false, true);
+    } else if (mode === 'idle') {
+      assert.equal((await service.receiveObservation(sessionId, mail(1))).status, 'accepted');
+    } else {
+      await service.submit(messageCommand(sessionId, 'c:' + mode, 'Run'));
+      if (mode === 'busy') {
+        await started.promise;
+        assert.equal((await service.receiveObservation(sessionId, mail(2))).status, 'accepted');
+        // A late subscription never saw the incoming observation.
+        hub.subscribe({ subscriptionId: mode, sessionId, publicResultsOnly: true });
+        resume.resolve();
+      }
+    }
+    await completed(service, sessionId);
+    await nextTick();
+    const relay = frames.filter(frame => frame.subscriptionId === mode);
+    assert.equal(relay.at(-1).status, 'settled');
+    assert.deepEqual(relay.flatMap(frame => frame.items.map(item => item.text)), mode === 'public' ? ['public.'] : []);
+    assert.ok(JSON.stringify(frames.filter(frame => frame.subscriptionId !== mode)).includes(mode + '.'));
+  }
+});
+
+test('a binding uses the source turn for tool visibility even when it missed tool.requested', async t => {
+  const frames = [], hub = new DebugObservations(async frame => frames.push(frame));
+  t.after(() => hub.dispose());
+  hub.subscribe({ subscriptionId: 'bound', sessionId, publicResultsOnly: true });
+  const state = { run: { runId }, tokenUsageHistory: { [runId]: { sequence: 1, inputMessageId: 'user' } } };
+  for (const [index, audience] of ['internal', 'user'].entries()) {
+    const callId = 'call:' + audience;
+    const journalEvents = [event(1, 'run.started', {}).event, event(2, 'provider.turn.settled', {
+      outcome: 'completed', purpose: 'agent', orderedCallIds: [callId], outputAudience: audience,
+    }).event];
+    const input = { kind: 'toolProgress', sessionId, runId, callId,
+      progress: { type: 'output', stream: 'stdout', offset: 0, bytes: [index] } };
+    hub.accept(input, () => isPublicResult(input, { state, journalEvents }));
+  }
+  hub.accept(draft('no-origin', 'Unverified.'));
+  hub.accept(event(3, 'run.settled', { outcome: 'completed' }));
+  await nextTick();
+  assert.deepEqual(frames.flatMap(frame => frame.items.map(item => item.bytes)), [[1]]);
+});
+
+test('a committed public answer with no draft is split into recoverable text instead of an opaque reference', async t => {
+  const frames = [], hub = new DebugObservations(async frame => frames.push(frame));
+  t.after(() => hub.dispose());
+  hub.subscribe({ subscriptionId: 'bound', sessionId, publicResultsOnly: true, inputBudgetTokens: 256 });
+  const content = '中🪴"\n'.repeat(400);
+  hub.accept(event(1, 'message.committed', { role: 'assistant', messageId: 'msg', providerRequestId: 'request', content }),
+    () => true);
+  hub.accept(event(2, 'run.settled', { outcome: 'completed' }));
+  await nextTick();
+  const pieces = frames.flatMap(frame => frame.items);
+  assert.ok(pieces.length > 1 && frames.every(frame => frame.estimatedTokens <= 256));
+  assert.equal(frames.at(-1).status, 'settled');
+  assert.equal(pieces.map(item => item.text).join(''), content);
+  let start = 0;
+  for (const item of pieces) {
+    assert.ok(item.text.isWellFormed());
+    assert.equal(item.kind, 'text');
+    assert.equal(item.runId, runId);
+    assert.equal(item.eventSequence, 1);
+    assert.deepEqual(item.range, { unit: 'utf16', start, end: start + item.text.length });
+    start = item.range.end;
+  }
+});
 
 test('first text, subsequent tools and next text are pushed as groups without duplicated draft bodies', async t => {
   const frames = [], hub = new DebugObservations(async frame => { frames.push(frame); });

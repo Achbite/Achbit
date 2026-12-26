@@ -1,5 +1,7 @@
 //! Debug-only Host adapter. Execution facts remain in Kernel / Session / GUI.
 mod metrics;
+mod observation_routes;
+mod observation_source;
 
 use crate::ReadyState;
 use crate::{ApiResponse, AppState};
@@ -24,11 +26,13 @@ struct Control {
     // A crashed GUI may leave a stale native registration. Keep only one
     // spare receive allocation for the lifetime of this control session.
     metrics: crate::browser_tools::MetricBuffer,
+    bindings: observation_routes::Bindings,
 }
 #[derive(Clone)]
 struct Subscription {
     control_id: String,
     session_id: String,
+    public_results_only: bool,
     receiver: Arc<tokio::sync::Mutex<crate::session_service::DebugObservationReceiver>>,
 }
 static CONTROL: LazyLock<Mutex<Option<Control>>> = LazyLock::new(|| Mutex::new(None));
@@ -170,7 +174,7 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Re
         return Ok(success(
             json!({"schemaVersion":"achbit.debug.v1", "buildKind":"debug", "identity":crate::host_process_identity(),
             "directories":dirs,"control":attached,"guiHosts":crate::browser_tools::debug_hosts()?,
-            "capabilities":["tools", "operations", "surfaces", "tasks", "observations", "metrics"]}),
+            "capabilities":["tools", "operations", "surfaces", "tasks", "observations", "observationBindings", "metrics"]}),
         ));
     }
     if method == "attach" {
@@ -191,6 +195,7 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Re
             id: id("control")?,
             workspace: path.to_string_lossy().into_owned(),
             metrics: Default::default(),
+            bindings: Default::default(),
         };
         let reply = json!({"controlId":next.id,"workspace":next.workspace,"instanceId":crate::host_process_identity().instance_id});
         *attached = Some(next);
@@ -205,6 +210,7 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Re
     let selected = control(&params)?;
     if method == "detach" {
         crate::debug_tools::dispatch(&state, "control.release", params.clone()).await?;
+        selected.bindings.revoke_all().await;
         let ids: Vec<_> = SUBSCRIPTIONS
             .lock()
             .map_err(|_| "debug_observation_lock_failed")?
@@ -269,7 +275,34 @@ async fn dispatch_controlled(
     {
         return crate::debug_tools::dispatch(&state, method, params).await;
     }
-    if method == "observe.subscribe" {
+    if matches!(
+        method,
+        "observe.bind" | "observe.binding" | "observe.unbind"
+    ) {
+        return observation_routes::dispatch(state, &selected, method, params).await;
+    }
+    if method == "observe.unsubscribe" {
+        let subscription = text(&params, "subscriptionId")?.to_owned();
+        {
+            let mut entries = SUBSCRIPTIONS
+                .lock()
+                .map_err(|_| "debug_observation_lock_failed")?;
+            if !entries
+                .get(&subscription)
+                .is_some_and(|s| s.control_id == selected.id)
+            {
+                return Err("debug_subscription_not_available".into());
+            }
+            entries.remove(&subscription);
+        }
+        let service = state.session_service.clone();
+        return tokio::task::spawn_blocking(move || service.debug_unsubscribe(&subscription))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(service_error);
+    }
+    if matches!(method, "observe.subscribe" | "observe.subscribeResults") {
+        let public_results_only = method == "observe.subscribeResults";
         let session = text(&params, "sessionId")?.to_string();
         task_scope(&state, &session, &selected.workspace)?;
         let run = params["runId"].as_str().map(str::to_owned);
@@ -277,7 +310,7 @@ async fn dispatch_controlled(
         let service = state.session_service.clone();
         let session_id = session.clone();
         let (subscription_id, receiver) = tokio::task::spawn_blocking(move || {
-            service.debug_subscribe(&session, run.as_deref(), budget)
+            service.debug_subscribe(&session, run.as_deref(), budget, public_results_only)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -290,10 +323,15 @@ async fn dispatch_controlled(
                 Subscription {
                     control_id: selected.id,
                     session_id,
+                    public_results_only,
                     receiver: Arc::new(tokio::sync::Mutex::new(receiver)),
                 },
             );
-        return Ok(json!({"subscriptionId":subscription_id,"delivery":"future-events"}));
+        let mut receipt = json!({"subscriptionId":subscription_id,"delivery":"future-events"});
+        if public_results_only {
+            receipt["publicResultsOnly"] = json!(true);
+        }
+        return Ok(receipt);
     }
     if method == "task.submit" {
         let message = text(&params, "text")?.to_string();
@@ -317,11 +355,12 @@ async fn dispatch_controlled(
         let service = state.session_service.clone();
         let session = session_id.clone();
         let budget = params["inputBudgetTokens"].as_u64();
-        let (subscription_id, receiver) =
-            tokio::task::spawn_blocking(move || service.debug_subscribe(&session, None, budget))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(service_error)?;
+        let (subscription_id, receiver) = tokio::task::spawn_blocking(move || {
+            service.debug_subscribe(&session, None, budget, false)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(service_error)?;
         let mut command = json!({"schemaVersion":"achbit.command.v3","type":"message.submit","commandId":id("debug-input")?,"sessionId":session_id,"text":message});
         for field in ["profileId", "pluginSelections", "guidanceReferences"] {
             if let Some(value) = params.get(field) {
@@ -346,6 +385,7 @@ async fn dispatch_controlled(
                         Subscription {
                             control_id: selected.id,
                             session_id: session_id.clone(),
+                            public_results_only: false,
                             receiver: Arc::new(tokio::sync::Mutex::new(receiver)),
                         },
                     );
@@ -445,6 +485,22 @@ impl Drop for SubscriptionGuard {
         });
     }
 }
+// A future-events subscription can outlive a project workspace edit or a
+// controller detach. Check the original scope again before publishing data.
+fn still_authorized(
+    state: &AppState,
+    request: &ObserveRequest,
+    subscription: &Subscription,
+) -> bool {
+    let Ok(attached) = control(&json!({"controlId":request.control_id})) else {
+        return false;
+    };
+    task_scope(state, &subscription.session_id, &attached.workspace).is_ok()
+        && SUBSCRIPTIONS
+            .lock()
+            .is_ok_and(|entries| entries.contains_key(&request.subscription_id))
+}
+
 pub(crate) async fn observe(
     ReadyState(state): ReadyState,
     Json(request): Json<ObserveRequest>,
@@ -500,6 +556,11 @@ pub(crate) async fn observe(
                     json!({"type":"observation.wait_timeout","subscriptionId":request.subscription_id,"state":status,"modelInput":false})
                 }
             };
+            if subscription.public_results_only && !still_authorized(&state,&request,&subscription) {
+                guard.close=true;
+                yield Ok::<_,std::io::Error>(bytes::Bytes::from(format!("{}\n",json!({"type":"observation.closed","subscriptionId":request.subscription_id}))));
+                break;
+            }
             let terminal=matches!(frame["status"].as_str(),Some("settled"|"failed"));
             if terminal {guard.close=true;}
             yield Ok::<_,std::io::Error>(bytes::Bytes::from(format!("{frame}\n")));
