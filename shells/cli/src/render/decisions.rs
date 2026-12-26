@@ -23,6 +23,11 @@ pub(super) fn render_approval(
             ]
         )
     )?;
+    if let Some(hint) =
+        crate::terminal_approval::github_connection_hint(language, &approval.preview)
+    {
+        writeln!(out, "{hint}")?;
+    }
     if let Some(operation) = &approval.preview.operation {
         writeln!(
             out,

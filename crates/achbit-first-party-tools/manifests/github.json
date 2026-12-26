@@ -25,7 +25,7 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "requireAuthentication": {"type":"boolean","description":"Set for private resources; public search does not require sign-in."},
+          "requireAuthentication": {"type":"boolean","description":"Set for private resources. Public repository and issue searches work without signing in. Code search always requires sign-in."},
           "query": {
             "type": "string",
             "minLength": 1

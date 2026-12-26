@@ -48,6 +48,7 @@ pub struct EffectPreview {
     pub authorization_scopes: Option<Vec<String>>,
     pub file_access: Option<Value>,
     pub approval_reviewer: Option<String>,
+    pub review_policy: Option<Value>,
     pub review: Option<Value>,
 }
 

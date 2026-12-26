@@ -208,7 +208,6 @@ pub(super) fn github_connection_reply(
     }
     preview["approvalReviewer"] = json!("user");
     preview["reviewPolicy"] = json!({"subject":prepared.review_policy().0,"mode":"ask","reviewGrant":"thisCallOnly", "githubConnection":true,"cause":code});
-    preview["summary"] = json!(format!("Connect GitHub in Settings or run `achbit-cli plugins github login` on the connected Host, then allow this call once. {}",preview["summary"].as_str().unwrap_or_default()));
     Ok(Some(
         json!({"schemaVersion":KERNEL_REPLY_VERSION,"type":"tool.execution","requestId":request.request_id,
         "callId":request.call_id,"status":"approvalRequired","approvalId":random_id("approval")?,"preview":preview}),

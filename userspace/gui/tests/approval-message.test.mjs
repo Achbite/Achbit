@@ -36,3 +36,31 @@ test('approval summaries localize the wrapper and retain commands, host reasons 
   const read = { logicalTargets: ['a', 'b'], summary: 'Run fs.read: a, b', operation: { toolName: 'fs.read', arguments: {} } };
   assert.equal(approvalSummary(read, 'zh-CN'), '执行 fs.read：a, b');
 });
+
+test('GitHub connection details localize the guidance and preserve original arguments and legacy warnings', async t => {
+  const { ApprovalOperationDetails } = await loadGuiModule(t, '/src/components/local-agent/ApprovalOperationDetails.tsx');
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const command = 'achbit-cli plugins github login';
+  const preview = {
+    reviewPolicy: { githubConnection: true }, effects: ['network'], logicalTargets: ['https://api.github.com'],
+    operation: { toolName: 'github.search', arguments: { query: 'original {0}', kind: 'code' } },
+    summary: 'Run github.search: https://api.github.com',
+  };
+  const render = (language, overrides = {}) => renderToStaticMarkup(createElement(ApprovalOperationDetails, {
+    language, inline: true, preview: { ...preview, ...overrides },
+  }));
+  for (const [language, guidance, action, effect] of [
+    ['zh-CN', '连接 GitHub', '执行 github.search：https://api.github.com', '网络读取'],
+    ['en-US', 'Connect GitHub', preview.summary, 'Network read'],
+  ]) {
+    const html = render(language);
+    for (const fact of [guidance, action, effect, 'original {0}']) assert.ok(html.includes(fact), html);
+    assert.equal(html.split(command).length, 2, html);
+    assert.ok(!render(language, { reviewPolicy: {} }).includes(command));
+    const legacy = 'Connect GitHub in Settings or run ' + command + '. Warning {1}. ' + preview.summary;
+    const old = render(language, { summary: legacy });
+    assert.ok(old.includes(legacy));
+    assert.equal(old.split(command).length, 2);
+  }
+});

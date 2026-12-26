@@ -1583,6 +1583,7 @@
     "agent.approval.environment": "参数与执行环境",
     "agent.approval.back": "返回",
     "agent.approval.detailsTitle": "审批详情",
+    "agent.approval.githubConnection": "可在设置中连接 GitHub，或在当前 Host 上运行 `achbit-cli plugins github login`。连接后，请核对操作并决定是否仅允许本次调用。",
     "agent.approval.details": "详情",
     "agent.approval.browser": "内置浏览器",
     "agent.approval.toolPermission": "工具权限",

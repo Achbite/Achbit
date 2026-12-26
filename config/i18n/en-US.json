@@ -1583,6 +1583,7 @@
     "agent.approval.environment": "Arguments and environment",
     "agent.approval.back": "Back",
     "agent.approval.detailsTitle": "Approval details",
+    "agent.approval.githubConnection": "Connect GitHub in Settings or run `achbit-cli plugins github login` on the connected Host. Then decide whether to allow this call once.",
     "agent.approval.details": "Details",
     "agent.approval.browser": "Browser",
     "agent.approval.toolPermission": "Tool permission",
