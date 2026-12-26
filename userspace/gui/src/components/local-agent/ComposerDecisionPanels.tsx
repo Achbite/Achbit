@@ -10,6 +10,7 @@ import { MarkdownContent, MarkdownInline } from './BufferedMarkdown';
 import { planOperationDetail } from './planReview';
 import { ApprovalOperationDetails, approvalSummary, hasApprovalDetails } from './ApprovalOperationDetails';
 import { ApprovalReviewReason } from './ApprovalReviewReason';
+import GitHubPluginAccount from '../settings-center/sections/GitHubPluginAccount';
 import { submitReplyOnEnter } from './replyKeyboard';
 import { InputSend } from './InputSend';
 import { InteractionOptions } from './InteractionOptions';
@@ -142,6 +143,8 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
     respondApproval,
     projection,
   } = composer;
+  const githubConnection = pendingApproval?.preview.reviewPolicy?.githubConnection === true;
+  const resumeGitHubRead = githubConnection && pendingApproval?.preview.effects.length === 1 && pendingApproval.preview.effects[0] === 'network';
   const proposedScope = pendingApproval?.preview.authorizationScope;
   const offeredScopes = pendingApproval?.preview.authorizationScopes ?? [];
   const approvalScope = isShellAuthorizationScope(proposedScope) && offeredScopes.includes(proposedScope) ? proposedScope : undefined;
@@ -349,15 +352,17 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
               <span>{t(language, sessionBrowser ? 'agent.approval.browser' : 'agent.approval.toolPermission')}</span>
             </header>
             <strong className="local-agent__decision-title" id={approvalTitleId}>
-              {t(language, sessionBrowser ? 'agent.approval.browserQuestion' : 'agent.approval.question')}
+              {t(language, githubConnection ? 'settings.gitHubPluginAccount.connectGitHub' : sessionBrowser ? 'agent.approval.browserQuestion' : 'agent.approval.question')}
             </strong>
             {canInspect && <Button size="compact" {...identity.action('scope', 'click')} type="button" ref={detailsButton}
               className="local-agent__approval-details" onClick={() => setDetailsOpen(true)}>
               {t(language, 'agent.approval.details')}<AchbitShellIcon name="chevronRight" size={14} />
             </Button>}
             <pre className="local-agent__decision-command">
-              <code>{approvalSummary(pendingApproval.preview, language)}</code>
+              <code>{githubConnection ? [pendingApproval.preview.operation?.toolName, ...pendingApproval.preview.logicalTargets].join(' · ') : approvalSummary(pendingApproval.preview, language)}</code>
             </pre>
+            {githubConnection && <GitHubPluginAccount key={pendingApproval.approvalId} inline chinese={language === 'zh-CN'}
+              onConnected={resumeGitHubRead ? () => void answerApproval('allow') : undefined} />}
             {pendingApproval.preview.review && <ApprovalReviewReason review={pendingApproval.preview.review} language={language} />}
             <div className="local-agent__decision-actions">
               {(allowHostRun || allowSession) &&

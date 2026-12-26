@@ -134,6 +134,20 @@ impl LocalAgentKernel {
                             }
                         }
                     }
+                    // A connection gate resumes the original logical attempt. Its start
+                    // was already published when the provider checked the credential.
+                    let resuming_connection =
+                        if prepared.binding.provider_ref() == "tool-provider:first-party:github" {
+                            match &request.non_workspace_authority {
+                                Some(grant) => self.journal.github_connection_decided(
+                                    &request.session_id,
+                                    &grant.authority_id,
+                                )?,
+                                None => false,
+                            }
+                        } else {
+                            false
+                        };
                     let start_execution = control.start_execution();
                     if start_execution && is_shell_tool(&prepared.operation) {
                         self.records.track_shell_launch(
@@ -142,7 +156,7 @@ impl LocalAgentKernel {
                         )?;
                     }
                     let result = start_execution.then(|| {
-                    if !is_shell_tool(&prepared.operation)
+                    if !resuming_connection && !is_shell_tool(&prepared.operation)
                         && !matches!(&prepared.input, PreparedToolInput::Container { input, .. } if input.action != "inspect")
                     {
                         progress.started();
@@ -214,14 +228,26 @@ impl LocalAgentKernel {
                                 })),
                             )
                         }
-                        (None, Some(Ok(result))) => tool_record_from_execution_result(
-                            &request,
-                            &prepared,
-                            authority,
-                            &started_at,
-                            &completed_at,
-                            result,
-                        ),
+                        (None, Some(Ok(result))) => {
+                            if let Some(error) = &result.error {
+                                if let Some(reply) = tool_receipts::github_connection_reply(
+                                    self,
+                                    &request,
+                                    &prepared,
+                                    &error.code,
+                                )? {
+                                    return Ok(reply);
+                                }
+                            }
+                            tool_record_from_execution_result(
+                                &request,
+                                &prepared,
+                                authority,
+                                &started_at,
+                                &completed_at,
+                                result,
+                            )
+                        }
                         (None, Some(Err(message))) => {
                             let (outcome, code) = if prepared.is_github_write() {
                                 ("indeterminate", "github_write_unconfirmed")

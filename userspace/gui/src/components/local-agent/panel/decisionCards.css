@@ -89,6 +89,12 @@
   font-size: var(--ac-font-label); color: var(--ac-foreground); background: var(--decision-light); border-radius: 8px;
 }
 .local-agent__decision[data-browser] .local-agent__decision-command { font-family: var(--ac-font-ui); }
+.local-agent__github-connection {
+  grid-column: 1 / -1; min-width: 0; display: grid; gap: 5px; overflow-wrap: anywhere;
+  color: var(--ac-foreground); font-size: var(--ac-font-label); line-height: 1.45;
+}
+.local-agent__github-connection p { margin: 0; }
+.local-agent__github-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .local-agent__decision[data-approval-view] .local-agent__approval-review-reason,
 .local-agent__decision[data-approval-view] .local-agent__approval-review-reason p {
   grid-column: 1 / -1; min-width: 0; margin: 0; color: var(--ac-muted); font-size: var(--ac-font-caption); line-height: 1.45;

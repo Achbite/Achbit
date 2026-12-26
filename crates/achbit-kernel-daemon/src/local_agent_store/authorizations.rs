@@ -313,6 +313,20 @@ impl LocalAgentJournal {
             }))
     }
 
+    pub(crate) fn github_connection_decided(
+        &self,
+        session_id: &str,
+        authority_id: &str,
+    ) -> Result<bool, LocalAgentStoreError> {
+        Ok(self
+            .permission_model()?
+            .authorities
+            .grant(session_id, authority_id)
+            .is_some_and(|grant| {
+                grant.requested["preview"]["reviewPolicy"]["githubConnection"] == true
+            }))
+    }
+
     pub(crate) fn approval_has_review(
         &self,
         session_id: &str,

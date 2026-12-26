@@ -16,7 +16,7 @@ export interface EffectPreview {
   /** Kernel-selected applicable policy; never inferred from effect labels by a reviewer. */
   reviewPolicy?: JsonObject;
   /** Why a previously supplied authority cannot authorize the newly prepared operation. */
-  revalidation?: { authorityId: string; reason: 'revoked' | 'scopeChanged' | 'reviewUnavailable' };
+  revalidation?: { authorityId: string; reason: 'revoked' | 'scopeChanged' | 'reviewUnavailable' | 'githubAuthentication' };
   /** Exact Kernel-prepared operation; the agent's reason is not execution authority. */
   operation?: { toolName: string; arguments: JsonObject; workspaceRoot?: string; executionScope?: string };
   authorizationScopes?: ShellAuthorizationScope[];

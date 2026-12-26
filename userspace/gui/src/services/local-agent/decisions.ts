@@ -70,7 +70,7 @@ function isEffectPreview(value: unknown): boolean {
     && (value.reviewPolicy === undefined || isRecord(value.reviewPolicy))
     && (value.revalidation === undefined || isExactRecord(value.revalidation, ['authorityId', 'reason'])
       && isNonEmptyText(value.revalidation.authorityId)
-      && isStringChoice(value.revalidation.reason, ['revoked', 'scopeChanged', 'reviewUnavailable']))
+      && isStringChoice(value.revalidation.reason, ['revoked', 'scopeChanged', 'reviewUnavailable', 'githubAuthentication']))
     && isNonEmptyText(value.summary)
     && Array.isArray(value.effects)
     && value.effects.every((effect) => isStringChoice(effect, effects))

@@ -77,6 +77,14 @@ For importable artifacts, manifest fields, invocation and cleanup rules, see [Pl
 
 Settings switches/selections save immediately; numeric fields commit with Enter. Text edits and new connections retain Save/Create. Saved runtime configuration generally applies to the next run; selected Skill/CLI-plugin content is refreshed before the next request. In-flight calls keep their captured bindings. Relevant permission revocation is checked before execution.
 
+### GitHub
+
+The GitHub plugin works with github.com. Public reads do not require an account. Use `requireAuthentication` for known private resources; a 404 does not distinguish a missing resource from one the account cannot see. Code search, Actions job logs and writes require authentication. In the conversation or **Settings → Plugins → GitHub**, link the active `gh` account on the connected Host or sign in through the browser. Browser sign-in can switch the Host's active CLI account and git protocol. Disconnecting the plugin does not log out of `gh`. From an interactive terminal use `achbit-cli plugins github link`, `login` or `cancel` on the same Host, then answer the pending request. Never paste credentials or a device code into chat.
+
+Connecting from a read request resumes that call once. A write requires a separate, explicit per-call decision even with external tools allowed. Verify the login with `github.auth.status` and review the target and arguments. The authenticated login must match `account`. Review and merge require the reviewed head SHA; merge also checks the base and branch deletion policy. Check remote state after an unconfirmed result rather than repeating the write. A GitHub connection is not permission to push local Git branches.
+
+For issues, PRs and reviews follow the target workspace's instructions, contribution guide and applicable templates first. The two example Markdown bodies on the create tools are fallbacks only, not required formats. Preserve live edits and use the target project's language and checks.
+
 ## Execution approval
 
 The **Review for me** preset allows network reads directly, keeps Shell execution scoped to the workspace, and delegates commands needing additional permission and external actions to the approval model. Plan settings, engineering decisions and command rules stay independent. Custom network policies can still ask, delegate review or deny. Existing saved settings are not migrated automatically. Web-tool access does not grant Shell networking or Host execution.
