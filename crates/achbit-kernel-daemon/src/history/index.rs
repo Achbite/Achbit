@@ -122,7 +122,9 @@ impl History {
         // when an old worker recorded them as role=user.
         let mut through = latest.min(from + 2048);
         let mut locations = Vec::new();
-        let mut candidates = db.prepare(
+        let accepted = policy::accepted_input_sql("m");
+        let started = policy::user_run_sql("m");
+        let mut candidates = db.prepare(&format!(
             "SELECT m.sequence,m.payload_json,m.occurred_at,m.run_id FROM session_events m
              WHERE m.session_id=?1 AND m.sequence>?2 AND m.sequence<=?3
                AND m.event_type='message.committed'
@@ -130,19 +132,13 @@ impl History {
                AND json_extract(m.payload_json,'$.assignmentTaskId') IS NULL
                AND EXISTS(SELECT 1 FROM session_events c WHERE c.session_id=m.session_id AND c.sequence=1
                   AND c.event_type='session.created' AND json_extract(c.payload_json,'$.agentContext') IS NULL)
-               AND (json_extract(m.payload_json,'$.branchOrigin') IS NOT NULL
-                  OR (SELECT json_extract(a.payload_json,'$.messageId')=json_extract(m.payload_json,'$.messageId')
-                     AND json_extract(a.payload_json,'$.text')=json_extract(m.payload_json,'$.content')
-                    FROM session_events a WHERE a.session_id=m.session_id AND a.sequence<m.sequence AND a.event_type='input.accepted'
-                    ORDER BY a.sequence DESC LIMIT 1))
-               AND NOT EXISTS(SELECT 1 FROM session_events s WHERE s.session_id=m.session_id
-                  AND s.run_id=m.run_id AND s.event_type='run.started'
-                  AND json_extract(s.payload_json,'$.runtimeSnapshot.projectAssignment') IS NOT NULL)
+               AND (json_type(m.payload_json,'$.branchOrigin')='object' OR {accepted})
+               AND (m.run_id IS NULL OR {started})
                AND NOT EXISTS(SELECT 1 FROM session_events r WHERE r.session_id=m.session_id
                  AND r.sequence>m.sequence AND r.event_type='conversation.revised'
                  AND m.sequence BETWEEN json_extract(r.payload_json,'$.fromSequence')
                                     AND json_extract(r.payload_json,'$.throughSequence'))
-             ORDER BY m.sequence LIMIT 32")?;
+             ORDER BY m.sequence LIMIT 32"))?;
         let rows = candidates
             .query_map(params![session, from, through], |row| {
                 Ok((

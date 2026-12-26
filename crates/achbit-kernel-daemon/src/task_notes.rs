@@ -121,16 +121,20 @@ fn popular(db: &Connection, path: &Path) -> Result<HashMap<(String, String, Stri
             "SELECT json_extract(u.record,'$.profileId'),u.connection_id,u.model,
       count(DISTINCT json_array(u.session_id,json_extract(u.record,'$.runId')))
       FROM usage.provider_usage u JOIN session_catalog s ON u.session_id=s.session_id
-      WHERE u.started_at>=?1 AND json_extract(u.record,'$.purpose')='agent'
+      WHERE u.started_at BETWEEN ?1 AND ?2 AND json_extract(u.record,'$.purpose')='agent'
       AND json_type(u.record,'$.profileId')='text'
+      AND (SELECT enabled FROM history_preferences WHERE singleton=1)=1
+      AND NOT EXISTS(SELECT 1 FROM history_disabled_sessions WHERE session_id=u.session_id)
+      AND NOT EXISTS(SELECT 1 FROM session_family_cleanup WHERE session_id=u.session_id)
       AND EXISTS(SELECT 1 FROM journal.history_locations h WHERE h.session_id=u.session_id
         AND h.run_id=json_extract(u.record,'$.runId'))
       GROUP BY 1,2,3",
         )
         .map_err(err)?;
-    let since = crate::model_auth::now_ms().saturating_sub(30 * 86400_000);
+    let now = i64::try_from(crate::model_auth::now_ms()).map_err(err)?;
+    let since = now.saturating_sub(30 * 86_400_000);
     let rows = stmt
-        .query_map([i64::try_from(since).map_err(err)?], |r| {
+        .query_map([since, now], |r| {
             Ok(((r.get(0)?, r.get(1)?, r.get(2)?), r.get(3)?))
         })
         .map_err(err)?;
@@ -339,6 +343,13 @@ const READY_SESSIONS: &str = "SELECT session_id FROM journal.history_cursor
     WHERE through_sequence=latest AND session_id NOT IN
         (SELECT session_id FROM journal.history_runs WHERE outcome IS NULL)";
 
+// Authorization can outlive the selection window. Recheck the same settlement
+// before dispatch, accepting both epoch milliseconds and ISO timestamps.
+const RECENT_SETTLEMENT: &str = "z.event_type='run.settled'
+    AND (CASE WHEN length(z.occurred_at)=13 AND z.occurred_at NOT GLOB '*[^0-9]*'
+      THEN julianday(CAST(z.occurred_at AS REAL)/1000.0,'unixepoch') ELSE julianday(z.occurred_at) END)
+      BETWEEN julianday('now','-30 days') AND julianday('now','-1 minute')";
+
 const EXCERPT_CHARS: i64 = 2400;
 // Match Rust's Unicode whitespace check in SQLite. The default trim only
 // handles spaces, so a blank prefix could repeatedly win the newest slot.
@@ -374,7 +385,7 @@ fn next_source(path: &Path) -> Result<Option<Source>, String> {
       AND json_extract(e.payload_json,'$.throughSequence')>=n.first_seq)",[]).map_err(err)?;
     let sql=format!("SELECT h.session_id,h.run_id,h.message_id,h.sequence,z.sequence
       FROM journal.history_locations h JOIN session_catalog s ON s.session_id=h.session_id
-      JOIN journal.session_events z ON z.session_id=h.session_id AND z.run_id=h.run_id AND z.event_type='run.settled'
+      JOIN journal.session_events z ON z.session_id=h.session_id AND z.run_id=h.run_id AND {RECENT_SETTLEMENT}
       WHERE h.run_id IS NOT NULL AND h.session_id IN ({READY_SESSIONS})
         AND EXISTS(SELECT 1 FROM journal.session_events u WHERE u.session_id=h.session_id AND u.sequence=h.sequence
           AND json_type(u.payload_json,'$.branchOrigin') IS NULL AND length(trim(substr(json_extract(u.payload_json,'$.content'),1,?1),?2))>0)
@@ -391,8 +402,6 @@ fn next_source(path: &Path) -> Result<Option<Source>, String> {
               AND a.sequence=(SELECT max(i.sequence) FROM journal.session_events i
                   WHERE i.session_id=h.session_id AND i.event_type='input.accepted' AND i.sequence<h.sequence)
               AND json_extract(a.payload_json,'$.messageId')=h.message_id))
-        AND (CASE WHEN length(z.occurred_at)=13 AND z.occurred_at NOT GLOB '*[^0-9]*'
-          THEN julianday(CAST(z.occurred_at AS REAL)/1000.0,'unixepoch') ELSE julianday(z.occurred_at) END) BETWEEN julianday('now','-30 days') AND julianday('now','-1 minute')
         AND NOT EXISTS(SELECT 1 FROM session_family_cleanup WHERE session_id=h.session_id)
         AND NOT EXISTS(SELECT 1 FROM history_disabled_sessions WHERE session_id=h.session_id)
         AND NOT EXISTS(SELECT 1 FROM task_notes n WHERE n.session_id=h.session_id AND n.run_id=h.run_id)
@@ -468,6 +477,8 @@ fn next_source(path: &Path) -> Result<Option<Source>, String> {
 fn source_validity(for_dispatch: bool) -> String {
     let dispatch_guard = if for_dispatch {
         format!(" AND n.session_id IN ({READY_SESSIONS})
+          AND EXISTS(SELECT 1 FROM journal.session_events z WHERE z.session_id=n.session_id
+            AND z.sequence=n.last_seq AND z.run_id=n.run_id AND {RECENT_SETTLEMENT})
           AND NOT EXISTS(SELECT 1 FROM task_notes t WHERE t.session_id=n.session_id AND t.run_id=n.run_id)")
     } else {
         String::new()

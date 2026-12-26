@@ -125,6 +125,48 @@ pub(super) fn discoverable(db: &Connection, caller: &str, target: &str) -> Resul
     )?)
 }
 
+// These aliases are chosen by the SQL caller, never taken from a history request.
+// Each caller binds ?1 to the session. Find its first acceptance once so legacy
+// prefixes do not scan the entire preceding journal for every user message.
+pub(super) fn accepted_input_sql(m: &'static str) -> String {
+    format!("CASE WHEN {m}.sequence>(SELECT min(sequence) FROM session_events
+            WHERE session_id=?1 AND event_type='input.accepted')
+        THEN (SELECT json_extract(a.payload_json,'$.messageId')=json_extract({m}.payload_json,'$.messageId')
+                 AND json_extract(a.payload_json,'$.text')=json_extract({m}.payload_json,'$.content')
+            FROM session_events a WHERE a.session_id={m}.session_id AND a.sequence<{m}.sequence
+            AND a.event_type='input.accepted' ORDER BY a.sequence DESC LIMIT 1)
+        END")
+}
+
+// A conflicting start must not hide an assignment under the same run ID.
+pub(super) fn user_run_sql(m: &'static str) -> String {
+    format!(
+        "(EXISTS(SELECT 1 FROM session_events s WHERE s.session_id={m}.session_id
+            AND s.run_id={m}.run_id AND s.event_type='run.started')
+         AND NOT EXISTS(SELECT 1 FROM session_events s WHERE s.session_id={m}.session_id
+            AND s.run_id={m}.run_id AND s.event_type='run.started'
+            AND json_extract(s.payload_json,'$.runtimeSnapshot.projectAssignment') IS NOT NULL))"
+    )
+}
+
+// Initial messages precede their run. An adopted addition names its running turn.
+// NULL means an older journal has no comparable acceptance record. Only the
+// explicit branch copy accepts this fallback when importing a legacy prefix.
+pub(crate) fn user_request_sql(m: &'static str) -> String {
+    let accepted = accepted_input_sql(m);
+    let started = user_run_sql(m);
+    format!("CASE {accepted}
+        WHEN 0 THEN 0
+        WHEN 1 THEN CASE WHEN {m}.run_id IS NOT NULL THEN {started}
+            ELSE coalesce((SELECT s.run_id IS NOT NULL
+                     AND json_extract(s.payload_json,'$.inputMessageId')=json_extract({m}.payload_json,'$.messageId')
+                     AND json_extract(s.payload_json,'$.runtimeSnapshot.projectAssignment') IS NULL
+                FROM session_events s WHERE s.session_id={m}.session_id AND s.sequence>{m}.sequence
+                AND s.event_type='run.started' ORDER BY s.sequence LIMIT 1),0)
+            END
+        END")
+}
+
 fn named_by_user(db: &Connection, caller: &str, target: &str) -> Result<bool> {
     // Never trust model-supplied grants, quoted tool results, stale revisions,
     // branch prefixes, or apparent user messages from an assignment.
@@ -133,7 +175,8 @@ fn named_by_user(db: &Connection, caller: &str, target: &str) -> Result<bool> {
         r#"(?:^|[^a-zA-Z0-9_:./-])(session:[a-zA-Z0-9_:@./-]+)|\bsessionId\s*=\s*"([^"\r\n]+)""#
     ).expect("session syntax")
     });
-    let mut statement=db.prepare(
+    let request = user_request_sql("m");
+    let mut statement=db.prepare(&format!(
         "SELECT json_extract(m.payload_json,'$.content') FROM session_events m
          WHERE m.session_id=?1 AND m.event_type='message.committed'
            AND json_extract(m.payload_json,'$.role')='user'
@@ -142,19 +185,13 @@ fn named_by_user(db: &Connection, caller: &str, target: &str) -> Result<bool> {
            AND instr(json_extract(m.payload_json,'$.content'),?2)>0
            AND EXISTS(SELECT 1 FROM session_events c WHERE c.session_id=m.session_id AND c.sequence=1
                      AND json_extract(c.payload_json,'$.agentContext') IS NULL)
-           AND (SELECT json_extract(a.payload_json,'$.messageId')=json_extract(m.payload_json,'$.messageId')
-                    AND json_extract(a.payload_json,'$.text')=json_extract(m.payload_json,'$.content')
-                FROM session_events a WHERE a.session_id=m.session_id AND a.sequence<m.sequence AND a.event_type='input.accepted'
-                ORDER BY a.sequence DESC LIMIT 1)
-           AND EXISTS(SELECT 1 FROM session_events s WHERE s.session_id=m.session_id
-                AND s.event_type='run.started' AND (s.run_id=m.run_id
-                  OR json_extract(s.payload_json,'$.inputMessageId')=json_extract(m.payload_json,'$.messageId')))
+           AND ({request})
            AND NOT EXISTS(SELECT 1 FROM session_events r WHERE r.session_id=m.session_id AND r.event_type='conversation.revised'
                AND m.sequence BETWEEN json_extract(r.payload_json,'$.fromSequence') AND json_extract(r.payload_json,'$.throughSequence'))
            AND NOT EXISTS(SELECT 1 FROM session_events s WHERE s.session_id=m.session_id AND s.event_type='run.started'
                AND json_extract(s.payload_json,'$.runtimeSnapshot.projectAssignment') IS NOT NULL
                AND (s.run_id=m.run_id OR json_extract(s.payload_json,'$.inputMessageId')=json_extract(m.payload_json,'$.messageId')))
-         ORDER BY m.sequence DESC")?;
+         ORDER BY m.sequence DESC"))?;
     let mut messages = statement.query(params![caller, target])?;
     while let Some(row) = messages.next()? {
         let text: String = row.get(0)?;

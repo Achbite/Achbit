@@ -44,7 +44,8 @@ fn prefix(
     validate_id("sessionId", id)?;
     validate_id("messageId", message)?;
     let read = |e| sql_error("branch_history_read_failed")(e);
-    let mut query = conn.prepare(
+    let request = crate::history::user_request_sql("m");
+    let mut query = conn.prepare(&format!(
         "WITH revisions(lo,hi) AS MATERIALIZED (
             SELECT json_extract(payload_json,'$.fromSequence'),json_extract(payload_json,'$.throughSequence')
             FROM session_events WHERE session_id=?1 AND event_type='conversation.revised'),
@@ -57,12 +58,14 @@ fn prefix(
          SELECT sequence,occurred_at,run_id,payload_json FROM session_events m
          WHERE session_id=?1 AND event_type='message.committed'
          AND json_extract(payload_json,'$.role') IN ('user','assistant')
+         AND (json_extract(m.payload_json,'$.role')='assistant'
+           OR json_type(m.payload_json,'$.branchOrigin')='object' OR ({request}) IS NOT 0)
          AND json_type(payload_json,'$.assignmentTaskId') IS NULL
          AND NOT EXISTS(SELECT 1 FROM private_turns WHERE request_id=json_extract(m.payload_json,'$.providerRequestId'))
          AND NOT EXISTS(SELECT 1 FROM revisions WHERE m.sequence BETWEEN lo AND hi)
          AND NOT EXISTS(SELECT 1 FROM dispatch WHERE owner_run=m.run_id OR id=json_extract(m.payload_json,'$.messageId'))
          ORDER BY sequence"
-    ).map_err(&read)?;
+    )).map_err(&read)?;
     let mut rows = query.query([id]).map_err(&read)?;
     let mut originals = Vec::new();
     while let Some(row) = rows.next().map_err(&read)? {
@@ -673,5 +676,112 @@ mod tests {
             WHERE session_id='session:next'",[],|row|row.get(0)).unwrap();
         let ancestors = serde_json::from_str::<Value>(&lineage).unwrap();
         assert_eq!(ancestors[0]["throughSequence"], 9);
+    }
+
+    #[test]
+    fn branch_before_a_correction_keeps_only_verified_originals_after_source_deletion() {
+        let mut db = example();
+        let tx = db.transaction().unwrap();
+        tx.execute(
+            "DELETE FROM session_events WHERE session_id='session:source' AND sequence>1",
+            [],
+        )
+        .unwrap();
+        let events = [
+            (
+                "input.accepted",
+                None,
+                json!({"messageId":"question","text":"original"}),
+            ),
+            (
+                "message.committed",
+                None,
+                json!({"messageId":"question","role":"user","content":"original"}),
+            ),
+            (
+                "run.started",
+                Some("run:source"),
+                json!({"inputMessageId":"question"}),
+            ),
+            (
+                "context.compacted",
+                Some("run:source"),
+                json!({"summary":"first summary"}),
+            ),
+            (
+                "input.accepted",
+                None,
+                json!({"messageId":"replaced","text":"real"}),
+            ),
+            (
+                "message.committed",
+                Some("run:source"),
+                json!({"messageId":"replaced","role":"user","content":"forged"}),
+            ),
+            (
+                "context.compacted",
+                Some("run:source"),
+                json!({"summary":"second summary"}),
+            ),
+            (
+                "message.committed",
+                Some("run:source"),
+                json!({"messageId":"answer","role":"assistant","providerRequestId":"first","content":"early answer"}),
+            ),
+            (
+                "input.accepted",
+                None,
+                json!({"messageId":"fix","text":"correction"}),
+            ),
+            (
+                "message.committed",
+                Some("run:source"),
+                json!({"messageId":"fix","role":"user","content":"correction"}),
+            ),
+            (
+                "approval.resolved",
+                Some("run:source"),
+                json!({"decision":"allow"}),
+            ),
+            (
+                "agent.task.created",
+                Some("run:source"),
+                json!({"taskId":"late"}),
+            ),
+            (
+                "message.committed",
+                Some("run:source"),
+                json!({"messageId":"final","role":"assistant","providerRequestId":"last","content":"corrected answer"}),
+            ),
+            (
+                "run.settled",
+                Some("run:source"),
+                json!({"outcome":"completed","finalMessageId":"final"}),
+            ),
+        ];
+        for (offset, (kind, run, payload)) in events.iter().enumerate() {
+            tx.execute("INSERT INTO session_events(session_id,sequence,event_id,event_type,run_id,payload_json,occurred_at)
+                VALUES('session:source',?1,?2,?3,?4,?5,'now')",params![(offset+2) as i64,format!("event:{offset}"),kind,run,payload.to_string()]).unwrap();
+        }
+        source().copy_messages(&tx, "session:next").unwrap();
+        tx.execute("DELETE FROM sessions WHERE session_id='session:source'", [])
+            .unwrap();
+        let copied = prefix(&tx, "session:next", "answer").unwrap();
+        assert_eq!(
+            copied
+                .iter()
+                .map(|row| row.payload["content"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["original", "early answer"]
+        );
+        assert_eq!(
+            tx.query_row(
+                "SELECT count(*) FROM session_events WHERE session_id='session:next'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            3
+        );
     }
 }

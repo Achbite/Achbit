@@ -202,6 +202,7 @@ impl History {
         };
         let before = q["before"].as_i64().unwrap_or(1).clamp(0, 6);
         let after = q["after"].as_i64().unwrap_or(3).clamp(0, 8);
+        let request = user_request_sql("e");
         let mut originals = Vec::new();
         for (condition, order, limit) in [
             ("e.sequence<?2", "DESC", before),
@@ -210,6 +211,8 @@ impl History {
             let sql=format!("SELECT e.sequence,e.occurred_at,e.run_id,e.payload_json FROM session_events e
                 WHERE e.session_id=?1 AND {condition} AND e.sequence<=?3 AND e.event_type='message.committed'
                 AND json_extract(e.payload_json,'$.role') IN ('user','assistant') AND {ACTIVE}
+                AND (json_extract(e.payload_json,'$.role')='assistant'
+                     OR json_type(e.payload_json,'$.branchOrigin')='object' OR ({request}))
                 AND json_extract(e.payload_json,'$.assignmentTaskId') IS NULL
                 AND NOT EXISTS(SELECT 1 FROM session_events r WHERE r.session_id=e.session_id
                     AND r.event_type='run.started' AND json_extract(r.payload_json,'$.runtimeSnapshot.projectAssignment') IS NOT NULL

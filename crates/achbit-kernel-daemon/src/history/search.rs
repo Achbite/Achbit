@@ -100,6 +100,8 @@ impl History {
             .unwrap_or(8)
             .clamp(1, if caller.is_some() { 20 } else { 50 });
         let offset = q["offset"].as_i64().unwrap_or(0).max(0);
+        // Older projections could index a user row with a dangling run ID.
+        let started = policy::user_run_sql("h");
         let sql=format!("WITH eligible AS (
             SELECT h.session_id,h.sequence,h.message_id,h.run_id,h.occurred_at,target.title,
                    ifnull(r.failed,0) failed,r.outcome,r.profile_id,
@@ -111,6 +113,7 @@ impl History {
             LEFT JOIN directory.session_archives a ON a.session_id=h.session_id
             LEFT JOIN history_runs r ON r.session_id=h.session_id AND r.run_id=h.run_id
             WHERE history_user_fts MATCH :terms
+              AND (h.run_id IS NULL OR {started})
               AND (:project IS NULL OR target.project_id=:project)
               AND (:failed IS NULL OR ifnull(r.failed,0)=:failed)
               AND (:profile IS NULL OR r.profile_id=:profile)

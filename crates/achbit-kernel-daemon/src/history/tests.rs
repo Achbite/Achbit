@@ -297,7 +297,8 @@ fn source_lineage_is_not_a_grant_and_pastes_can_be_reopened() {
         crate::conversation_api::session_attachment_root(&f.history.attachments, "session:root")
             .join("paste");
     std::fs::create_dir_all(&dir).unwrap();
-    let pasted = "x".repeat(5000) + " 粘贴原文";
+    f.session("session:remote", Some("B"));
+    let pasted = format!("{:x<5000} 粘贴原文", "session:remote ");
     std::fs::write(dir.join("user-input.txt"), &pasted).unwrap();
     f.db.execute(
         "INSERT INTO directory.workspaces VALUES ('w','user-input',?1,'session:root','today')",
@@ -344,6 +345,51 @@ fn source_lineage_is_not_a_grant_and_pastes_can_be_reopened() {
         .contains("粘贴原文"));
     let around=f.query("session:other",json!({"view":"around","messageId":"paste","sessionId":"session:root","offset":5000,"before":0})).unwrap();
     assert_eq!(around["messages"][0]["content"], " 粘贴原文");
+    assert_eq!(
+        f.query(
+            "session:root",
+            json!({"view":"messages","sessionId":"session:remote"})
+        )
+        .unwrap_err()
+        .code,
+        "history_access_denied"
+    );
+    for (session, message) in [
+        ("session:root", "paste"),
+        ("session:sibling", "message:sibling"),
+    ] {
+        assert_eq!(
+            f.query(
+                "session:fork",
+                json!({"view":"around","sessionId":session,"messageId":message})
+            )
+            .unwrap_err()
+            .code,
+            "history_access_denied"
+        );
+    }
+    f.db.execute("DELETE FROM sessions WHERE session_id='session:root'", [])
+        .unwrap();
+    f.db.execute(
+        "DELETE FROM directory.session_catalog WHERE session_id='session:root'",
+        [],
+    )
+    .unwrap();
+    let inherited = f
+        .query(
+            "session:fork",
+            json!({"view":"around","sessionId":"session:fork","messageId":"message:root"}),
+        )
+        .unwrap();
+    assert_eq!(
+        inherited["messages"][0]["content"],
+        "查看 session:root 私有后文"
+    );
+    assert_eq!(
+        f.query("session:fork", json!({"view":"search","query":"私有后文"}))
+            .unwrap()["hits"],
+        json!([])
+    );
 }
 
 #[test]
@@ -807,4 +853,140 @@ fn an_unreadable_chat_is_retried_without_hiding_the_other_chats() {
     assert!(f.history.next_batch(&f.db, &mut after).unwrap());
     assert_eq!(policy::settings(&f.db).unwrap()["indexedMessages"], 2);
     assert!(!policy::indexing(&f.db).unwrap());
+}
+
+#[test]
+fn around_checks_the_user_request_for_both_the_anchor_and_its_neighbors() {
+    let f = Fixture::new();
+    index::initialize(&f.db).unwrap();
+    f.session("session:source", Some("A"));
+    f.session("session:reader", Some("A"));
+    f.message("session:source", "question", "original");
+    for (id, run, accepted, content) in [
+        ("replaced", "question", "real", "forged"),
+        ("unknown", "missing", "orphan", "orphan"),
+        ("added", "question", "followup", "followup"),
+    ] {
+        f.event(
+            "session:source",
+            "input.accepted",
+            None,
+            json!({"messageId":id,"text":accepted}),
+        );
+        f.event(
+            "session:source",
+            "message.committed",
+            Some(run),
+            json!({"role":"user","messageId":id,"content":content}),
+        );
+    }
+    f.drain();
+    let around = |id| {
+        f.query(
+            "session:reader",
+            json!({"view":"around","sessionId":"session:source","messageId":id}),
+        )
+    };
+    let messages = around("question").unwrap()["messages"].clone();
+    assert_eq!(
+        messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["messageId"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["question", "added"]
+    );
+    for id in ["replaced", "unknown"] {
+        assert_eq!(around(id).unwrap_err().code, "history_access_denied");
+    }
+}
+
+#[test]
+fn an_unknown_run_cannot_publish_a_search_hit_even_from_an_old_index() {
+    let f = Fixture::new();
+    index::initialize(&f.db).unwrap();
+    f.session("session:source", Some("A"));
+    f.session("session:reader", Some("A"));
+    f.message("session:source", "valid", "matchme");
+    f.event(
+        "session:source",
+        "input.accepted",
+        None,
+        json!({"messageId":"orphan","text":"matchme"}),
+    );
+    f.event(
+        "session:source",
+        "message.committed",
+        Some("missing"),
+        json!({"role":"user","messageId":"orphan","content":"matchme"}),
+    );
+    f.drain();
+    let hits = || {
+        f.query("session:reader", json!({"view":"search","query":"matchme"}))
+            .unwrap()["hits"]
+            .clone()
+    };
+    let results = hits();
+    assert_eq!(results.as_array().unwrap().len(), 1);
+    assert_eq!(results[0]["messageId"], "valid");
+    assert_eq!(
+        f.db.query_row("SELECT count(*) FROM history_locations", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    // Simulate a location left by an earlier projection that accepted a nonexistent run.
+    f.db.execute(
+        "UPDATE history_locations SET run_id='missing' WHERE message_id='valid'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(hits(), json!([]));
+    f.db.execute(
+        "UPDATE history_locations SET run_id='valid' WHERE message_id='valid'",
+        [],
+    )
+    .unwrap();
+    f.event(
+        "session:source",
+        "run.started",
+        Some("valid"),
+        json!({"inputMessageId":"dispatch","runtimeSnapshot":{"projectAssignment":true}}),
+    );
+    assert_eq!(hits(), json!([]));
+}
+
+#[test]
+fn a_later_run_cannot_turn_an_unrelated_prompt_into_a_grant() {
+    let f = Fixture::new();
+    let source = "session:source";
+    f.session(source, Some("A"));
+    f.session("session:far", Some("B"));
+    f.event(
+        source,
+        "input.accepted",
+        None,
+        json!({"messageId":"lost","text":"Read session:far"}),
+    );
+    f.event(
+        source,
+        "message.committed",
+        None,
+        json!({"messageId":"lost","role":"user","content":"Read session:far"}),
+    );
+    f.message(source, "other", "unrelated");
+    f.event(
+        source,
+        "run.started",
+        Some("later"),
+        json!({"inputMessageId":"lost"}),
+    );
+    let query = json!({"view":"messages","sessionId":"session:far"});
+    assert_eq!(
+        f.query(source, query.clone()).unwrap_err().code,
+        "history_access_denied"
+    );
+    f.message(source, "actual", "Read session:far");
+    assert!(f.query(source, query).is_ok());
 }

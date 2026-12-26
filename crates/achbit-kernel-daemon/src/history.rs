@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 pub(crate) use index::{create_empty, ready};
-pub(crate) use policy::can_share;
+pub(crate) use policy::{can_share, user_request_sql};
 type Result<T> = std::result::Result<T, SessionServiceError>;
 
 impl From<rusqlite::Error> for SessionServiceError {

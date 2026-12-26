@@ -109,6 +109,21 @@ fn skip_plain_chat_and_only_send_visible_evidence_for_eligible_tasks() {
 }
 
 #[test]
+fn dispatch_rechecks_the_settlement_window_after_authorization() {
+    let (_dir, path, db) = db();
+    enable(&db);
+    let source = next_source(&path).unwrap().unwrap();
+    assert!(can_send(&path, &source).unwrap());
+    // Simulate crossing the cutoff while waiting for model authorization.
+    db.execute_batch("UPDATE journal.session_events SET occurred_at=CAST((unixepoch()-31*86400)*1000 AS TEXT) WHERE sequence=5").unwrap();
+    assert!(!can_send(&path, &source).unwrap());
+    db.execute_batch("UPDATE journal.session_events SET occurred_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-2 days') WHERE sequence=5").unwrap();
+    assert!(can_send(&path, &source).unwrap());
+    db.execute_batch("UPDATE journal.session_events SET occurred_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+1 day') WHERE sequence=5").unwrap();
+    assert!(!can_send(&path, &source).unwrap());
+}
+
+#[test]
 fn usage_ranking_counts_runs_not_transport_or_maintenance() {
     let (_dir, path, db) = db();
     let usage = Connection::open(path.with_file_name("provider-usage.sqlite3")).unwrap();
@@ -167,6 +182,34 @@ fn add_task(db: &Connection, session: &str) {
         [session],
     )
     .unwrap();
+}
+
+#[test]
+fn usage_ranking_only_counts_recent_accessible_sessions() {
+    let (_dir, path, db) = db();
+    for session in ["private", "deleting", "old", "future"] {
+        add_task(&db, session);
+    }
+    db.execute_batch(
+        "INSERT INTO history_disabled_sessions VALUES('private');
+         INSERT INTO session_family_cleanup(session_id,root_session_id,ordinal,attachment_root,output_root)
+           VALUES('deleting','deleting',0,'a','o');",
+    )
+    .unwrap();
+    let usage = Connection::open(path.with_file_name("provider-usage.sqlite3")).unwrap();
+    usage
+        .execute_batch(
+            r#"CREATE TABLE provider_usage(session_id,started_at,connection_id,model,record);
+               INSERT INTO provider_usage SELECT column1,(unixepoch()+column2*86400)*1000,
+                 'local','small','{"profileId":"fixed","purpose":"agent","runId":"r"}'
+                 FROM (VALUES ('s',-1),('private',-1),('deleting',-1),('old',-31),('future',1));"#,
+        )
+        .unwrap();
+    let ranked = popular(&db, &path).unwrap();
+    assert_eq!(ranked[&("fixed".into(), "local".into(), "small".into())], 1);
+    db.execute_batch("UPDATE history_preferences SET enabled=0")
+        .unwrap();
+    assert!(popular(&sources(&path).unwrap(), &path).unwrap().is_empty());
 }
 
 #[test]
