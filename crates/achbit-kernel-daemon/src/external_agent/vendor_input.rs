@@ -10,6 +10,10 @@ pub(super) struct Input {
     pub(super) deadline: Option<Instant>,
 }
 
+fn request_key(turn: &str, id: &Value) -> [u8; 32] {
+    Sha256::digest(json!([turn, id]).to_string()).into()
+}
+
 pub(super) fn is_request(kind: Kind, v: &Value) -> bool {
     if v.get("id").is_none() {
         return false;
@@ -264,17 +268,34 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
             && raw["method"] == "serverRequest/resolved"
             && raw["params"]["threadId"] == self.session
         {
-            if let Some(i) = self
-                .live_inputs
-                .iter()
-                .position(|i| i.wire == raw["params"]["requestId"])
-            {
+            let request = &raw["params"]["requestId"];
+            // Requests can arrive before the turn/start response. A withdrawal
+            // during that window must never reach the member's decision queue.
+            if self.starting_codex_turn {
+                self.pending.retain(|frame| {
+                    let withdrawn = is_request(Kind::Codex, frame)
+                        && frame["params"]["threadId"] == self.session
+                        && frame["id"] == *request;
+                    if withdrawn {
+                        if let Some(turn) = frame["params"]["turnId"].as_str() {
+                            self.withdrawn.insert(request_key(turn, request));
+                        }
+                        self.pending_bytes -= frame.to_string().len();
+                    }
+                    !withdrawn
+                });
+            }
+            if let Some(i) = self.live_inputs.iter().position(|i| i.wire == *request) {
                 let expired = self.live_inputs.remove(i);
+                self.withdrawn.insert(request_key(&self.turn, request));
                 self.inbox
                     .as_ref()
                     .expect("owned input")
                     .finish_input(expired.ids, false)
                     .await?;
+            }
+            if self.withdrawn.len() > 1024 {
+                return Err("external_agent_event_buffer_full".into());
             }
             return Ok(true);
         }
@@ -286,6 +307,14 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
             return Ok(true);
         }
         let id = &raw["id"];
+        if self.kind == Kind::Codex
+            && raw["params"]["threadId"] == self.session
+            && raw["params"]["turnId"] == self.turn
+            && !self.withdrawn.is_empty()
+            && self.withdrawn.contains(&request_key(&self.turn, id))
+        {
+            return Ok(true);
+        }
         if self.owned() && self.live_inputs.len() < 32 {
             if let Ok((mut input, questions)) = Input::decode(
                 self.kind,

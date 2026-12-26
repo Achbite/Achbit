@@ -776,7 +776,8 @@ require('node:readline').createInterface({input:process.stdin}).once('line', lin
   const init = JSON.parse(line);
   server.listen(0, '127.0.0.1', () => {
     const address = '127.0.0.1:' + server.address().port;
-    fs.writeFileSync('address', address);
+    fs.writeFileSync('address.tmp', address);
+    fs.renameSync('address.tmp', 'address');
     const gate = setInterval(() => {
       if (!fs.existsSync('release')) return;
       clearInterval(gate);

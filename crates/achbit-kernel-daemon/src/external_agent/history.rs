@@ -304,12 +304,15 @@ impl Page {
         if thread["id"] != session {
             return Err("history_session_mismatch".into());
         }
-        let t = thread["turns"]
+        let mut matching = thread["turns"]
             .as_array()
             .ok_or("history_invalid_turns")?
             .iter()
-            .find(|t| t["id"] == turn)
-            .ok_or("history_turn_missing")?;
+            .filter(|t| t["id"] == turn);
+        let t = matching.next().ok_or("history_turn_missing")?;
+        if matching.next().is_some() {
+            return Err("history_ambiguous_turn".into());
+        }
         let mut projection = super::activity::Activity::default();
         let offset = self
             .rows
@@ -317,10 +320,17 @@ impl Page {
             .and_then(|row| row["sequence"].as_i64())
             .unwrap_or(0);
         let items = t["items"].as_array().ok_or("history_invalid_items")?;
+        let mut seen = std::collections::HashMap::new();
         for (index, i) in items.iter().enumerate() {
             let Some(id) = item_id(&i["id"]) else {
                 continue;
             };
+            if let Some(previous) = seen.insert(id.clone(), i) {
+                if previous != i {
+                    return Err("history_conflicting_item".into());
+                }
+                continue;
+            }
             let seq = offset + index as i64 + 1;
             let at = stamp(&i["startedAt"], true);
             match i["type"].as_str() {
@@ -329,8 +339,13 @@ impl Page {
                 }
                 Some("agentMessage") => {
                     self.message(seq, &id, "assistant", tool_parts::text(&i["text"]), at);
-                    if i["phase"] != "commentary" && t["status"] == "completed" {
-                        self.delivery = Some(id.into_owned());
+                    if super::protocol::codex_public_answer(i)
+                        && super::protocol::codex_turn_succeeded(t)
+                    {
+                        self.delivery = i["text"]
+                            .as_str()
+                            .filter(|text| !text.trim().is_empty())
+                            .map(|_| id.into_owned());
                     }
                 }
                 _ => {
@@ -937,6 +952,38 @@ mod tests {
             .unwrap();
         assert_eq!(preserved.rows[0], row);
         assert_eq!(Instant::now(), deadline);
+    }
+
+    #[test]
+    fn codex_replay_keeps_a_notice_separate_from_the_unique_delivery() {
+        let answer = json!({"id":"reply","type":"agentMessage","text":"Original"});
+        let notice = json!({"id":"alert","type":"agentMessage","text":"Later","phase":"final_answer","delivery":"async"});
+        let mut thread =
+            json!({"id":"s","turns":[{"id":"t","status":"completed","items":[answer,notice]}]});
+        let replay = |thread: &Value| {
+            let mut page = Page::default();
+            page.codex(thread, "s", "t")?;
+            Ok::<_, String>(page)
+        };
+        let page = replay(&thread).unwrap();
+        assert_eq!(page.delivery.as_deref(), Some("reply"));
+        assert_eq!(page.rows.len(), 2);
+        thread["turns"][0]["items"] = json!([answer, answer, notice]);
+        assert_eq!(replay(&thread).unwrap().rows.len(), 2);
+        thread["turns"][0]["items"][1]["text"] = json!("inconsistent");
+        assert!(replay(&thread).is_err());
+        thread["turns"][0]["items"] = json!([answer]);
+        thread["turns"][0]["error"] = json!({"message":"not successful"});
+        assert!(replay(&thread).unwrap().delivery.is_none());
+        thread["turns"][0]["error"] = Value::Null;
+        for text in ["", "   "] {
+            thread["turns"][0]["items"] =
+                json!([answer,{"id":"empty","type":"agentMessage","text":text}]);
+            assert!(replay(&thread).unwrap().delivery.is_none());
+        }
+        let copy = thread["turns"][0].clone();
+        thread["turns"].as_array_mut().unwrap().push(copy);
+        assert!(replay(&thread).is_err());
     }
 
     #[test]

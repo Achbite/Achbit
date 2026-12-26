@@ -344,28 +344,70 @@ mod tests {
         assert!(read(&catalog, &cmd, &attempt).await.is_err());
     }
 
+    fn codex_reply() -> String {
+        let response =
+            json!({"id":"resp_one","object":"response","status":"in_progress","output":[]});
+        let mut item = json!({"id":"msg_one","type":"message","role":"assistant","phase":"final_answer","content":[]});
+        let mut events = vec![
+            json!({"type":"response.created","response":response}),
+            json!({"type":"response.output_item.added","output_index":0,"item":item}),
+            json!({"type":"response.content_part.added","output_index":0,"item_id":"msg_one","content_index":0,"part":{"type":"output_text","text":""}}),
+        ];
+        for delta in ["amber ", "accepted"] {
+            events.push(json!({"type":"response.output_text.delta","output_index":0,"item_id":"msg_one","content_index":0,"delta":delta}));
+        }
+        item["content"] = json!([{"type":"output_text","text":"amber accepted"}]);
+        events.push(json!({"type":"response.output_item.done","output_index":0,"item":item}));
+        events.push(json!({"type":"response.completed","response":{"id":"resp_one","object":"response","status":"completed","output":[item]}}));
+        events
+            .into_iter()
+            .map(|event| {
+                format!(
+                    "event: {}\ndata: {event}\n\n",
+                    event["type"].as_str().unwrap()
+                )
+            })
+            .collect()
+    }
+
     #[tokio::test]
     #[ignore = "requires the registered official Codex executable"]
     async fn official_codex_reads_a_persisted_turn_from_its_scoped_rollout() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use crate::external_agent::{inbox::Inbox, protocol_inbox_tests::codex_member, Run};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
         let program = std::env::var_os("ACHBIT_TEST_EXTERNAL_HISTORY_CODEX")
             .expect("set the official Codex executable");
         let program = Path::new(&program);
-        let runtime = tempfile::tempdir().unwrap();
-        let catalog = runtime.path().join("catalog");
-        let home = session_home::private_home(runtime.path(), "owner", "member", "reg").unwrap();
+        let (st, job) = codex_member(program);
+        let catalog = st.c.clone();
+        let runtime = catalog.parent().unwrap();
+        let owner = job.owner_session.as_deref().unwrap();
+        let home =
+            session_home::private_home(runtime, owner, &job.member_id, &job.storage_key).unwrap();
         let profile = session_home::directory(&home, ".codex".as_ref()).unwrap();
         let cwd = session_home::workdir(&home).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         std::fs::write(profile.join("config.toml"),format!("model='offline'\nmodel_provider='fixture'\n[model_providers.fixture]\nname='Fixture'\nbase_url='{url}'\nwire_api='responses'\nrequires_openai_auth=false\n")).unwrap();
-        let server = tokio::spawn(async move {
-            while let Ok((mut client, _)) = listener.accept().await {
-                let mut bytes = [0u8; 8192];
-                let _ = client.read(&mut bytes).await;
-                let _=client.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
-            }
-        });
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = calls.clone();
+        let app = axum::Router::new().route(
+            "/v1/responses",
+            axum::routing::post(move |_: axum::body::Bytes| {
+                let index = observed.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    // Keep the failed turn as well as a separate successful assignment.
+                    if index != 1 {
+                        return Err(axum::http::StatusCode::BAD_REQUEST);
+                    }
+                    Ok(([("content-type", "text/event-stream")], codex_reply()))
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let mut cmd = Command::new(program);
         cmd.env_clear()
             .env("HOME", &home)
@@ -406,16 +448,72 @@ mod tests {
         })
         .await
         .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // A scoped member requests replayable history and binds the actual
+        // thread and turn to the attempt before the reader can use them.
+        wire.inbox = Some(Inbox::new(&Run {
+            job: &job,
+            home: home.clone(),
+            catalog: &catalog,
+            session: &st.s,
+            settings: runtime,
+            cancel: tokio::sync::watch::channel(false).1,
+        }));
+        wire.vendor_execution = job.vendor_execution;
+        assert!(job.prompt.contains("Remember amber"));
+        let answer = tokio::time::timeout(
+            Duration::from_secs(30),
+            wire.execute(
+                &cwd,
+                Path::new("/usr/bin/false"),
+                runtime,
+                &job.prompt,
+                &job.model,
+                &job.effort,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(answer, "amber accepted");
+        assert_ne!(session, wire.session);
+        let saved: String = rusqlite::Connection::open(&catalog)
+            .unwrap()
+            .query_row(
+                "SELECT data FROM collab_attempts WHERE project=?1 AND task=?2 AND id=?3",
+                [&job.project_id, &job.task_id, &job.attempt_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut second: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(second["historySource"]["sessionId"], wire.session);
+        assert_eq!(second["historySource"]["turnId"], wire.turn);
         drop(wire);
         process.stop().unwrap();
-        server.abort();
-        let cmd = json!({"memberId":"member","scopeSessionId":"owner","action":"attempt.read"});
-        let attempt = json!({"id":"a","registration":{"id":"reg","kind":"codex","executable":program},"historySource":{"kind":"official","driver":"codex","sessionId":session,"turnId":turn}});
+        let cmd = json!({"memberId":job.member_id,"scopeSessionId":owner,"action":"attempt.read"});
+        let attempt = json!({"id":"a","registration":second["registration"],"historySource":{"kind":"official","driver":"codex","sessionId":session,"turnId":turn}});
         let page = read(&catalog, &cmd, &attempt).await.unwrap();
         assert!(page
             .rows
             .iter()
             .any(|r| r["role"] == "user" && r["text"] == "bound offline item"));
+        let page = read(&catalog, &cmd, &second).await.unwrap();
+        let mut replies = page.rows.iter().filter(|row| row["role"] == "assistant");
+        let reply = replies.next().unwrap();
+        assert_eq!(reply["text"], answer);
+        assert_eq!(
+            reply["itemId"].as_str(),
+            Some(page.delivery.as_deref().unwrap())
+        );
+        assert!(replies.next().is_none());
+        let input = page.rows.iter().find(|r| r["role"] == "user").unwrap();
+        let (prompt, guidance) = input["text"].as_str().unwrap().rsplit_once("\n\n").unwrap();
+        assert_eq!(prompt, job.prompt);
+        assert_eq!(guidance, "For a user decision needed by this assignment, call Codex's blocking request_user_input tool and continue with its returned answer. Use project_mailbox for messages to team members.");
+        second["historySource"]["sessionId"] = session;
+        assert!(read(&catalog, &cmd, &second).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        server.abort();
     }
 }
 

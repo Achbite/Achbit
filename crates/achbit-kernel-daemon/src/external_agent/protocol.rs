@@ -8,6 +8,7 @@ mod vendor_input;
 use super::{inbox, MAX_LINE};
 use crate::collaboration::ExternalMailReceipt;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -62,6 +63,7 @@ pub(super) struct Wire<R, W> {
     pending: Vec<Value>,
     live_inputs: Vec<vendor_input::Input>,
     starting_codex_turn: bool,
+    withdrawn: std::collections::HashSet<[u8; 32]>,
     pending_bytes: usize,
     dsh_close: bool,
     dsh_public_partial: String,
@@ -99,6 +101,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
             pending: Vec::new(),
             live_inputs: Vec::new(),
             starting_codex_turn: false,
+            withdrawn: Default::default(),
             pending_bytes: 0,
             dsh_close: false,
             dsh_public_partial: String::new(),
@@ -808,6 +811,16 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
                     params["modelProvider"] = json!(profile);
                 }
                 let result = self.request("thread/start", params, false).await?;
+                // Older receipts can omit cwd. Never send the assignment when
+                // either reported workspace conflicts with the admitted one.
+                #[cfg(target_os = "linux")]
+                for receipt in [&result, &result["thread"]] {
+                    if let Some(directory) = receipt.get("cwd") {
+                        if directory.as_str().map(Path::new) != Some(workspace) {
+                            return Err("codex_member_workspace_mismatch".into());
+                        }
+                    }
+                }
                 self.session = id_at(&result, "/thread/id")?;
                 self.bind(json!({"driver":"codex"})).await?;
                 #[cfg(windows)]
@@ -876,6 +889,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
         }
         let mut text = String::new();
         let mut pi_error = None;
+        let mut completed_items = std::collections::HashMap::new();
         let mut assignment = None;
         let mut early = std::mem::take(&mut self.pending).into_iter();
         self.pending_bytes = 0;
@@ -927,25 +941,32 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
                 if params["threadId"] != self.session {
                     continue;
                 }
-                if raw["method"] == "item/completed"
-                    && params["turnId"] == self.turn
-                    && params["item"]["type"] == "commandExecution"
-                {
-                    self.observe_command(&params["item"]);
+                if raw["method"] == "item/completed" && params["turnId"] == self.turn {
+                    let item = &params["item"];
+                    // Match history replay before classifying an item. A repeated
+                    // ID cannot switch from a notice or tool into a delivery.
+                    if let Some(id) = super::activity::item_id(&item["id"]) {
+                        let mut canonical = item.clone();
+                        canonical.sort_all_objects();
+                        let digest = Sha256::digest(canonical.to_string());
+                        if let Some(previous) = completed_items.insert(id.into_owned(), digest) {
+                            if previous != digest {
+                                return Err("codex_conflicting_item".into());
+                            }
+                            continue;
+                        }
+                    }
+                    if item["type"] == "commandExecution" {
+                        self.observe_command(item);
+                    } else if codex_public_answer(item) {
+                        text.clear();
+                        append(&mut text, item["text"].as_str().unwrap_or(""))?;
+                    }
                     continue;
-                }
-                if raw["method"] == "item/completed"
-                    && params["turnId"] == self.turn
-                    && params["item"]["type"] == "agentMessage"
-                    && params["item"]["phase"] != "commentary"
-                    && params["item"]["delivery"] != "async"
-                {
-                    text.clear();
-                    append(&mut text, params["item"]["text"].as_str().unwrap_or(""))?;
                 }
                 if raw["method"] == "turn/completed" && params["turn"]["id"] == self.turn {
                     self.finish_codex_children().await;
-                    if params["turn"]["status"] != "completed" {
+                    if !codex_turn_succeeded(&params["turn"]) {
                         return Err(format!(
                             "codex_turn_{}: {}",
                             params["turn"]["status"],
@@ -967,6 +988,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
             if batch.is_empty() {
                 return Ok(assignment.expect("completed assignment"));
             }
+            completed_items.clear();
             self.start_mail_turn("", &batch, effort).await?;
             early = std::mem::take(&mut self.pending).into_iter();
             self.pending_bytes = 0;
@@ -1003,6 +1025,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
                 if !effort.is_empty() {
                     turn["effort"] = json!(effort);
                 }
+                self.withdrawn.clear();
                 self.starting_codex_turn = true;
                 let result = self
                     .request_with_mail("turn/start", turn, true, batch)
@@ -1088,6 +1111,14 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
         }
     }
 }
+pub(super) fn codex_public_answer(item: &Value) -> bool {
+    item["type"] == "agentMessage" && item["phase"] != "commentary" && item["delivery"] != "async"
+}
+
+pub(super) fn codex_turn_succeeded(turn: &Value) -> bool {
+    turn["status"] == "completed" && turn["error"].is_null()
+}
+
 fn interesting(v: &Value) -> bool {
     matches!(
         v["type"].as_str(),
@@ -1405,6 +1436,67 @@ mod tests {
             .unwrap_err()
             .contains("failed"));
     }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn codex_refuses_conflicting_workspace_before_sending_the_prompt() {
+        let workspace = Path::new("/workspace");
+        for response in [
+            json!({"cwd":"/elsewhere","thread":{"id":"t","cwd":workspace}}),
+            json!({"cwd":workspace,"thread":{"id":"t","cwd":"/elsewhere"}}),
+        ] {
+            let line = format!("{}\n", json!({"id":1,"result":response}));
+            let mut wire = Wire::new(Kind::Codex, BufReader::new(line.as_bytes()), Vec::new());
+            let error = wire
+                .execute(workspace, workspace, workspace, "private prompt", "", "")
+                .await
+                .unwrap_err();
+            let sent = String::from_utf8(wire.output).unwrap();
+            assert!(!sent.contains("turn/start") && !sent.contains("private prompt"));
+            assert!(error.contains("workspace"));
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_turn_needs_consistent_item_and_terminal_receipts() {
+        let mut frames = vec![
+            json!({"id":1,"result":{"thread":{"id":"mine"}}}),
+            json!({"id":2,"result":{"turn":{"id":"now"}}}),
+            json!({"method":"item/agentMessage/delta","params":{"threadId":"mine","turnId":"now","itemId":"answer","delta":"first"}}),
+            json!({"method":"item/completed","params":{"threadId":"mine","turnId":"now","item":{"id":"answer","type":"agentMessage","text":"first answer"}}}),
+            json!({"method":"item/completed","params":{"threadId":"other","turnId":"now","item":{"id":"answer","type":"agentMessage","text":"foreign"}}}),
+            json!({"method":"turn/completed","params":{"threadId":"mine","turn":{"id":"now","status":"completed","error":null}}}),
+        ];
+        assert_eq!(drive(Kind::Codex, &frames).await.unwrap(), "first answer");
+        assert!(drive(Kind::Codex, &frames[..5])
+            .await
+            .unwrap_err()
+            .contains("eof"));
+        frames[5]["params"]["turn"]["error"] = json!({"message":"inconsistent terminal"});
+        assert!(drive(Kind::Codex, &frames)
+            .await
+            .unwrap_err()
+            .contains("inconsistent terminal"));
+        frames[5]["params"]["turn"]["error"] = Value::Null;
+        frames.insert(4, frames[3].clone());
+        assert_eq!(drive(Kind::Codex, &frames).await.unwrap(), "first answer");
+        frames[4]["params"]["item"]["text"] = json!("contradictory result");
+        assert!(drive(Kind::Codex, &frames)
+            .await
+            .unwrap_err()
+            .contains("conflicting"));
+        for change in [
+            json!({"id":"answer","type":"agentMessage","text":"first answer","delivery":"async"}),
+            json!({"id":"answer","type":"agentMessage","text":"first answer","phase":"commentary"}),
+            json!({"id":"answer","type":"commandExecution","status":"completed"}),
+        ] {
+            frames[4]["params"]["item"] = change;
+            assert!(drive(Kind::Codex, &frames)
+                .await
+                .unwrap_err()
+                .contains("conflicting"));
+        }
+    }
+
     #[tokio::test]
     async fn codex_refusals_and_command_receipts_are_independent_of_the_final_answer() {
         let failure = json!({"id":"cmd","type":"commandExecution","status":"failed","exitCode":71,

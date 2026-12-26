@@ -440,12 +440,11 @@ async fn interrupted_owned_acp_keeps_public_output_without_confirming_delivery()
     );
 }
 
-#[tokio::test]
-async fn codex_turn_enables_blocking_questions_for_a_conversation_member() {
+pub(super) fn codex_member(program: &std::path::Path) -> (Store, collaboration::ExternalJob) {
     let st = Store::new();
     st.run_command(
         json!({"action":"registry.save","expectedRevision":0,"entity":{
-        "id":"codex","kind":"codex","name":"Codex","enabled":true,"executable":"codex"}}),
+        "id":"codex","kind":"codex","name":"Codex","enabled":true,"executable":program}}),
         false,
     );
     st.fact(
@@ -462,12 +461,18 @@ async fn codex_turn_enables_blocking_questions_for_a_conversation_member() {
     st.save("worker", "codex", Some("coordinator-a"), None);
     st.run_command(
         json!({"action":"task.create","projectId":"p","scopeSessionId":"a",
-        "memberId":"worker","requestId":"start","title":"work"}),
+        "memberId":"worker","requestId":"start","title":"Remember amber"}),
         false,
     );
     let job = collaboration::claimed_external(&st.c, &st.s)
         .unwrap()
         .unwrap();
+    (st, job)
+}
+
+#[tokio::test]
+async fn codex_turn_enables_blocking_questions_for_a_conversation_member() {
+    let (st, job) = codex_member(std::path::Path::new("codex"));
     let tmp = st.c.parent().unwrap();
     let (driver, vendor) = duplex(65536);
     let (read, write) = split(driver);
@@ -502,15 +507,38 @@ async fn codex_turn_enables_blocking_questions_for_a_conversation_member() {
             .as_str()
             .unwrap()
             .contains("request_user_input"));
+        // The server may retract a question before acknowledging turn/start.
+        let question = json!({"id":91,"method":"item/tool/requestUserInput","params":{
+            "threadId":"thread","turnId":"turn","questions":[{"id":"q","question":"Already closed?"}]
+        }});
+        send(&mut out, question.clone()).await;
+        send(
+            &mut out,
+            json!({"method":"serverRequest/resolved","params":{
+                "threadId":"thread","requestId":91
+            }}),
+        )
+        .await;
+        send(&mut out, question.clone()).await;
         send(
             &mut out,
             json!({"id":turn["id"],"result":{"turn":{"id":"turn"}}}),
         )
         .await;
+        send(&mut out, question).await;
         finish(Kind::Codex, &mut out, &turn["id"], "original delivery").await;
     };
     let (result, ()) = tokio::join!(wire.execute(tmp, tmp, tmp, &job.prompt, "", ""), peer);
     assert_eq!(result.unwrap(), "original delivery");
+    let count: i64 = Connection::open(&st.c)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM collab_vendor_inputs WHERE attempt=?",
+            [&job.attempt_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0, "a resolved question must never become actionable");
 }
 
 #[tokio::test]

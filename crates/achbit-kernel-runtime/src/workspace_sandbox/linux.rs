@@ -69,6 +69,22 @@ pub(super) fn probe() -> SandboxStatus {
     SandboxStatus::observed("bubblewrap", result)
 }
 
+fn read_mounts(paths: &[PathBuf]) -> Vec<&Path> {
+    let roots: std::collections::BTreeSet<_> = paths.iter().map(PathBuf::as_path).collect();
+    let covered = |path: &Path| path.ancestors().any(|p| roots.contains(p));
+    roots
+        .iter()
+        .copied()
+        .filter(|path| {
+            // A mounted parent already supplies the link (e.g. /bin/sh). Bubblewrap
+            // rejects mounting on it. Keep the separate grant for its actual target.
+            !(path.parent().is_some_and(covered)
+                && path.is_symlink()
+                && path.canonicalize().is_ok_and(|target| covered(&target)))
+        })
+        .collect()
+}
+
 pub(crate) fn command(
     shell: &ShellProgram,
     args: &[String],
@@ -125,15 +141,8 @@ pub(crate) fn command(
             .filter(|arg| !files.network_access || **arg != "--unshare-net")
             .map(OsString::from),
     );
-    let mut readable = files.read.clone();
-    readable.sort();
-    readable.dedup();
-    for path in readable {
-        command.extend([
-            OsString::from("--ro-bind"),
-            path.clone().into(),
-            path.into(),
-        ]);
+    for path in read_mounts(&files.read) {
+        command.extend([OsString::from("--ro-bind"), path.into(), path.into()]);
     }
     command.extend(
         ["--dev", "/dev", "--proc", "/proc"]
@@ -177,4 +186,33 @@ pub(crate) fn command(
     command.push(shell.executable.as_os_str().into());
     command.extend(args.iter().map(OsString::from));
     Ok(("/bin/sh".into(), command))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_mounts_skip_only_links_already_supplied_by_a_readable_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let bin = root.join("bin");
+        let target = root.join("shell");
+        let alias = bin.join("sh");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(&target, b"test").unwrap();
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        assert_eq!(
+            read_mounts(&[alias.clone(), target.clone(), bin.clone(), bin.clone()]),
+            [bin.as_path(), target.as_path()]
+        );
+        assert_eq!(
+            read_mounts(&[alias.clone(), target.clone()]),
+            [alias.as_path(), target.as_path()]
+        );
+        assert_eq!(
+            read_mounts(&[bin.clone(), alias.clone()]),
+            [bin.as_path(), alias.as_path()]
+        );
+    }
 }

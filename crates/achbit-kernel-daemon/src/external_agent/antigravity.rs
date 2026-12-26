@@ -89,6 +89,12 @@ impl Window {
         };
         let step=self.steps.entry(index).or_insert_with(||Step{row:json!({"itemId":format!("agy-{index}"),"sequence":index+1,
             "createdAt":chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).to_rfc3339(),"kind":kind}),..Default::default()});
+        // A repeated stream frame must not rewrite a finished inspector row.
+        if step.row["kind"] != kind
+            || matches!(step.row["state"].as_str(), Some("completed" | "failed"))
+        {
+            return;
+        }
         step.row["state"] = json!(state);
         if kind == "message" {
             step.row["role"] = json!("assistant");
@@ -216,6 +222,71 @@ pub(super) async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn late_updates_cannot_reopen_or_relabel_a_completed_step() {
+        let mut window = Window {
+            session: "a".into(),
+            ..Default::default()
+        };
+        let message = |state: &str, text: &str| {
+            json!({
+                "conversation_id":"a","step_index":3,"state":state,"step_type":"agent_response","text_delta":text
+            })
+        };
+        window.update(&message("ACTIVE", "first"));
+        window.update(&json!({"conversation_id":"a","step_index":3,"state":"DONE",
+            "step_type":"tool","tool_info":{"name":"unrelated","output":"tool data"}}));
+        assert_eq!(window.steps[&3].row["state"], "running");
+        assert!(window.steps[&3].output.is_none());
+        window.update(&message("DONE", " answer"));
+        window.update(&message("DONE", " answer"));
+        window.update(&message("ACTIVE", "late text"));
+        assert_eq!(window.steps[&3].row["text"], "first answer");
+        assert_eq!(window.steps[&3].row["state"], "completed");
+    }
+
+    #[tokio::test]
+    async fn one_shot_collects_only_a_single_success_from_the_bound_conversation() {
+        let init = json!({"event":"init","conversation_id":"a"});
+        let answer = |id: &str, status: &str| {
+            json!({"event":"result","result":{
+                "conversation_id":id,"status":status,"response":"public reply"
+            }})
+        };
+        let first = answer("a", "SUCCESS");
+        for (name, frames, expected) in [
+            ("valid", vec![first.clone()], Ok("public reply")),
+            ("missing", vec![], Err("antigravity_result_missing")),
+            (
+                "foreign",
+                vec![answer("b", "SUCCESS")],
+                Err("antigravity_result_session_mismatch"),
+            ),
+            (
+                "failed",
+                vec![answer("a", "ERROR")],
+                Err("antigravity_result_failed"),
+            ),
+            (
+                "duplicate",
+                vec![first.clone(), first],
+                Err("antigravity_duplicate_result"),
+            ),
+        ] {
+            let key = ("test-oneshot".into(), name.into());
+            let mut script = format!("{init}\n");
+            for frame in frames {
+                script.push_str(&format!("{frame}\n"));
+            }
+            let actual = collect(&mut BufReader::new(script.as_bytes()), key.clone(), None).await;
+            match expected {
+                Ok(text) => assert_eq!(actual.unwrap(), text),
+                Err(code) => assert!(actual.unwrap_err().starts_with(code)),
+            }
+            assert!(!WINDOWS.lock().unwrap().contains_key(&key));
+        }
+    }
+
     #[test]
     fn live_tool_window_follows_owner_scope_across_project_moves() {
         let key = ("scope-moving".to_owned(), "attempt-moving".to_owned());
