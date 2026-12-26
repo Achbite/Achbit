@@ -428,7 +428,11 @@ fn next_source(path: &Path) -> Result<Option<Source>, String> {
     }
     // Include only visible excerpts and compact outcome metadata. Raw tool arguments,
     // execution output, internal provider messages and earlier notes stay out of this request.
-    let mut stmt=db.prepare("SELECT e.event_type,substr(json_extract(e.payload_json,'$.role'),1,16),
+    // The index already verified the opening request. A user message inside
+    // the run must independently match the input accepted by this Session.
+    let request = crate::history::user_request_sql("e");
+    let public_message = crate::history::PUBLIC_MESSAGE_SQL;
+    let mut stmt=db.prepare(&format!("SELECT e.event_type,substr(json_extract(e.payload_json,'$.role'),1,16),
       CASE e.event_type
         WHEN 'message.committed' THEN substr(json_extract(e.payload_json,'$.content'),1,?5)
         WHEN 'tool.completed' THEN json_array(json_extract(e.payload_json,'$.record.toolName'),
@@ -436,12 +440,13 @@ fn next_source(path: &Path) -> Result<Option<Source>, String> {
         ELSE coalesce(json_extract(e.payload_json,'$.outcome'),json_extract(e.payload_json,'$.error.code')) END
       FROM journal.session_events e WHERE e.session_id=?1 AND e.sequence BETWEEN ?2 AND ?3 AND (e.run_id=?4 OR e.sequence=?2)
       AND (e.event_type IN ('run.failure.recorded','run.runtime.release_failed','run.settled','tool.completed')
-        OR (e.event_type='message.committed' AND json_extract(e.payload_json,'$.role') IN ('assistant','user')
-          AND json_extract(e.payload_json,'$.assignmentTaskId') IS NULL
-          AND NOT EXISTS(SELECT 1 FROM journal.session_events t WHERE t.session_id=e.session_id AND t.run_id=e.run_id
-            AND t.event_type='provider.turn.settled' AND json_extract(t.payload_json,'$.outputAudience')='internal'
-            AND json_extract(t.payload_json,'$.providerRequestId')=json_extract(e.payload_json,'$.providerRequestId'))))
-      ORDER BY e.sequence LIMIT 32").map_err(err)?;
+        OR (e.event_type='message.committed'
+          AND (json_extract(e.payload_json,'$.role')='assistant'
+            OR (json_extract(e.payload_json,'$.role')='user'
+              AND json_type(e.payload_json,'$.branchOrigin') IS NULL
+              AND ((e.sequence=?2 AND e.run_id IS NULL) OR ({request}))))
+          AND {public_message}))
+      ORDER BY e.sequence LIMIT 32")).map_err(err)?;
     let evidence = stmt
         .query_map(params![session, first, last, run, EXCERPT_CHARS], |r| {
             Ok(json!([

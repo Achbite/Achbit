@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) use index::{create_empty, ready};
 pub(crate) use policy::{can_share, user_request_sql};
+pub(crate) use read::PUBLIC_MESSAGE_SQL;
 type Result<T> = std::result::Result<T, SessionServiceError>;
 
 impl From<rusqlite::Error> for SessionServiceError {

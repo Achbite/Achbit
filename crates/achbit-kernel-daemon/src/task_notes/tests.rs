@@ -108,6 +108,79 @@ fn skip_plain_chat_and_only_send_visible_evidence_for_eligible_tasks() {
     assert!(next_source(&path).unwrap().is_none());
 }
 
+fn task_with_additions() -> (tempfile::TempDir, PathBuf, Connection) {
+    let (dir, path, db) = db();
+    enable(&db);
+    db.execute_batch(
+        r#"UPDATE journal.session_events SET sequence=17 WHERE sequence=5;
+        UPDATE journal.session_events SET sequence=16 WHERE sequence=4;
+        UPDATE journal.session_events SET sequence=4,payload_json='{"inputMessageId":"m"}' WHERE sequence=3;
+        UPDATE journal.session_events SET sequence=3,payload_json=json_set(payload_json,'$.messageId','m') WHERE sequence=2;
+        UPDATE journal.history_locations SET sequence=3;
+        UPDATE journal.history_runs SET first_sequence=4;
+        INSERT INTO journal.session_events VALUES
+          ('s',2,'accepted','input.accepted',NULL,NULL,'{"messageId":"m","text":"original"}','0'),
+          ('s',5,'unasked','message.committed','r',NULL,'{"role":"user","messageId":"extra","content":"unrequested"}','0'),
+          ('s',6,'a6','input.accepted',NULL,NULL,'{"messageId":"edited","text":"real"}','0'),
+          ('s',7,'m7','message.committed','r',NULL,'{"role":"user","messageId":"edited","content":"replaced"}','0'),
+          ('s',8,'a8','input.accepted',NULL,NULL,'{"messageId":"expected","text":"wrong ID"}','0'),
+          ('s',9,'m9','message.committed','r',NULL,'{"role":"user","messageId":"different","content":"wrong ID"}','0'),
+          ('s',10,'a10','input.accepted',NULL,NULL,'{"messageId":"copy","text":"inherited"}','0'),
+          ('s',11,'m11','message.committed','r',NULL,'{"role":"user","messageId":"copy","content":"inherited","branchOrigin":{"sessionId":"parent"}}','0'),
+          ('s',12,'a12','input.accepted',NULL,NULL,'{"messageId":"task","text":"dispatch"}','0'),
+          ('s',13,'m13','message.committed','r',NULL,'{"role":"user","messageId":"task","content":"dispatch","assignmentTaskId":"job"}','0'),
+          ('s',14,'a14','input.accepted',NULL,NULL,'{"messageId":"added","text":"followup"}','0'),
+          ('s',15,'m15','message.committed','r',NULL,'{"role":"user","messageId":"added","content":"followup"}','0');
+        INSERT INTO journal.history_locations VALUES(2,'s',15,'added','r','0','followup');
+        UPDATE journal.history_cursor SET through_sequence=17,latest=17;"#,
+    )
+    .unwrap();
+    (dir, path, db)
+}
+
+#[test]
+fn task_evidence_only_includes_accepted_user_additions() {
+    let (_dir, path, _db) = task_with_additions();
+    let source = next_source(&path).unwrap().unwrap();
+    let evidence: Vec<Value> = serde_json::from_str(&source.text).unwrap();
+    let messages = evidence
+        .into_iter()
+        .filter(|event| event[0] == "message.committed")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages,
+        [
+            json!(["message.committed", "user", "original"]),
+            json!(["message.committed", "user", "followup"]),
+            json!(["message.committed", "assistant", "result"]),
+        ]
+    );
+}
+
+#[test]
+fn task_evidence_excludes_additions_claimed_by_another_assignment() {
+    let (_dir, path, db) = task_with_additions();
+    db.execute_batch(
+        r#"INSERT INTO journal.session_events VALUES
+          ('s',18,'e18','run.started','dispatch',NULL,'{"inputMessageId":"other","runtimeSnapshot":{"projectAssignment":true}}','0'),
+          ('s',19,'e19','run.settled','dispatch',NULL,'{"outcome":"completed"}','0');
+        INSERT INTO journal.history_runs VALUES('s','dispatch',18,NULL,0,'completed');
+        UPDATE journal.history_cursor SET through_sequence=latest;"#,
+    )
+    .unwrap();
+    let unrelated = next_source(&path).unwrap().unwrap();
+    assert!(unrelated.text.contains("followup"));
+    db.execute_batch(
+        "UPDATE journal.session_events SET payload_json=json_set(payload_json,'$.inputMessageId','added')
+         WHERE session_id='s' AND sequence=18",
+    )
+    .unwrap();
+    let source = next_source(&path).unwrap().unwrap();
+    assert_eq!(source.run, "r");
+    assert!(source.text.contains("original") && source.text.contains("result"));
+    assert!(!source.text.contains("followup"));
+}
+
 #[test]
 fn dispatch_rechecks_the_settlement_window_after_authorization() {
     let (_dir, path, db) = db();

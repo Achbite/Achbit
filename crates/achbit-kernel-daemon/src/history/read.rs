@@ -14,6 +14,17 @@ const ACTIVE:&str="NOT EXISTS(SELECT 1 FROM session_events r WHERE r.session_id=
     AND r.event_type='conversation.revised' AND r.sequence>e.sequence
     AND e.sequence BETWEEN json_extract(r.payload_json,'$.fromSequence') AND json_extract(r.payload_json,'$.throughSequence'))";
 
+// Both readers bind a committed message as e and check its provenance separately.
+// An assignment can claim the input ID even when it uses a different run ID.
+pub(crate) const PUBLIC_MESSAGE_SQL: &str = "
+    json_extract(e.payload_json,'$.assignmentTaskId') IS NULL
+    AND NOT EXISTS(SELECT 1 FROM session_events r WHERE r.session_id=e.session_id
+        AND r.event_type='run.started' AND json_extract(r.payload_json,'$.runtimeSnapshot.projectAssignment') IS NOT NULL
+        AND (r.run_id=e.run_id OR json_extract(r.payload_json,'$.inputMessageId')=json_extract(e.payload_json,'$.messageId')))
+    AND NOT EXISTS(SELECT 1 FROM session_events t WHERE t.session_id=e.session_id AND t.run_id=e.run_id
+        AND t.event_type='provider.turn.settled' AND json_extract(t.payload_json,'$.outputAudience')='internal'
+        AND json_extract(t.payload_json,'$.providerRequestId')=json_extract(e.payload_json,'$.providerRequestId'))";
+
 type RunFact = (String, i64, Option<String>, bool, Option<String>);
 pub(super) fn batch_runs(
     db: &Connection,
@@ -213,13 +224,7 @@ impl History {
                 AND json_extract(e.payload_json,'$.role') IN ('user','assistant') AND {ACTIVE}
                 AND (json_extract(e.payload_json,'$.role')='assistant'
                      OR json_type(e.payload_json,'$.branchOrigin')='object' OR ({request}))
-                AND json_extract(e.payload_json,'$.assignmentTaskId') IS NULL
-                AND NOT EXISTS(SELECT 1 FROM session_events r WHERE r.session_id=e.session_id
-                    AND r.event_type='run.started' AND json_extract(r.payload_json,'$.runtimeSnapshot.projectAssignment') IS NOT NULL
-                    AND (r.run_id=e.run_id OR json_extract(r.payload_json,'$.inputMessageId')=json_extract(e.payload_json,'$.messageId')))
-                AND NOT EXISTS(SELECT 1 FROM session_events t WHERE t.session_id=e.session_id AND t.run_id=e.run_id
-                    AND t.event_type='provider.turn.settled' AND json_extract(t.payload_json,'$.outputAudience')='internal'
-                    AND json_extract(t.payload_json,'$.providerRequestId')=json_extract(e.payload_json,'$.providerRequestId'))
+                AND {PUBLIC_MESSAGE_SQL}
                 ORDER BY e.sequence {order} LIMIT ?4");
             let mut stmt = db.prepare(&sql)?;
             let rows = stmt.query_map(params![session, at, cap, limit], |row| {
