@@ -111,11 +111,23 @@ export interface PromptContributions {
   toolGuidance?: readonly ToolGuidanceContributor[];
 }
 
+export interface AttachmentLocation {
+  sequence: number;
+  referenceId: string;
+  workspaceId: string;
+  path?: string;
+  error?: string;
+}
+
+export type ResolveAttachmentLocations = (
+  query: { sessionId: string; runId: string; sequences: number[]; priorSequences: number[] }, signal?: AbortSignal,
+) => Promise<{ roots: Array<{workspaceId: string; path: string | null}>; locations: AttachmentLocation[] }>;
+
 /** Trusted ports assembled by the Host; extension activation remains in Kernel. */
 export interface AgentComposition extends PromptContributions {
   provider: ProviderPort;
   kernel: KernelPort;
-  runPreparation: RunPreparationPort;
+  runPreparation: RunPreparationPort & { resolveAttachmentLocations?: ResolveAttachmentLocations };
   /** Actor owns this implementation; replacement is a trusted Session operator action. */
   capabilities?: SessionCapabilities;
   /** Actor owns this driver and disposes it after all active execution stops. */

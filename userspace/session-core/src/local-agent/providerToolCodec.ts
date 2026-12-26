@@ -11,6 +11,7 @@ import type {
   WorkspaceBindingDisplay,
 } from '@achbit/protocol';
 import { SESSION_CONTROL_PLAN_PUBLISH } from '@achbit/protocol';
+import { absoluteFilePath, fileWorkspace, type FileAddresses } from './fileAddresses.js';
 import type { SessionReadScope } from './sessionReading.js';
 import { LoopFailure } from './loopFailure.js';
 import { codingToolNames, codingToolView, sharedCodingToolView, decodeCodingRead, encodeCodingRead } from './codingTools.js';
@@ -37,6 +38,7 @@ export const CORE_TOOL_ORDER = [
 ] as const;
 
 export interface ProviderToolCodec {
+  addresses?: FileAddresses;
   readonly codingTools?: boolean;
   readonly sharedCoreTools?: boolean;
   readonly sessionReadScope?: SessionReadScope;
@@ -148,14 +150,14 @@ export function providerWireName(
 
 /** One binding-to-model projection for all contexts; optional plugins retain their own definitions. */
 export function providerToolView(tools: readonly PreparedToolDescriptor[], runtime: RunRuntimeSnapshot,
-  bindings: readonly WorkspaceBindingDisplay[], directories?: readonly WorkspaceBindingDisplay[]): readonly PreparedToolDescriptor[] {
+  bindings: readonly WorkspaceBindingDisplay[], directories?: readonly WorkspaceBindingDisplay[], addresses?: FileAddresses): readonly PreparedToolDescriptor[] {
   if (runtime.coreToolInterface === 'shared') {
-    return sharedCodingToolView(hostShellToolView(tools, runtime, bindings, directories, true));
+    return sharedCodingToolView(hostShellToolView(tools, runtime, bindings, directories, true, addresses));
   }
   const selection = runtime.toolSelection;
   const compact = runtime.codingTools === true && selection?.plugins === false && selection.controls?.length === 0
     && selection.kernel?.every(name => codingToolNames.has(name)) === true;
-  return codingToolView(hostShellToolView(tools, runtime, bindings, directories, compact), runtime.codingTools === true, compact);
+  return codingToolView(hostShellToolView(tools, runtime, bindings, directories, compact, addresses), runtime.codingTools === true, compact);
 }
 
 /** Render the actual Shell route and only the permission requests its policy can admit. */
@@ -164,21 +166,24 @@ export function hostShellToolView(
   runtime: RunRuntimeSnapshot,
   bindings: readonly WorkspaceBindingDisplay[],
   directories: readonly WorkspaceBindingDisplay[] | undefined,
-  compact = false,
+  compact = false, addresses?: FileAddresses,
 ): readonly PreparedToolDescriptor[] {
   const composition = runtime.environment.agentComposition;
   const hostForbidden = isRecord(composition) && isRecord(composition.policyConstraints)
     && composition.policyConstraints.allowHostExecution === false;
   const host = Boolean(directories?.length) && runtime.permissions['agent.permissions.shellAccess'] === 'full' && !hostForbidden;
   const directoryIds = new Set((directories ?? []).map(binding => binding.workspaceId));
-  const resourceHandles = bindings.flatMap((binding, index) => directoryIds.has(binding.workspaceId) ? [] : [workspaceHandle(index)]);
+  const hasResources = bindings.some(binding => !directoryIds.has(binding.workspaceId));
+  const handles = bindings.flatMap(({workspaceId}, i) =>
+    directoryIds.has(workspaceId) || addresses?.resourceOnly.has(workspaceId) ? [] : [workspaceHandle(i)]);
+  const fileScope = handles.length ? `File references (${handles.join(', ')})` : 'File references';
   return tools.map(tool => {
     if (tool.origin !== 'coreBuiltin' || (tool.name !== 'bash' && tool.name !== 'powershell')) return tool;
     const inputSchema = structuredClone(tool.inputSchema);
     const properties = inputSchema.properties;
     if (!isRecord(properties)) throw new LoopFailure('provider_workspace_schema_invalid', `Invalid Shell schema for ${tool.name}.`);
     if (host || hostForbidden) delete properties.requestHostPermission;
-    if (host && !resourceHandles.length) {
+    if (host && !hasResources) {
       delete properties.requestFileAccess;
       delete properties.requestNetworkPermission;
     }
@@ -187,8 +192,8 @@ export function hostShellToolView(
     }
     const shell = tool.name === 'bash' ? 'Bash' : 'PowerShell';
     const discovery = tool.name === 'bash' ? ' Use ls or find when the target path is unknown.' : ' List or search when the target path is unknown.';
-    const access = resourceHandles.length
-      ? `Project and session directories use host-user filesystem permissions. File references (${resourceHandles.join(', ')}) retain their own access permissions.`
+    const access = hasResources
+      ? `Project and session directories use host-user filesystem permissions. ${fileScope} retain their own access permissions.`
       : "Commands run as the host user and can write files writable by that user.";
     const target = runtime.environment.shell;
     const environment = isRecord(target) && target.tool === tool.name
@@ -197,8 +202,8 @@ export function hostShellToolView(
     if (compact) {
       // Scope comes from the resolved route; discovery is already in the callable-tool rules.
       if (!host) description = `Run ${shell} in the workspace sandbox. Project writes need authorized output paths; session scratch space is writable.`;
-      else description = resourceHandles.length
-        ? `Run ${shell} as the host user in project and session directories. File references (${resourceHandles.join(', ')}) retain their own permissions.`
+      else description = hasResources
+        ? `Run ${shell} as the host user in project and session directories. ${fileScope} retain their own permissions.`
         : `Run ${shell} as the host user in the selected workspace.`;
       if (runtime.coreToolInterface !== 'shared' && tool.name === 'bash' && isRecord(properties.command)) properties.command.description = host
         ? 'Bash script; preserve the target exit status.'
@@ -220,6 +225,7 @@ export function createProviderToolCodec(
   sessionReadScope?: SessionReadScope,
   codingTools = false,
   sharedCoreTools = false,
+  addresses?: FileAddresses,
 ): ProviderToolCodec {
   const workspaceToolNames = new Set(runtimeTools
     .filter(isWorkspaceScopedTool)
@@ -322,7 +328,7 @@ export function createProviderToolCodec(
   }));
   return Object.freeze({
     definitions: encodedFor(canonical),
-    codingTools, sharedCoreTools,
+    codingTools, sharedCoreTools, addresses,
     kernelDefinitions: encodedFor(kernel),
     controlDefinitions: encodedFor(control),
     canonicalByWire,
@@ -352,22 +358,41 @@ export function workspaceHandleMap(bindings: readonly WorkspaceBindingDisplay[])
   return new Map(bindings.map((binding, index) => [binding.workspaceId, workspaceHandle(index)]));
 }
 
-/** Project user-selected resources into the same handles as the tool inputs. */
+// Only a formal directory needs a workspace selector for relative Plan targets.
+// Reading the original message from history must preserve the same distinction.
+export function suppliedLocation(path: string, kind: unknown, workspaceId: string,
+  handles: ReadonlyMap<string, string>, addresses: FileAddresses) {
+  const workspace = handles.get(workspaceId);
+  if (kind === 'directory' && workspace && !addresses.resourceOnly.has(workspaceId)) return { path, workspace };
+  // An external file may require an explicit Plan request for its parent.
+  // Keep its sole read address and identify only the existing approval scope.
+  if (kind === 'file' && workspace && addresses.resourceOnly.has(workspaceId)
+    && !addresses.directories.some(root => root.workspaceId === workspaceId)
+    && fileWorkspace(addresses, path) === workspaceId) return { path, planWorkspace: workspace };
+  return { path };
+}
+
+/** Keep the selection ID for delegation. Never infer a live file from its display name. */
 export function providerFilesystemReferences(
   references: readonly FilesystemReference[],
   bindings: readonly WorkspaceBindingDisplay[],
+  addresses?: FileAddresses, sequence?: number,
 ) {
   const handleById = workspaceHandleMap(bindings);
-  return references.map((reference) => ({
-    referenceId: reference.referenceId,
-    workspace: handleById.get(reference.workspaceId) ?? 'unavailable',
-    path: reference.logicalPath,
-    displayName: reference.displayName,
-    kind: reference.kind,
-    ...(reference.kind === 'file'
+  return references.map((reference) => {
+    const location = addresses?.locations.find(row => row.sequence === sequence && row.referenceId === reference.referenceId && row.workspaceId === reference.workspaceId);
+    const identity = { referenceId: reference.referenceId, kind: reference.kind };
+    if (location?.error) return { ...identity, displayName: reference.displayName, error: location.error };
+    const details = reference.kind === 'file'
       ? { mediaType: reference.mediaType, byteLength: reference.byteLength, ...(reference.source ? { source: reference.source } : {}) }
-      : {}),
-  }));
+      : {};
+    const workspace = handleById.get(reference.workspaceId);
+    if (addresses && location?.path && workspace) {
+      return { ...identity, ...suppliedLocation(location.path, reference.kind, reference.workspaceId, handleById, addresses), ...details };
+    }
+    return { referenceId: reference.referenceId, workspace: workspace ?? 'unavailable',
+      path: reference.logicalPath, displayName: reference.displayName, kind: reference.kind, ...details };
+  });
 }
 
 export class UndeclaredReadField extends LoopFailure {
@@ -397,6 +422,13 @@ export function decodeProviderToolInput(
     decoded.throughSequence = codec.sessionReadScope.historyThroughSequence;
   }
   if (codec.workspaceToolNames.has(canonicalName)) {
+    if (codec.addresses && decoded.workspace === undefined && typeof decoded.path === 'string' && absoluteFilePath(decoded.path)
+      && ['fs.read', 'fs.edit', 'fs.write', 'fs.delete', 'pdf.read'].includes(canonicalName)) {
+      const id = fileWorkspace(codec.addresses, decoded.path);
+      if (id && codec.workspaceHandleById.has(id) && !('workspaceId' in decoded)) {
+        return { ...decoded, workspaceId: id };
+      }
+    }
     return decodeWorkspaceHandle(codec, decoded);
   }
   if (canonicalName === SESSION_CONTROL_PLAN_PUBLISH) {

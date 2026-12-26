@@ -78,6 +78,7 @@ export async function runAgentLoop(
     }
   }
   let runtime = runRuntimeSnapshot(snapshot, runId);
+  const runFileRoots = new Map<string, string | null>();
   let lastRetainedCatalog: string | undefined;
   let restoreApprovals: 'resume' | 'recover' | undefined = command.type === 'resume' || command.type === 'recover' ? command.type : undefined;
   try {
@@ -211,6 +212,8 @@ export async function runAgentLoop(
           responseConstraint: 'normal',
           instructionProjectors: deps.composition.instructionProjectors,
           toolGuidance: deps.composition.toolGuidance,
+          runFileRoots,
+          resolveAttachmentLocations: deps.composition.runPreparation.resolveAttachmentLocations,
           toolStage: stageForRequest(capabilities, runtime, snapshot.state, snapshot.events),
           ...workspaceContext,
           providerRequestId: deps.nextId('provider-request'),

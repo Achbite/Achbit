@@ -96,7 +96,8 @@ export function environmentInstruction(value: unknown, toolNames: readonly strin
     const platform = target.kind === 'wsl' ? `${data.os} (WSL, ${target.distribution})` : data.os;
     const lines = [hasShell && `Shell: ${shell.dialect} on ${platform} (${data.arch}).`, available,
       toolNames.some(name => codingToolNames.has(name))
-        && `Use paths relative to the selected workspace${target.kind === 'wsl' ? ' in WSL' : ''}.`, language];
+        && (target.kind === 'wsl' ? 'Use paths relative to the selected workspace in WSL.'
+          : 'Use supplied file paths directly. Resolve relative paths from the selected workspace.'), language];
     const sections = ['<environment>', ...lines.filter(Boolean), '</environment>'];
     if (coding.cwd) sections.push('', '<cwd>', JSON.stringify(coding.cwd), '</cwd>');
     return { id: ENVIRONMENT_ID, text: sections.join('\n') };

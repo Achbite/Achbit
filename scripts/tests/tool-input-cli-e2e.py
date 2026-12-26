@@ -201,13 +201,15 @@ class ProviderHandler(fixture.MockProviderHandler):
                 require(any(part.get("type") == "image_url" and part["image_url"]["url"] == state.attachment_image_url for part in parts), "PNG 没有按真实字节编码进入 Provider")
                 content = next(message["content"] for message in reversed(body["messages"]) if message["role"] == "user" and isinstance(message["content"], str) and "notes.txt" in message["content"])
                 references = json.loads(content[content.index('[{"referenceId"'):])
-                reference = next(item for item in references if item["path"] == "notes.txt")
-                state.attachment_workspace = reference["workspace"]
-                self._send_tool_calls([("queued-file-read", read_name, {"workspace": reference["workspace"], "path": reference["path"]})])
+                reference = next(item for item in references if Path(item["path"]).is_absolute()
+                                 and Path(item["path"]).samefile(state.notes_file))
+                require("workspace" not in reference and "workspaceId" not in reference, "附件不能同时暴露第二套地址")
+                state.attachment_path = reference["path"]
+                self._send_tool_calls([("queued-file-read", read_name, {"path": state.attachment_path})])
             elif ordinal == 3:
                 result = next(message["content"] for message in body["messages"] if message.get("tool_call_id") == "queued-file-read")
                 require(result == "queued notes\n", "Kernel 未读取本轮新接纳的原文件")
-                self._send_tool_calls([("unselected-neighbor", read_name, {"workspace": state.attachment_workspace, "path": "other-notes.txt"})])
+                self._send_tool_calls([("unselected-neighbor", read_name, {"path": str(Path(state.attachment_path).with_name("other-notes.txt"))})])
             elif ordinal == 4:
                 result = next(message["content"] for message in body["messages"] if message.get("tool_call_id") == "unselected-neighbor")
                 require(result == "unselected notes\n", "单次授权没有读取对应邻文件")
@@ -307,7 +309,8 @@ def verify_queued_attachments(daemon, state, root, workspace) -> None:
     state.attachment_release = threading.Event()
     png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=")
     (root / "screen.png").write_bytes(png)
-    (root / "notes.txt").write_text("queued notes\n")
+    state.notes_file = root / "notes.txt"
+    state.notes_file.write_text("queued notes\n")
     neighbor = root / "other-notes.txt"
     neighbor.write_text("unselected notes\n")
     state.attachment_image_url = "data:image/png;base64," + base64.b64encode(png).decode()

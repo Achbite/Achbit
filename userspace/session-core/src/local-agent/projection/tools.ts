@@ -4,6 +4,8 @@ import {
   readHostShellReceipt, type ToolExecutionRecord, isManagedProcessSnapshot, type ArtifactProjection,
   isLocalAgentErrorValue, type ShellExecutionEnvironmentProjection, type JsonObject,
 } from '@achbit/protocol';
+import { validLogicalPath } from '../workspaceBindings.js';
+import { absoluteFilePath } from '../fileAddresses.js';
 import { deliveryKey } from '../processDelivery.js';
 import { shellCommandIntents } from '../shellIntent.js';
 import { historyReference } from '../historyReference.js';
@@ -80,15 +82,14 @@ export function projectToolRecord(record: ToolExecutionRecord, activities: Sessi
       if (typeof target !== 'string' || !target.trim() || target.includes('\0')) {
         throw new ToolDetailProjectionError('tool_resource_projection_invalid');
       }
-      const relativePath = target === '.' || Boolean(target) && !target.includes('\\') && !target.includes('\0')
-        && !/^[a-z]:/iu.test(target) && target.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
-      if (preparedEffect.workspaceId && relativePath) {
-        return {
-          kind: 'workspacePath' as const,
-          label: target,
-          workspaceId: preparedEffect.workspaceId,
-          logicalPath: target,
-        };
+      // Only the Kernel's successful resolution can supply the Reader address.
+      // Keep the original spelling as the label and in the recorded call.
+      const path = absoluteFilePath(target) && record.toolName === 'fs.read'
+        && preparedEffect.origin === 'coreBuiltin' && record.outcome === 'completed' && isRecord(record.output)
+        ? record.output.verifiedProjectPath : target;
+      if (preparedEffect.workspaceId && typeof path === 'string' && validLogicalPath(path) && !/^[a-z]:/iu.test(path)) {
+        return { kind: 'workspacePath' as const, label: target,
+          workspaceId: preparedEffect.workspaceId, logicalPath: path };
       }
       if (/^https?:\/\//iu.test(target)) {
         return { kind: 'url' as const, label: target, uri: target };

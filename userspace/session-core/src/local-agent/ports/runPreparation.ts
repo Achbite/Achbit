@@ -8,7 +8,9 @@ import {
   type RetireToolViewsRequest, type ReleaseRunRuntimeRequest, type ReleaseRunRuntimeResult,
 } from '@achbit/protocol';
 import { errorFact, LoopFailure } from '../loopFailure.js';
-import { isExactRecord, isNonEmptyText, isRecord } from './validation.js';
+import type { ResolveAttachmentLocations } from '../plugins.js';
+import { absoluteFilePath } from '../fileAddresses.js';
+import { isExactRecord, isNonEmptyText, isPositiveSafeInteger, isRecord } from './validation.js';
 import {
   decodeProviderRuntime, decodePreparedToolDescriptors, decodeWebSearchBinding,
   decodeSelectedPluginSnapshot, decodeSkillReferences, decodeRunRuntimeReleased,
@@ -193,6 +195,22 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
       throw new Error('tool_views_retired_invalid');
     }
   }
+
+  readonly resolveAttachmentLocations: ResolveAttachmentLocations = async (query, signal) => {
+    const rows = await this.control<unknown>('/api/local-agent/runtime/attachment-locations', {
+      method: 'POST', body: JSON.stringify(query), signal,
+    });
+    const path = (value: unknown) => isNonEmptyText(value) && !value.includes('\0') && absoluteFilePath(value);
+    if (!isExactRecord(rows, ['roots', 'locations']) || !Array.isArray(rows.roots) || !Array.isArray(rows.locations)
+      || rows.roots.some(root => !isExactRecord(root, ['workspaceId','path']) || !isNonEmptyText(root.workspaceId) || (root.path !== null && !path(root.path)))
+      || rows.locations.some(row => !isExactRecord(row, ['sequence','referenceId','workspaceId'], ['path','error'])
+        || !isPositiveSafeInteger(row.sequence) || !query.sequences.includes(row.sequence)
+        || !isNonEmptyText(row.referenceId) || !isNonEmptyText(row.workspaceId)
+        || (row.error === undefined ? !path(row.path) : !isNonEmptyText(row.error) || row.path !== undefined))) {
+      throw new Error('attachment_locations_invalid');
+    }
+    return { roots: rows.roots, locations: rows.locations };
+  };
 
   async release(request: ReleaseRunRuntimeRequest): Promise<ReleaseRunRuntimeResult> {
     const released = decodeRunRuntimeReleased(await this.control('/api/local-agent/runtime/release-run', {

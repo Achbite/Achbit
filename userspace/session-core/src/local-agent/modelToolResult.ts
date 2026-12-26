@@ -1,7 +1,8 @@
 import { hasHostShellEnvelope, readHostShellReceipt, sandboxDiagnosticFromOutput, sandboxProgramReport, isManagedProcessSnapshot, type JsonObject, type LocalAgentError, type ManagedProcessSnapshot, type ProviderToolDefinition, type SessionEvent, type ToolExecutionRecord, type ToolInputIssue } from '@achbit/protocol';
-import { encodeWorkspaceIdentity } from './providerToolCodec.js';
+import { encodeWorkspaceIdentity, suppliedLocation } from './providerToolCodec.js';
 import { LoopFailure } from './loopFailure.js';
 import { codingToolText } from './codingTools.js';
+import { absoluteFilePath, type FileAddresses } from './fileAddresses.js';
 import { validLogicalPath } from './workspaceBindings.js';
 
 type Approval = Extract<SessionEvent, { type: 'approval.resolved' }>['payload'];
@@ -182,12 +183,14 @@ function extensionOutput(tool: string, out: JsonObject): JsonObject {
 }
 
 /** The owning tool selects model-visible fields while its full record remains immutable. */
-function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Handles, reader?: ReadSurface): unknown {
+function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Handles, reader?: ReadSurface, addresses?: FileAddresses): unknown {
   if (!object(out)) return out;
   const job = managedJobFromRecord(record);
   if (job) return processResult(job, record.toolName === 'process' && record.input.action === 'status' ? 'requested' : 'start', reader);
   if (record.preparedEffect.origin !== 'coreBuiltin') {
     const output = extensionOutput(record.toolName, out);
+    if (record.toolName === 'pdf.read' && record.preparedEffect.providerRef === 'tool-provider:first-party:pdf'
+      && typeof output.path === 'string' && absoluteFilePath(output.path)) delete output.workspaceId;
     if (record.toolName === 'computer.control' && record.input.action !== 'status' && object(output.diagnostics) && object(output.diagnostics.native)) {
       const { executor: _executor, ...native } = output.diagnostics.native;
       output.diagnostics = { ...output.diagnostics, native };
@@ -203,7 +206,7 @@ function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Hand
         const workspace = typeof id === 'string' ? reader?.handles.get(id) : undefined;
         const path = record.input.path;
         const next = reader && workspace && typeof path === 'string' && byteCount(out.nextByte)
-          && readArguments(reader, path, out.nextByte, workspace);
+          && readArguments(reader, path, out.nextByte, absoluteFilePath(path) ? undefined : workspace);
         return { content: out.content, ...fields(out, 'nextByte', 'nextStartLine'), ...(next ? { continueWith: next } : {}) };
       }
       if (Array.isArray(out.artifacts)) return { artifacts: resourceList(out.artifacts) };
@@ -252,6 +255,25 @@ function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Hand
       return { ...(Array.isArray(out.artifacts) ? { artifacts: resourceList(out.artifacts) } : {}), ...fields(out, 'contentVerified', 'details') };
     case 'session.read': {
       const { revision: _revision, ...requestedView } = out;
+      if (Array.isArray(out.items)) {
+        const sameSession = addresses && record.input.sessionId === addresses.sessionId && out.sessionId === addresses.sessionId;
+        requestedView.items = out.items.map(item => {
+          if (!object(item) || item.type !== 'message.committed' || !Array.isArray(item.filesystemReferences)) return item;
+          return { ...item, filesystemReferences: item.filesystemReferences.map(ref => {
+            if (!object(ref)) return ref;
+            const { workspaceId, logicalPath, ...metadata } = ref;
+            const location = sameSession && addresses.locations.find(row => row.sequence === item.sequence
+              && row.referenceId === ref.referenceId && row.workspaceId === workspaceId);
+            if (addresses && location && location.path) {
+              return { ...metadata, ...suppliedLocation(location.path, ref.kind, location.workspaceId, handles, addresses) };
+            }
+            if (location && location.error) return { ...metadata, error: location.error };
+            const handle = sameSession && typeof workspaceId === 'string' && handles.get(workspaceId);
+            if (handle && ref.source) return { ...metadata, workspace: handle, path: logicalPath };
+            return { ...metadata, historicalOnly: true, logicalPath };
+          }) };
+        });
+      }
       return encodeWorkspaceIdentity({ workspaceHandleById: handles }, requestedView);
     }
     default: return encodeWorkspaceIdentity({ workspaceHandleById: handles }, { ...out });
@@ -263,7 +285,7 @@ function body(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
-export function toolResultContent(record: ToolExecutionRecord, approval: Approval | undefined, handles: Handles, codingTools = false, guidance?: string, reader?: ReadSurface): string {
+export function toolResultContent(record: ToolExecutionRecord, approval: Approval | undefined, handles: Handles, codingTools = false, guidance?: string, reader?: ReadSurface, addresses?: FileAddresses): string {
   if (record.preparedEffect.origin === 'coreBuiltin' && 'output' in record && hasHostShellEnvelope(record.output)) {
     const receipt = readHostShellReceipt({ toolName: record.toolName, status: record.outcome,
       scope: record.preparedEffect.canonicalInvocation?.arguments?.executionScope,
@@ -276,7 +298,7 @@ export function toolResultContent(record: ToolExecutionRecord, approval: Approva
     const text = codingToolText(record);
     if (text !== undefined) return guidance && record.outcome === 'completed' ? `${text}\n\n${guidance}` : text;
   }
-  const output = 'output' in record && record.output !== undefined ? outputForModel(record, record.output, handles, reader) : undefined;
+  const output = 'output' in record && record.output !== undefined ? outputForModel(record, record.output, handles, reader, addresses) : undefined;
   const grant = approval?.decision === 'allow' && approval.authorizationScope ? { grantedScope: approval.authorizationScope } : undefined;
   if (record.outcome === 'completed') {
     if (grant) return body({ result: output, ...grant, ...(guidance ? { guidance } : {}) });

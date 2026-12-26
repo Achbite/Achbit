@@ -734,6 +734,7 @@ impl LocalAgentKernel {
              FROM tool_records WHERE session_id=?1 AND call_id=?2 AND outcome='completed'
                AND tool_name='fs.read' AND json_extract(record_json, '$.preparedEffect.origin')='coreBuiltin'
                AND workspace_id IS NOT NULL AND json_type(record_json, '$.output.verifiedProjectPath')='text'
+               AND json_type(record_json, '$.output.content') IS NOT 'array'
              ORDER BY completed_at DESC, rowid DESC LIMIT 1"
         ).map_err(failure)?;
         let mut focus = Vec::new();
