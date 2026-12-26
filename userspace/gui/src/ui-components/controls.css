@@ -90,6 +90,11 @@
 .ac-button[data-variant='danger'] { color: var(--ac-danger); background: var(--ac-danger-soft); }
 .ac-button:hover:not(:disabled) { background: var(--ac-surface-hover); color: var(--ac-foreground); }
 .ac-button:active:not(:disabled) { background: var(--ac-surface-active); }
+/* The sidebar heading paints one continuous surface behind both actions. */
+.achbit-gui-sidebar-group-toggle.ac-button:is(:hover, :focus-visible):enabled {
+  background: transparent;
+  color: var(--ac-foreground-strong);
+}
 .ac-button[data-variant='primary']:hover:not(:disabled) {
   background: var(--ac-action-over, color-mix(in srgb, var(--ac-surface) 87%, var(--ac-foreground-strong)));
   color: var(--ac-action-ink, var(--ac-foreground-strong));
