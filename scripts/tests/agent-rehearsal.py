@@ -162,10 +162,53 @@ def runtime(folder, report):
                               shutdownConfirmed=daemon.shutdown_confirmed)
 
 
+def measure_run(step, rows, records):
+    updates = (json.loads(payload) for kind, payload in rows if kind == 'run.timing.updated')
+    timing, = [fact for fact in updates if 'settledAt' in fact]
+    require(timing['coverage'] == 'complete' and
+            0 <= timing['firstResponseMs'] <= timing['firstTextMs'] <= timing['totalMs'] and
+            abs(timing['firstResponseMs'] + timing['responseElapsedMs'] - timing['totalMs']) < 0.001,
+            'Incomplete or inconsistent Session timing')
+    step['sessionTiming'] = timing
+    attempts = [json.loads(payload) for kind, payload in rows if kind == 'provider.attempt.updated']
+    completed = [a for a in attempts if a['phase'] == 'completed']
+    require(len({a['providerAttemptId'] for a in completed}) == len(completed) == step['providerRequests'],
+            'Missing or duplicated Provider completion')
+    step['attempts'] = [{key: a[key] for key in ('providerRequestId', 'providerAttemptId', 'timing')}
+                        for a in completed]
+    step['toolTimings'] = []
+    for record in records:
+        clock = record['timing']
+        executor = clock['executor']
+        require(record['runId'] == step['runId'] and executor['coverage'] == 'measured'
+                and executor['clockDomain'] == clock['clockDomain']
+                and 0 <= executor['durationUs'] <= clock['acceptToResultUs'], 'Invalid tool timing')
+        step['toolTimings'].append({
+            'callId': record['callId'], 'attemptId': record['attemptId'], 'recordId': record['recordId'],
+            'clockDomain': clock['clockDomain'], 'acceptToResultUs': clock['acceptToResultUs'],
+            'executorUs': executor['durationUs'],
+        })
+
+
+def final_message(projection, run_id):
+    require(projection['run']['runId'] == run_id and projection['run']['status'] == 'completed',
+            'Run changed during readback')
+    messages = [m for m in projection['messages'] if m['role'] == 'assistant' and m.get('runId') == run_id]
+    require(messages and 'Operation finished.' in h.message_text(messages[-1]['content']), 'Missing final text')
+    return messages[-1]
+
+
 class Trial:
     def __init__(self, daemon, state, report):
         self.daemon, self.state, self.report = daemon, state, report
         self.workspace = state.workspace
+        self.last_read = {}
+
+    def start_input(self, sid, history):
+        start = monotonic()
+        if history:
+            history[-1]['nextInputGapMs'] = round((start - self.last_read[sid]) * 1000, 2)
+        return start
 
     def command(self, *args, data=None):
         cmd = [str(h.CLI_BINARY), '--api', self.daemon.base_url, '--no-auto-start-kernel', *args]
@@ -177,10 +220,10 @@ class Trial:
         return json.loads(reply.stdout)
 
     def ask(self, stage, text, policy, expected_tools):
-        start = monotonic()
+        sid = self.report['sessionId']
+        start = self.start_input(sid, self.report['steps'])
         step = {'stage': stage}
         self.report['steps'].append(step)
-        sid = self.report['sessionId']
         self.state.prompt, self.state.policy = text, policy
         calls = self.state.calls
         try:
@@ -194,6 +237,13 @@ class Trial:
         run = projection['run']
         require(run['status'] == 'completed', 'CLI run did not complete')
         step['runId'] = run['runId']
+        message = final_message(projection, run['runId'])
+        step['messageId'] = message['messageId']
+        step['firstReadMs'] = elapsed(start)
+        require(final_message(h.projection(self.daemon, sid), run['runId']) == message,
+                'Assistant message changed after settlement')
+        self.last_read[sid] = monotonic()
+        step['verifiedReadMs'] = elapsed(start)
         self.report['fixtureTokenUsage'] = projection['tokenUsage']
         require(projection['tokenUsage']['providerCallCount'] == self.state.calls, 'Usage count mismatch')
         with closing(h.sqlite_read_only(self.daemon.config_root / 'data/agent-runtime/session.sqlite3')) as db:
@@ -204,6 +254,7 @@ class Trial:
         step['tools'] = [record['toolName'] for record in records]
         require(step['tools'] == expected_tools, f"Unexpected tool dispatch: {step['tools']}")
         require(all(record['outcome'] == 'completed' for record in records), 'A tool did not complete')
+        measure_run(step, rows, records)
         require(events.count('run.runtime.released') == events.count('run.settled') == 1
                 and events.index('run.runtime.released') < events.index('run.settled'),
                 'Missing release before settlement')
@@ -224,12 +275,13 @@ class Trial:
         self.report['probes'] = []
 
     def probe(self, query, expected):
-        start = monotonic()
         probes = self.report['probes']
         sid = self.report['probeSessionId']
+        start = self.start_input(sid, probes)
         request = {'sessionId': sid, 'requestId': f'lookup-{len(probes)}',
                    'text': json.dumps({'name': 'search', 'arguments': {'query': query}})}
         receipt = self.command('direct', 'send', data=request)
+        receipt_ms = elapsed(start)
         require(receipt['sessionId'] == sid, 'Probe receipt belongs to a different session')
         if not probes:
             retry = self.command('direct', 'send', data=request)
@@ -243,11 +295,15 @@ class Trial:
             return turns[-1] if turns[-1]['status'] != 'running' else None
 
         turn = h.wait_until(finished, 15, 'Missing lookup result')
+        first_read_ms = elapsed(start)
+        require(finished() == turn, 'Direct result changed after settlement')
+        self.last_read[sid] = monotonic()
         require(turn['requestId'] == request['requestId'] and turn['text'] == request['text'],
                 'Probe was associated with the wrong request')
         require(turn['released'] and turn['status'] == 'completed', 'Probe failed or did not release')
         hits = json.loads(turn['answer'])['cards']
         probes.append({'requestId': turn['requestId'], 'turnId': turn['turnId'], 'released': turn['released'],
+                       'receiptMs': receipt_ms, 'firstReadMs': first_read_ms, 'retryVerified': not probes,
                        'query': query, 'ids': [hit['id'] for hit in hits], 'elapsedMs': elapsed(start)})
         require(hits == expected, f'Unexpected search result for {query!r}')
 
