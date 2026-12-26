@@ -1,6 +1,6 @@
 use super::*;
 
-fn fixture() -> Store {
+fn team() -> Store {
     let st = Store::new();
     st.fact(
         "a",
@@ -15,6 +15,11 @@ fn fixture() -> Store {
     );
     st.save("worker", "native", Some("coordinator-a"), Some("b"));
     st.save("critic", "native", Some("coordinator-a"), None);
+    st
+}
+
+fn fixture() -> Store {
+    let st = team();
     review_tests::accepted(&st, 2, "owner", "original", "只分析，不改代码");
     st
 }
@@ -27,13 +32,17 @@ fn run(st: &Store, mut cmd: Value) -> R<Value> {
 }
 
 pub(super) fn answer(st: &Store, seq: i64, key: &str, text: &str, deferred: bool) {
+    answer_on(st, "owner", seq, key, text, deferred);
+}
+
+fn answer_on(st: &Store, run: &str, seq: i64, key: &str, text: &str, deferred: bool) {
     let interaction = format!("question-{key}");
-    st.fact("a",seq,"interaction.requested","owner",json!({"interactionId":interaction,"kind":"question","prompt":"分析哪些文件？","mode":if deferred{"continue"}else{"wait"}}));
+    st.fact("a",seq,"interaction.requested",run,json!({"interactionId":interaction,"kind":"question","prompt":"分析哪些文件？","mode":if deferred{"continue"}else{"wait"}}));
     let input = json!({"commandId":key,"messageId":key,"text":text});
     if deferred {
         let mut queued = input.clone();
         queued["interactionId"] = json!(interaction);
-        st.fact("a", seq + 1, "input.queued", "owner", queued);
+        st.fact("a", seq + 1, "input.queued", run, queued);
     } else {
         accept(st, seq + 1, &input);
     }
@@ -41,15 +50,15 @@ pub(super) fn answer(st: &Store, seq: i64, key: &str, text: &str, deferred: bool
         "a",
         seq + 2,
         "interaction.resolved",
-        "owner",
+        run,
         json!({"interactionId":interaction,"commandId":key,"response":text}),
     );
     if !deferred {
-        commit(st, seq + 3, key, text);
+        commit(st, run, seq + 3, key, text);
     }
     Connection::open(&st.s).unwrap().execute(
         "INSERT INTO session_commands VALUES('a',?,?,?,?,'1')",
-        params![key,json!({"type":"interaction.respond","sessionId":"a","runId":"owner","interactionId":interaction,"commandId":key,"response":text}).to_string(),
+        params![key,json!({"type":"interaction.respond","sessionId":"a","runId":run,"interactionId":interaction,"commandId":key,"response":text}).to_string(),
             json!({"status":"accepted"}).to_string(),seq+if deferred{2}else{3}]).unwrap();
 }
 
@@ -63,12 +72,12 @@ fn accept(st: &Store, seq: i64, input: &Value) {
         .unwrap();
 }
 
-fn commit(st: &Store, seq: i64, key: &str, text: &str) {
+fn commit(st: &Store, run: &str, seq: i64, key: &str, text: &str) {
     st.fact(
         "a",
         seq,
         "message.committed",
-        "owner",
+        run,
         json!({"role":"user","messageId":key,"content":text}),
     );
 }
@@ -93,6 +102,285 @@ fn sign(receipt: &Value) -> Value {
         "decisionId":receipt["attempt"]["review"]["decisionId"],"decision":"accept","note":"已核对","requestId":"sign"})
 }
 
+fn continuation(parent: &str) -> Value {
+    json!({"inputMessageId":"original","runtimeSnapshot":{"collaborationRole":"planner"},
+        "continuation":{"runId":parent,"providerRequestId":format!("request-{parent}"),"retryAt":0}})
+}
+
+fn failure(st: &Store, seq: i64, parent: &str) {
+    let error = json!({"code":"provider_error","message":"Busy","diagnostics":{
+        "source":"providerTransport","category":"provider","phase":"response","retryable":false,
+        "causes":[],"providerError":{"code":"server_is_overloaded","retryDirective":"NO_MORE_RETRY"}}});
+    st.fact("a",seq,"run.failure.recorded",parent,json!({"revision":seq-1,"phase":"response",
+        "error":error,"providerRequestId":format!("request-{parent}"),"providerAttemptIds":["attempt"],
+        "pendingCallIds":[],"toolRecordIds":[],"queuedMessageIds":[],"planRef":null}));
+    st.fact(
+        "a",
+        seq + 1,
+        "run.settled",
+        parent,
+        json!({"outcome":"failed","error":error}),
+    );
+}
+
+fn resume(st: &Store, seq: i64, parent: &str, child: &str) {
+    failure(st, seq, parent);
+    st.fact("a", seq + 2, "run.started", child, continuation(parent));
+}
+
+#[test]
+fn request_versions_assignment_resume_only_inherits_a_verified_human_instruction() {
+    for (request, message, accepted, inherited) in [
+        ("request-owner", "update", true, true),
+        ("other", "update", true, false),
+        ("request-owner", "original", true, false),
+        ("request-owner", "update", false, false),
+    ] {
+        let st = team();
+        accept(
+            &st,
+            2,
+            &json!({"commandId":"wake","messageId":"original","text":"Review delivery"}),
+        );
+        st.fact(
+            "a",
+            3,
+            "message.committed",
+            "",
+            json!({"role":"system","messageId":"original","content":"Review delivery"}),
+        );
+        st.fact(
+            "a",
+            4,
+            "run.started",
+            "owner",
+            json!({"inputMessageId":"original",
+            "runtimeSnapshot":{"collaborationRole":"planner","projectAssignment":true}}),
+        );
+        if accepted {
+            accept(
+                &st,
+                5,
+                &json!({"commandId":"new","messageId":"update","text":"只分析，不修改"}),
+            );
+        }
+        commit(&st, "owner", 6, "update", "只分析，不修改");
+        st.fact("a",7,"context.composed","owner",json!({"purpose":"agent","providerRequestId":request,
+            "messages":[{"role":"user","contributionKind":"journalMessages","contributionId":format!("message:{message}")}]}));
+        failure(&st, 8, "owner");
+        let mut continued = continuation("owner");
+        continued["runtimeSnapshot"]["projectAssignment"] = json!(true);
+        st.fact("a", 10, "run.started", "retry", continued);
+        let task = st.run_command(
+            json!({"action":"task.create","sessionId":"a","runId":"retry","projectId":"p",
+                "memberId":"worker","requestId":"resumed-job","title":"核验"}),
+            true,
+        );
+        if inherited {
+            assert_eq!(
+                task["userRequest"],
+                json!({"sessionId":"a","runId":"owner","messageId":"update"})
+            );
+        } else {
+            assert!(
+                task.get("userRequest").is_none(),
+                "{request} {message} {accepted}"
+            );
+        }
+    }
+}
+
+#[test]
+fn request_versions_continuation_shows_order_status_for_a_saved_pointer() {
+    let st = fixture();
+    let inspect = deliver(&st, false);
+    resume(&st, 5, "owner", "retry");
+    let db = Connection::open(&st.c).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE collab_tasks SET data=json_set(data,'$.userRequest.runId','retry') WHERE id=?",
+            [inspect["taskId"].as_str().unwrap()]
+        )
+        .unwrap(),
+        1
+    );
+    let dispatch = |mut cmd: Value| {
+        cmd["sessionId"] = json!("a");
+        cmd["projectId"] = json!("p");
+        cmd["runId"] = json!("retry");
+        st.run_command(cmd, true)
+    };
+    let read = dispatch(inspect.clone());
+    assert_eq!(read["userRequest"]["source"]["runId"], "owner");
+    assert_eq!(read["orderAcceptance"]["status"], "pending");
+    assert_eq!(dispatch(sign(&read))["orderAcceptance"]["status"], "ready");
+    let after = dispatch(inspect);
+    assert_eq!(after["orderAcceptance"]["status"], "ready");
+    assert_eq!(after["task"]["userRequest"]["runId"], "retry");
+}
+
+#[test]
+fn request_versions_continuation_follows_only_steering_seen_by_the_failed_request() {
+    for (request, purpose, expected) in [
+        ("request-owner", "agent", "update"),
+        ("another", "agent", "original"),
+        ("request-owner", "approvalReview", "original"),
+    ] {
+        let st = fixture();
+        accept(
+            &st,
+            5,
+            &json!({"commandId":"new","messageId":"update","text":"独立需求"}),
+        );
+        commit(&st, "owner", 6, "update", "独立需求");
+        st.fact("a",7,"context.composed","owner",json!({"purpose":purpose,
+            "providerRequestId":request,"messages":[{"role":"user","contributionKind":"journalMessages",
+                "contributionId":"message:update"}]}));
+        resume(&st, 8, "owner", "retry");
+        let task = st.run_command(
+            json!({"action":"task.create","sessionId":"a","runId":"retry","projectId":"p",
+                "memberId":"worker","requestId":"resumed-job","title":"核验"}),
+            true,
+        );
+        assert_eq!(
+            task["userRequest"],
+            json!({"sessionId":"a","runId":"owner","messageId":expected})
+        );
+    }
+}
+
+#[test]
+fn request_versions_continuation_requires_a_matching_failure_receipt() {
+    for (failed, resumed) in [
+        (None, "request-owner"),
+        (Some(json!({})), "request-owner"),
+        (Some(json!({"providerRequestId":"other"})), "request-owner"),
+        (Some(json!({"providerRequestId":""})), ""),
+        (Some(json!({"providerRequestId":"request-owner"})), ""),
+    ] {
+        let st = fixture();
+        if let Some(failure) = failed {
+            st.fact("a", 5, "run.failure.recorded", "owner", failure);
+        }
+        st.fact("a", 6, "run.settled", "owner", json!({"outcome":"failed"}));
+        let mut payload = continuation("owner");
+        payload["continuation"]["providerRequestId"] = json!(resumed);
+        st.fact("a", 7, "run.started", "retry", payload);
+        let origin = transaction(&st.c, &st.s, |db| {
+            review::session_request(db, "p", "a", "retry")
+        })
+        .unwrap();
+        assert_eq!(origin, None);
+    }
+}
+
+#[test]
+fn request_versions_continuation_keeps_original_answers_and_signed_order() {
+    let st = fixture();
+    answer(&st, 5, "scope", "只看 Rust", false);
+    let mut inspect = deliver(&st, false);
+    let before = run(&st, inspect.clone()).unwrap();
+    let signed = run(&st, sign(&before)).unwrap();
+    resume(&st, 9, "owner", "retry");
+    answer_on(&st, "retry", 12, "later", "另一轮的答复", false);
+    resume(&st, 16, "retry", "again");
+
+    for run in ["retry", "again"] {
+        let request = transaction(&st.c, &st.s, |db| {
+            let origin = review::session_request(db, "p", "a", run)?.unwrap();
+            let saved = json!({"sessionId":"a","runId":run,"messageId":"original"});
+            let persisted = review::evidence(db, "p", &saved)?.unwrap();
+            assert_eq!(persisted.for_owner(), before["userRequest"]);
+            Ok(review::evidence(db, "p", &origin)?.unwrap().for_owner())
+        })
+        .unwrap();
+        assert_eq!(request, before["userRequest"]);
+        assert_eq!(request["supplements"].as_array().unwrap().len(), 1);
+        assert_eq!(request["supplements"][0]["messageId"], "scope");
+    }
+    let published = st.run_command(
+        json!({"action":"project.accept","sessionId":"a","projectId":"p","runId":"again","requestId":"publish"}),
+        true,
+    );
+    assert_eq!(published["accepted"], true);
+    inspect["sessionId"] = json!("a");
+    inspect["projectId"] = json!("p");
+    inspect["runId"] = json!("again");
+    assert_eq!(
+        st.run_command(inspect, true)["attempt"]["review"],
+        signed["attempts"][0]["review"]
+    );
+}
+
+#[test]
+fn request_versions_continuation_rejects_unverified_links() {
+    let st = fixture();
+    resume(&st, 6, "owner", "retry");
+    st.fact(
+        "b",
+        1,
+        "run.started",
+        "foreign",
+        json!({"inputMessageId":"original"}),
+    );
+    st.fact(
+        "b",
+        2,
+        "run.settled",
+        "foreign",
+        json!({"outcome":"failed"}),
+    );
+    let db = Connection::open(&st.s).unwrap();
+    let replace = |seq: i64, payload: &Value| {
+        db.execute(
+            "UPDATE session_events SET payload_json=? WHERE session_id='a' AND sequence=?",
+            params![payload.to_string(), seq],
+        )
+        .unwrap();
+    };
+    let check = |payload: Value| {
+        replace(8, &payload);
+        let origin = transaction(&st.c, &st.s, |db| {
+            let saved = json!({"sessionId":"a","runId":"retry","messageId":"original"});
+            assert!(review::evidence(db, "p", &saved)?.is_none(), "{payload}");
+            review::session_request(db, "p", "a", "retry")
+        })
+        .unwrap();
+        assert_eq!(origin, None, "{payload}");
+    };
+    check(continuation("missing"));
+    check(continuation("foreign"));
+    check(continuation("retry"));
+    check(json!({"inputMessageId":"original","continuation":{}}));
+    replace(7, &json!({"outcome":"completed"}));
+    check(continuation("owner"));
+    replace(7, &json!({"outcome":"failed"}));
+    replace(4, &json!({"inputMessageId":"different"}));
+    check(continuation("owner"));
+    replace(4, &json!({"inputMessageId":"original"}));
+    st.fact(
+        "a",
+        5,
+        "run.failure.recorded",
+        "owner",
+        json!({"providerRequestId":"conflict"}),
+    );
+    check(continuation("owner"));
+    db.execute(
+        "DELETE FROM session_events WHERE session_id='a' AND sequence=5",
+        [],
+    )
+    .unwrap();
+    st.fact(
+        "a",
+        9,
+        "run.started",
+        "owner",
+        json!({"inputMessageId":"original"}),
+    );
+    check(continuation("owner"));
+}
+
 #[test]
 fn request_versions_commit_only_bound_answers_and_keep_the_same_origin() {
     let st = fixture();
@@ -110,7 +398,7 @@ fn request_versions_commit_only_bound_answers_and_keep_the_same_origin() {
         &json!({"commandId":"second","messageId":"second","text":"再看 TypeScript"}),
     );
     assert_eq!(run(&st, inspect.clone()).unwrap()["userRequest"], before);
-    commit(&st, 13, "second", "再看 TypeScript");
+    commit(&st, "owner", 13, "second", "再看 TypeScript");
     st.fact(
         "a",
         14,
@@ -131,7 +419,7 @@ fn request_versions_commit_only_bound_answers_and_keep_the_same_origin() {
         15,
         &json!({"commandId":"ordinary","messageId":"ordinary","text":"无关消息"}),
     );
-    commit(&st, 16, "ordinary", "无关消息");
+    commit(&st, "owner", 16, "ordinary", "无关消息");
     st.fact(
         "a",
         17,

@@ -25,9 +25,10 @@ pub(in crate::collaboration) fn evidence(
     p: &str,
     origin: &Value,
 ) -> R<Option<Evidence>> {
-    let Some(text) = request_text(db, p, origin)? else {
+    let Some((source, text)) = resolve_request(db, p, origin)? else {
         return Ok(None);
     };
+    let origin = &source;
     let mut supplements = Vec::new();
     let mut messages = Vec::new();
     if let (Some(session), Some(run), Some(message)) = (

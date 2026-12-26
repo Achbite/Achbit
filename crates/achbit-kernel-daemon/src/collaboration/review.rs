@@ -14,12 +14,18 @@ pub(super) fn session_request(
         return Ok(None);
     };
     // Older stores can already contain a pointer to a project-generated user row.
-    Ok(request_text(db, project, &origin)?.map(|_| origin))
+    Ok(resolve_request(db, project, &origin)?.map(|(source, _)| source))
 }
 
 // A bus wake can acquire a new human request while the resident coordinator is running.
 // Only the latest agent composition describes what its next tool call could have seen.
-fn composed_steering(db: &Connection, project: &str, session: &str, run: &str) -> R<Option<Value>> {
+fn composed_steering(
+    db: &Connection,
+    project: &str,
+    session: &str,
+    run: &str,
+    failed_request: Option<&str>,
+) -> R<Option<Value>> {
     let sql = format!("{} , current_request AS (
         SELECT e.session_id,e.sequence,e.payload_json FROM journal.session_events e
         JOIN collab_members owner ON owner.session=e.session_id AND owner.project=?3
@@ -27,6 +33,9 @@ fn composed_steering(db: &Connection, project: &str, session: &str, run: &str) -
           AND owner.data->>'$.teamRootId'=owner.id
         JOIN collab_session_identity binding ON binding.session_id=owner.session AND binding.project_id=owner.project
         WHERE e.session_id=?1 AND e.run_id=?2 AND e.event_type='context.composed' AND e.payload_json->>'$.purpose'='agent'
+          AND (?4 IS NULL OR (e.payload_json->>'$.providerRequestId'=?4 AND e.sequence<(
+            SELECT f.sequence FROM journal.session_events f WHERE f.session_id=?1 AND f.run_id=?2
+              AND f.event_type='run.failure.recorded')))
         ORDER BY e.sequence DESC LIMIT 1
     )
     SELECT json_object('sessionId',?1,'runId',?2,'messageId',h.message)
@@ -47,13 +56,13 @@ fn composed_steering(db: &Connection, project: &str, session: &str, run: &str) -
           AND reply.event_type IN ('interaction.resolved','plan.revision.requested')
           AND reply.payload_json->>'$.commandId'=accepted.payload_json->>'$.commandId'))
     ORDER BY h.seq DESC LIMIT 1", network::HUMAN_INPUTS);
-    read_json(db, &sql, params![session, run, project])
+    read_json(db, &sql, params![session, run, project, failed_request])
 }
 
 fn recorded_request(db: &Connection, project: &str, session: &str, run: &str) -> R<Option<Value>> {
     let has_journal = source::has_journal(db)?;
     if has_journal {
-        if let Some(origin) = composed_steering(db, project, session, run)? {
+        if let Some(origin) = composed_steering(db, project, session, run, None)? {
             return Ok(Some(origin));
         }
     }
@@ -90,14 +99,27 @@ fn recorded_request(db: &Connection, project: &str, session: &str, run: &str) ->
     if !has_journal {
         return Ok(None);
     }
-    read_json(db, "SELECT json_object('sessionId',s.session_id,'runId',s.run_id,'messageId',json_extract(i.payload_json,'$.messageId'))
+    // A system wake can carry a later human instruction through a failed
+    // provider request. The wake itself can never pass the user text check.
+    let start: Option<(String, i64, bool)> = db.query_row(
+        "SELECT i.payload_json->>'$.messageId', i.sequence, json_type(s.payload_json,'$.continuation') IS NOT NULL
         FROM journal.session_events s JOIN collab_session_identity c ON c.session_id=s.session_id AND c.project_id=?
         JOIN journal.session_events i ON i.session_id=s.session_id AND i.event_type='message.committed'
           AND json_extract(i.payload_json,'$.messageId')=json_extract(s.payload_json,'$.inputMessageId')
-          AND json_extract(i.payload_json,'$.role')='user'
         WHERE s.session_id=? AND s.run_id=? AND s.event_type='run.started'
-          AND coalesce(json_extract(s.payload_json,'$.runtimeSnapshot.projectAssignment'),0)=0",
-        params![project,session,run])
+          AND ((i.payload_json->>'$.role'='user' AND coalesce(s.payload_json->>'$.runtimeSnapshot.projectAssignment',0)=0)
+            OR (i.payload_json->>'$.role'='system' AND s.payload_json->>'$.runtimeSnapshot.projectAssignment'=1
+                AND json_type(s.payload_json,'$.continuation')='object'))",
+        params![project,session,run], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))).optional()?;
+    let Some((message, committed, continued)) = start else {
+        return Ok(None);
+    };
+    if continued {
+        return continued_request(db, project, session, run, &message, committed);
+    }
+    Ok(Some(
+        json!({"sessionId":session,"runId":run,"messageId":message}),
+    ))
 }
 
 pub(super) fn link_request(
@@ -223,13 +245,19 @@ pub(super) fn order_status(
         return Ok(None);
     };
     let origin = &task["userRequest"];
-    if !coordinates(owner, session)
-        || origin["sessionId"] != session
-        || session_request(db, p, session, run)?.as_ref() != Some(origin)
+    if !coordinates(owner, session) || origin["sessionId"] != session {
+        return Ok(None);
+    }
+    let Some(current) = session_request(db, p, session, run)? else {
+        return Ok(None);
+    };
+    if current != *origin
+        && (current["messageId"] != origin["messageId"]
+            || !resolve_request(db, p, origin)?.is_some_and(|(source, _)| source == current))
     {
         return Ok(None);
     }
-    Ok(Some(match order_acceptance(db, p, origin)? {
+    Ok(Some(match order_acceptance(db, p, &current)? {
         OrderAcceptance::NoDeliveries => return Ok(None),
         OrderAcceptance::Pending { count, pending } => json!({
             "status":"pending", "requiredCount":count, "pendingCount":pending.len()
@@ -284,6 +312,64 @@ pub(super) fn accept_request(db: &Connection, p: &str, command: &Value, owner: &
 }
 
 pub(super) fn request_text(db: &Connection, p: &str, origin: &Value) -> R<Option<String>> {
+    Ok(resolve_request(db, p, origin)?.map(|(_, text)| text))
+}
+
+// provider.continue reuses the initiating message without submitting it again.
+// Each link must resume the preceding failed run in this same Session. Walking
+// strictly backwards also prevents a malformed cycle from creating an origin.
+fn continued_request(
+    db: &Connection,
+    project: &str,
+    session: &str,
+    run: &str,
+    message: &str,
+    committed: i64,
+) -> R<Option<Value>> {
+    let mut stmt = db.prepare(
+        "WITH RECURSIVE chain(run_id,seq,link,request) AS (
+            SELECT run_id,sequence,payload_json->'$.continuation',NULL
+            FROM journal.session_events start
+            WHERE session_id=?1 AND run_id=?2 AND event_type='run.started'
+                AND NOT EXISTS(SELECT 1 FROM journal.session_events other WHERE other.session_id=?1
+                    AND other.run_id=?2 AND other.event_type='run.started' AND other.sequence!=start.sequence)
+            UNION ALL
+            SELECT p.run_id,p.sequence,p.payload_json->'$.continuation',c.link->>'$.providerRequestId'
+            FROM chain c JOIN journal.session_events p ON p.session_id=?1 AND p.event_type='run.started'
+                AND p.run_id=c.link->>'$.runId' AND p.payload_json->>'$.inputMessageId'=?3
+            JOIN journal.session_events f ON f.session_id=p.session_id AND f.run_id=p.run_id
+                AND f.event_type='run.settled' AND f.payload_json->>'$.outcome'='failed'
+            JOIN journal.session_events failure ON failure.session_id=p.session_id AND failure.run_id=p.run_id
+                AND failure.event_type='run.failure.recorded'
+                AND failure.payload_json->>'$.providerRequestId'=c.link->>'$.providerRequestId'
+            WHERE json_type(c.link,'$.runId')='text' AND p.run_id!=''
+                AND json_type(c.link,'$.providerRequestId')='text' AND trim(c.link->>'$.providerRequestId')!=''
+                AND ?4<p.sequence AND p.sequence<failure.sequence AND failure.sequence<f.sequence AND f.sequence<c.seq
+                AND NOT EXISTS(SELECT 1 FROM journal.session_events other WHERE other.session_id=?1
+                    AND other.run_id=p.run_id AND other.event_type='run.failure.recorded' AND other.sequence!=failure.sequence)
+                AND NOT EXISTS(SELECT 1 FROM journal.session_events other WHERE other.session_id=?1
+                    AND other.run_id=p.run_id AND other.event_type='run.started' AND other.sequence!=p.sequence)
+                AND NOT EXISTS(SELECT 1 FROM journal.session_events other WHERE other.session_id=?1
+                    AND other.event_type='run.started' AND other.sequence>p.sequence AND other.sequence<c.seq)
+        ) SELECT run_id,request FROM chain WHERE request IS NOT NULL
+            AND EXISTS(SELECT 1 FROM chain WHERE link IS NULL) ORDER BY seq DESC",
+    )?;
+    let mut rows = stmt.query(params![session, run, message, committed])?;
+    let mut first = None;
+    while let Some(row) = rows.next()? {
+        let prior: String = row.get(0)?;
+        let request: String = row.get(1)?;
+        if let Some(steering) = composed_steering(db, project, session, &prior, Some(&request))? {
+            return Ok(Some(steering));
+        }
+        first = Some(prior);
+    }
+    Ok(first.map(|run| json!({"sessionId":session,"runId":run,"messageId":message})))
+}
+
+// Resolve both newly delegated work and existing references without rewriting
+// saved tasks or published decisions.
+fn resolve_request(db: &Connection, p: &str, origin: &Value) -> R<Option<(Value, String)>> {
     if let Some(task) = opt(origin, "taskId") {
         // A manual order points to itself. A member's assignment, even in the
         // same project, cannot become a substitute for the initiating request.
@@ -297,7 +383,8 @@ pub(super) fn request_text(db: &Connection, p: &str, origin: &Value) -> R<Option
                 params![p, task, opt(origin, "sessionId")],
                 |row| row.get(0),
             )
-            .optional()?);
+            .optional()?
+            .map(|text| (origin.clone(), text)));
     }
     if let (Some(session), Some(message), Some(run)) = (
         opt(origin, "sessionId"),
@@ -308,7 +395,10 @@ pub(super) fn request_text(db: &Connection, p: &str, origin: &Value) -> R<Option
             // A resident planner can receive a real human input during a bus wake.
             // Legacy direct runs may predate input.accepted, but a conflicting
             // acceptance or a second start for the same run is never authoritative.
-            return Ok(db.query_row("SELECT i.payload_json->>'$.content' FROM journal.session_events i
+            let input: Option<(String, i64, bool)> = db.query_row(
+                "SELECT i.payload_json->>'$.content',i.sequence,
+                    s.payload_json->>'$.inputMessageId' IS ?3 AND json_type(s.payload_json,'$.continuation') IS NOT NULL
+                FROM journal.session_events i
                 JOIN collab_session_identity c ON c.session_id=i.session_id AND c.project_id=?1
                 JOIN journal.session_events s ON s.session_id=i.session_id AND s.run_id=?4 AND s.event_type='run.started'
                 WHERE i.session_id=?2 AND i.event_type='message.committed' AND i.payload_json->>'$.role'='user'
@@ -331,7 +421,17 @@ pub(super) fn request_text(db: &Connection, p: &str, origin: &Value) -> R<Option
                     SELECT 1 FROM journal.session_events owner WHERE owner.session_id=i.session_id
                     AND owner.event_type='run.started' AND json_extract(owner.payload_json,'$.runtimeSnapshot.projectAssignment') IS NOT NULL
                     AND json_extract(owner.payload_json,'$.inputMessageId')=json_extract(i.payload_json,'$.messageId'))",
-                params![p,session,message,run],|r|r.get(0)).optional()?);
+                params![p,session,message,run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+            let Some((text, committed, continued)) = input else {
+                return Ok(None);
+            };
+            if continued {
+                // A saved task must never be relabelled with another message.
+                return Ok(continued_request(db, p, session, run, message, committed)?
+                    .filter(|source| source["messageId"] == message)
+                    .map(|source| (source, text)));
+            }
+            return Ok(Some((origin.clone(), text)));
         }
     }
     Ok(None)
