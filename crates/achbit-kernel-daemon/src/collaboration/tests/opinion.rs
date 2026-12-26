@@ -379,3 +379,26 @@ fn session_delete_tracks_only_the_dedicated_opinion_and_rejects_a_reused_context
         "b"
     );
 }
+
+#[test]
+fn revising_the_origin_invalidates_late_message_approval() {
+    let st = setup();
+    route(&st, 0, true);
+    st.fact(
+        "a",
+        3,
+        "run.settled",
+        "main",
+        json!({"outcome":"completed"}),
+    );
+    review_tests::accepted(&st, 4, "review", "current", "保留兼容层");
+    let held = st.run_command(json!({"action":"message.send","projectId":"p","sessionId":"a","runId":"review","requestId":"held",
+        "to":["worker"],"type":"protocol.change","text":"保留兼容层"}),true);
+    let job = isolated(&st);
+    review_tests::revise(&st, 4, "review", "current");
+    finish(&st, &job, r#"{"decision":"pass","reason":"late"}"#);
+    let snap = snapshot(&st);
+    assert_eq!(snap["messageReviews"][0]["messageId"], held["messageId"]);
+    assert_eq!(snap["messageReviews"][0]["status"], "invalidated");
+    assert!(inbox(&st, "worker").is_empty());
+}

@@ -127,13 +127,10 @@ export async function projectOperation(rpc: Rpc, context: JsonObject, sessionId:
       const task = receipt.task;
       if (!task || typeof task !== 'object' || !('attempts' in task) || !Array.isArray(task.attempts)) return receipt;
       if (receipt.directDelivery) {
-        // The selected attempt carries the evidence. Keep the order identity and
-        // current status without replaying every launch snapshot or the prompt.
-        const {id, memberId, deliverTo, deliveryMode, status, requiredForAcceptance} = task as JsonObject;
-        const {userRequest, ...inspection} = receipt;
-        const source = (userRequest as JsonObject | undefined)?.source as JsonObject | undefined;
-        return {...inspection, task:{id, memberId, deliverTo, status, requiredForAcceptance, ...(deliveryMode ? {deliveryMode} : {})},
-          ...(source?.sessionId === sessionId && source.runId === runId ? {} : {userRequest})};
+        // Retain the Host-authorized original and the delegated scope together.
+        // The selected attempt already carries the evidence for this inspection.
+        const {id, title, memberId, deliverTo, deliveryMode, status, requiredForAcceptance} = task as JsonObject;
+        return {...receipt, task:{id, title, memberId, deliverTo, status, requiredForAcceptance, ...(deliveryMode ? {deliveryMode} : {})}};
       }
       const attempts = task.attempts.map((attempt: unknown) => {
         if (!attempt || typeof attempt !== 'object' || !('result' in attempt)) return attempt;

@@ -138,6 +138,15 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
         };
         let base = id(reg, "id")?;
         let independent_report = workflow::independent(&task_data);
+        if independent_report && review::current_evidence(db, &project_id, &task_data)?.is_none() {
+            settlement::reject_external_launch(
+                db,
+                &project_id,
+                &task_data,
+                "Original user request no longer available",
+            )?;
+            continue;
+        }
         let mut prompt = String::new();
         if let Some(role) = opt(&attempt_data, "roleDescription").filter(|_| !independent_report) {
             prompt.push_str(role);

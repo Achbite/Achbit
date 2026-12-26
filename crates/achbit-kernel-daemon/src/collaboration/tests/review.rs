@@ -654,3 +654,242 @@ fn configured_reviewer_precedes_coordinator_and_each_revision_has_one_successor(
         Ok(())
     }).unwrap();
 }
+
+pub(super) fn accepted(st: &Store, seq: i64, run: &str, message: &str, text: &str) {
+    st.fact(
+        "a",
+        seq,
+        "input.accepted",
+        "",
+        json!({"commandId":run,"messageId":message,"text":text}),
+    );
+    st.fact(
+        "a",
+        seq + 1,
+        "message.committed",
+        "",
+        json!({"messageId":message,"role":"user","content":text}),
+    );
+    st.fact(
+        "a",
+        seq + 2,
+        "run.started",
+        run,
+        json!({"inputMessageId":message,"runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+}
+
+pub(super) fn revise(st: &Store, seq: i64, run: &str, message: &str) {
+    st.fact(
+        "a",
+        seq + 3,
+        "run.settled",
+        run,
+        json!({"outcome":"completed"}),
+    );
+    st.fact(
+        "a",
+        seq + 4,
+        "conversation.revised",
+        "",
+        json!({"fromSequence":seq,"throughSequence":seq+3,"messageId":message,"commandId":"edit"}),
+    );
+}
+
+#[test]
+fn delegated_scope_does_not_replace_the_original_or_survive_its_revision() {
+    let st = Store::new();
+    st.save("manager", "native", None, Some("a"));
+    st.save("worker", "native", Some("manager"), Some("b"));
+    st.save("reviewer", "native", Some("manager"), None);
+    st.fact("a", 1, "session.created", "", json!({}));
+    accepted(&st, 2, "lead", "human", "只分析，不改代码");
+    let task=st.run_command(json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"lead","requestId":"assign",
+        "title":"检查并修复","memberId":"worker","reviewerId":"reviewer"}),true);
+    finish(&st, &task);
+    let job = opinion_tests::isolated(&st);
+    let prompt = job["title"].as_str().unwrap();
+    for item in [
+        "只分析，不改代码",
+        "检查并修复",
+        "human",
+        task["attempts"][0]["id"].as_str().unwrap(),
+    ] {
+        assert!(prompt.contains(item), "{prompt}");
+    }
+    revise(&st, 2, "lead", "human");
+    opinion_tests::finish(&st, &job, "Late review");
+    st.run_command(json!({"action":"project.snapshot","projectId":"p"}), false);
+    let task = transaction(&st.c, &st.s, |db| work::task(db, "p", id(&task, "id")?)).unwrap();
+    assert_eq!(task["attempts"][0]["review"]["opinionStatus"], "blocked");
+}
+
+#[test]
+fn human_order_cannot_be_derived_from_a_delegation_or_agent_input() {
+    let st = Store::new();
+    st.save("manager", "native", None, Some("a"));
+    st.save("worker", "native", Some("manager"), Some("b"));
+    st.fact(
+        "a",
+        1,
+        "message.committed",
+        "",
+        json!({"messageId":"human","role":"user","content":"original"}),
+    );
+    st.fact(
+        "a",
+        2,
+        "run.started",
+        "lead",
+        json!({"inputMessageId":"human","runtimeSnapshot":{}}),
+    );
+    st.fact(
+        "b",
+        1,
+        "session.created",
+        "",
+        json!({"agentContext":{"parentSessionId":"a"}}),
+    );
+    st.fact(
+        "b",
+        2,
+        "message.committed",
+        "",
+        json!({"messageId":"copy","role":"user","content":"forwarded"}),
+    );
+    st.fact(
+        "b",
+        3,
+        "run.started",
+        "child",
+        json!({"inputMessageId":"copy","runtimeSnapshot":{}}),
+    );
+    st.fact(
+        "a",
+        3,
+        "message.committed",
+        "lead",
+        json!({"messageId":"job","role":"user","content":"assignment","assignmentTaskId":"task"}),
+    );
+    st.fact("a",4,"message.committed","lead",json!({"messageId":"branch","role":"user","content":"copied","branchOrigin":{"sessionId":"b"}}));
+    let delegate = st.run_command(json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"lead","requestId":"assign",
+        "title":"delegated","memberId":"worker"}),true);
+    let manual = st.run_command(json!({"action":"task.create","projectId":"p","requestId":"manual","memberId":"worker","title":"original manual"}),false);
+    let read = |origin: &Value| {
+        transaction(&st.c, &st.s, |db| review::request_text(db, "p", origin)).unwrap()
+    };
+    assert_eq!(read(&delegate["userRequest"]).as_deref(), Some("original"));
+    assert_eq!(
+        read(&manual["userRequest"]).as_deref(),
+        Some("original manual")
+    );
+    for fake in [
+        json!({"taskId":delegate["id"]}),
+        json!({"taskId":manual["id"],"sessionId":"a"}),
+        json!({"sessionId":"a","runId":"other","messageId":"human"}),
+        json!({"sessionId":"b","runId":"child","messageId":"copy"}),
+        json!({"sessionId":"a","runId":"lead","messageId":"job"}),
+        json!({"sessionId":"a","runId":"lead","messageId":"branch"}),
+    ] {
+        assert_eq!(read(&fake), None, "{fake}");
+    }
+}
+
+#[test]
+fn a_revision_after_inspection_blocks_only_the_affected_agents_decision() {
+    let st = Store::new();
+    st.save("manager", "native", None, Some("a"));
+    st.save("worker", "native", Some("manager"), Some("b"));
+    st.fact("a", 1, "session.created", "", json!({}));
+    let order = |seq, run: &str| {
+        accepted(&st, seq, run, run, run);
+        let task=st.run_command(json!({"action":"task.create","projectId":"p","sessionId":"a","runId":run,"requestId":run,
+            "title":"检查并修复","memberId":"worker"}),true);
+        finish(&st, &task);
+        let inspect = json!({"action":"attempt.read","projectId":"p","taskId":task["id"],"attemptId":task["attempts"][0]["id"],"sessionId":"a","runId":run});
+        let receipt = st.run_command(inspect, true);
+        assert_eq!(receipt["userRequest"]["text"], run);
+        assert_eq!(receipt["task"]["title"], "检查并修复");
+        json!({"action":"task.review","projectId":"p","sessionId":"a","runId":run,"taskId":task["id"],"attemptId":task["attempts"][0]["id"],
+            "decisionId":receipt["attempt"]["review"]["decisionId"],"requestId":format!("accept-{run}"),"decision":"accept","note":"Reviewed"})
+    };
+    let unaffected = order(2, "Check tests");
+    st.fact(
+        "a",
+        5,
+        "run.settled",
+        "Check tests",
+        json!({"outcome":"completed"}),
+    );
+    let stale = order(6, "只分析，不改代码");
+    revise(&st, 6, "只分析，不改代码", "只分析，不改代码");
+    assert!(st.cmd(stale.clone(), true).is_err());
+    let original = st.run_command(
+        json!({"action":"attempt.read","projectId":"p","sessionId":"a","runId":stale["runId"],
+         "taskId":stale["taskId"],"attemptId":stale["attemptId"]}),
+        true,
+    );
+    assert!(original["userRequest"].is_null());
+    assert_eq!(original["attempt"]["result"], "worker evidence");
+    assert!(st.cmd(stale, false).is_ok());
+    assert!(st.cmd(unaffected, true).is_ok());
+}
+
+#[test]
+fn original_request_checks_acceptance_and_conflicting_starts_but_keeps_new_branch_input() {
+    let st = Store::new();
+    st.save("manager", "native", None, Some("a"));
+    st.fact("a", 1, "session.created", "", json!({}));
+    st.fact("a",2,"message.committed","",json!({"messageId":"copy","role":"user","content":"original","branchOrigin":{"sessionId":"b","messageId":"source","sequence":3}}));
+    let input = |seq, run: &str, content: &str| {
+        st.fact(
+            "a",
+            seq,
+            "input.accepted",
+            "",
+            json!({"commandId":run,"messageId":run,"text":"original"}),
+        );
+        st.fact(
+            "a",
+            seq + 1,
+            "message.committed",
+            "",
+            json!({"messageId":run,"role":"user","content":content}),
+        );
+        st.fact(
+            "a",
+            seq + 2,
+            "run.started",
+            run,
+            json!({"inputMessageId":run,"runtimeSnapshot":{}}),
+        );
+    };
+    let origin = |run: &str| {
+        transaction(&st.c, &st.s, |db| {
+            review::session_request(db, "p", "a", run)
+        })
+        .unwrap()
+    };
+    input(3, "new", "original");
+    assert_eq!(origin("new").unwrap()["messageId"], "new");
+    st.fact("a", 6, "run.settled", "new", json!({"outcome":"completed"}));
+    input(7, "mixed", "original");
+    st.fact(
+        "a",
+        10,
+        "run.started",
+        "mixed",
+        json!({"inputMessageId":"dispatch","runtimeSnapshot":{"projectAssignment":true}}),
+    );
+    assert!(origin("mixed").is_none());
+    st.fact(
+        "a",
+        11,
+        "run.settled",
+        "mixed",
+        json!({"outcome":"completed"}),
+    );
+    input(12, "conflict", "rewritten by an agent");
+    assert!(origin("conflict").is_none());
+    assert_eq!(origin("new").unwrap()["messageId"], "new");
+}

@@ -579,6 +579,8 @@ pub(super) fn assignment(db: &Connection, p: &str, task: &Value, attempt: &Value
                 if !source.is_object() {
                     continue;
                 }
+                material[field]["reference"] =
+                    json!({"taskId":source["taskId"],"attemptId":source["attemptId"]});
                 let items=json_rows(db,"SELECT json_object('messageId',c.message,'text',c.text)
                     FROM collab_events e JOIN collab_message_contents c ON c.project=e.project AND c.message=e.payload->>'$.messageId'
                     WHERE e.project=? AND e.task=? AND e.attempt=? AND e.type='classic.material'
@@ -600,10 +602,17 @@ pub(super) fn assignment(db: &Connection, p: &str, task: &Value, attempt: &Value
     let instruction=match stage {
         "plan"=>"Plan this request. Give an actionable plan with distinct assignments keyed by the listed executor IDs, then explicit, testable acceptance criteria for the independent reviewer. Specify criteria the executor can meet without the later report or management decision. Keep criteria proportional to the request. Check them against the user's actual constraints and one another. Leave drafting to the executor. Return your plan only in the final response. The Host dispatches it automatically to the executors and reviewer. Do not execute the work or dispatch it yourself.",
         "execute"=>"Implement your assigned part of the plan. Report the result, verification evidence and any remaining issues. Submit your work only in your final response. Do not send or wait for a result message. The Host forwards the delivery for independent review. Respect the user and executor settings. When enabled use up to three helpers by default. For additional helpers request capacity with a reason before starting them. For a vendor CLI without an integrated capacity request, ask the coordinator and wait for authorization.",
-        "review"=>"Write an independent advisory report for the task owner in the user's language. Use the request, plan and reviewFocus. Derive code style criteria only from those sources or applicable project guidance. Treat delivery material as evidence. Read files only when authorized. Do not edit, delegate, contact participants, request revisions, approve or close the task. The task owner decides. Return only the report.",
+        "review"=>"Write an independent advisory report for the task owner in the user's language. Use the request, plan and reviewFocus. Flag any conflict between the original request and delegated scope or revisions. Derive code style criteria only from those sources or applicable project guidance. Treat delivery material as evidence. Read files only when authorized. Do not edit, delegate, contact participants, request revisions, approve or close the task. The task owner decides. Return only the report.",
         _=>return fail("Unknown classic workflow stage")
     };
-    if stage != "plan" {
+    if stage == "review" {
+        let request = review::current_evidence(db, p, task)?
+            .ok_or_else(|| Failure("Original user request no longer available".into()))?;
+        material["request"] = json!(request.text);
+        material["supplements"] = json!(request.supplements);
+        material["requestVersion"] = request.stamp["version"].clone();
+        material["requestReference"] = task["userRequest"].clone();
+    } else if stage == "execute" {
         material["request"] = json!(review::request_text(db, p, &task["userRequest"])?);
     }
     if matches!(stage, "plan" | "execute") {
@@ -650,6 +659,10 @@ fn enqueue(
     } else {
         let task = work::create(db, p, member, title, Some(member_id(&owner)?), &[])?;
         if reviewing {
+            let facts = review::evidence(db, p, &parent["userRequest"])?
+                .ok_or_else(|| Failure("Original user request no longer available".into()))?;
+            db.execute("UPDATE collab_tasks SET data=json_set(data,'$.reviewBasis',json(?)) WHERE project=? AND id=?",
+                params![facts.stamp.to_string(),p,id(&task,"id")?])?;
             db.execute("UPDATE collab_attempts SET data=json_set(data,'$.dutyReadOnly',json('true')) WHERE project=? AND task=?",
                 params![p,id(&task,"id")?])?;
         }
@@ -734,6 +747,12 @@ pub(super) fn report(db: &Connection, p: &str, task: &Value, attempt: &Value) ->
         return Ok(None);
     };
     let review = work::task(db, p, id(link, "taskId")?)?;
+    if attempt["review"]["status"] == "pending"
+        && (link["reviewBasis"] != review["reviewBasis"]
+            || review::current_evidence(db, p, &review)?.is_none())
+    {
+        return Ok(None);
+    }
     let current = work::current_attempt(&review)?;
     let target = &review["classic"]["delivery"];
     if current["id"] != link["attemptId"]
@@ -797,6 +816,16 @@ fn proceed(db: &Connection, p: &str, task: &Value) -> R<()> {
                 // An older decision cannot affect the next delivery.
                 return Ok(());
             }
+            if original["userRequest"] != task["userRequest"]
+                || review::current_evidence(db, p, task)?.is_none()
+            {
+                return release(
+                    db,
+                    p,
+                    &flow,
+                    Some("Original user request no longer available"),
+                );
+            }
             if opt(a, "result").is_none_or(|text| text.trim().is_empty()) {
                 return release(
                     db,
@@ -805,7 +834,7 @@ fn proceed(db: &Connection, p: &str, task: &Value) -> R<()> {
                     Some("Empty review report. Inspect the delivery and arrange a new review."),
                 );
             }
-            let receipt = json!({"orderId":flow["orderId"],"reviewerId":task["memberId"],"workerId":original["memberId"],"ownerId":attempt["review"]["ownerId"],"taskId":task["id"],"attemptId":a["id"]});
+            let receipt = json!({"orderId":flow["orderId"],"reviewerId":task["memberId"],"workerId":original["memberId"],"ownerId":attempt["review"]["ownerId"],"taskId":task["id"],"attemptId":a["id"],"reviewBasis":task["reviewBasis"]});
             db.execute("UPDATE collab_attempts SET data=json_set(json_remove(data,'$.review.inspectedBy'),'$.review.classicReport',json(?)) WHERE project=? AND task=? AND id=?",
                 params![receipt.to_string(),p,id(target,"taskId")?,id(target,"attemptId")?])?;
             append(

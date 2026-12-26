@@ -400,3 +400,23 @@ test('planner discovery and execution agree on required member override fields',
     assert.deepEqual(decodeAgentOperation(operation), operation);
   }
 });
+
+test('direct inspection retains the original and delegated scope without replaying earlier attempts', async () => {
+  const userRequest = { source: { sessionId: 's', runId: 'r', messageId: 'm' }, text: '只分析，不改代码' };
+  const rpc = async (action, query) => {
+    assert.equal(action, 'attempt.read');
+    assert.equal(query.attemptId, 'current');
+    return {
+      userRequest,
+      directDelivery: {status: 'delivered'},
+      task: { id: 't', title: '检查并修复', attempts: [{id: 'old', result: 'previous result'}] },
+      attempt: { id: 'current', result: 'patch applied' },
+    };
+  };
+  const result = await projectOperation(rpc, {projectId: 'p', memberId: 'lead'}, 's', 'r', 'inspect',
+    {action: 'projectInspect', taskId: 't', attemptId: 'current'}, new AbortController().signal);
+  assert.deepEqual(result.userRequest, userRequest);
+  assert.equal(result.task.title, '检查并修复');
+  assert.equal(result.attempt.result, 'patch applied');
+  assert.equal(result.task.attempts, undefined);
+});

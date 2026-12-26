@@ -1617,3 +1617,6 @@ fn custom_executor_declares_argv_slots_and_coordinator_uses_explicit_authority()
     );
     assert!(!appointment::accepts(&manifest, "effort"));
 }
+
+#[path = "tests/request_versions.rs"]
+mod request_versions;

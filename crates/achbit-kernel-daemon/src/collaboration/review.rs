@@ -1,4 +1,6 @@
 use super::*;
+mod basis;
+pub(super) use basis::{current_evidence, evidence, recorded_basis, Evidence};
 
 /// Carry a link to the initiating input through delegated work, including nested assignments.
 /// The Session input is authoritative; the caller cannot supply a replacement user request.
@@ -40,7 +42,10 @@ fn composed_steering(db: &Connection, project: &str, session: &str, run: &str) -
       AND start.payload_json->>'$.inputMessageId' IS NOT h.message AND start.sequence<h.seq
     WHERE EXISTS(SELECT 1 FROM journal.session_events accepted WHERE accepted.session_id=?1
       AND accepted.event_type='input.accepted' AND (accepted.run_id IS NULL OR accepted.run_id=?2)
-      AND accepted.payload_json->>'$.messageId'=h.message AND accepted.sequence>start.sequence AND accepted.sequence<h.seq)
+      AND accepted.payload_json->>'$.messageId'=h.message AND accepted.sequence>start.sequence AND accepted.sequence<h.seq
+      AND NOT EXISTS(SELECT 1 FROM journal.session_events reply WHERE reply.session_id=?1 AND reply.run_id=?2
+          AND reply.event_type IN ('interaction.resolved','plan.revision.requested')
+          AND reply.payload_json->>'$.commandId'=accepted.payload_json->>'$.commandId'))
     ORDER BY h.seq DESC LIMIT 1", network::HUMAN_INPUTS);
     read_json(db, &sql, params![session, run, project])
 }
@@ -144,6 +149,7 @@ enum OrderAcceptance {
     Ready {
         count: usize,
         orders: std::collections::BTreeSet<String>,
+        basis: Value,
     },
 }
 
@@ -152,8 +158,10 @@ fn order_acceptance(db: &Connection, p: &str, origin: &Value) -> R<OrderAcceptan
     if let Some(receipt) = acceptance_record(db, p, origin)? {
         return Ok(OrderAcceptance::Published(receipt));
     }
+    let basis = evidence(db, p, origin)?.map(|v| v.stamp);
     let mut query = db.prepare(
-        "SELECT t.id,a.status,a.data->>'$.review.status',t.data->>'$.classic.orderId' FROM collab_tasks t
+        "SELECT t.id,a.status,a.data->>'$.review.status',t.data->>'$.classic.orderId',
+                a.data->'$.review.reviewBasis' FROM collab_tasks t
          LEFT JOIN collab_attempts a ON a.rowid=(SELECT max(last.rowid) FROM collab_attempts last
              WHERE last.project=t.project AND last.task=t.id)
          WHERE t.project=?1 AND t.data->>'$.ownerSessionId'=?2 AND t.data->>'$.userRequest.sessionId'=?2
@@ -179,14 +187,25 @@ fn order_acceptance(db: &Connection, p: &str, origin: &Value) -> R<OrderAcceptan
         }
         let status: Option<String> = row.get(1)?;
         let review: Option<String> = row.get(2)?;
+        let signed: Option<Value> = row
+            .get::<_, Option<String>>(4)?
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?;
         if status.as_deref() != Some("succeeded") || review.as_deref() != Some("accepted") {
             pending.push(json!({"taskId":row.get::<_,String>(0)?,"status":status,"review":review}));
+        } else if basis.is_none() || signed != basis {
+            pending.push(json!({"taskId":row.get::<_,String>(0)?,"status":status,"review":review,"reason":"request_version_unverified"}));
         }
     }
     Ok(if count == 0 {
         OrderAcceptance::NoDeliveries
     } else if pending.is_empty() {
-        OrderAcceptance::Ready { count, orders }
+        OrderAcceptance::Ready {
+            count,
+            orders,
+            basis: basis.ok_or_else(|| Failure("Cannot verify the original request".into()))?,
+        }
     } else {
         OrderAcceptance::Pending { count, pending }
     })
@@ -234,7 +253,7 @@ pub(super) fn accept_request(db: &Connection, p: &str, command: &Value, owner: &
     let origin = session_request(db, p, session, id(command, "runId")?)?
         .filter(|request| request["sessionId"] == session)
         .ok_or_else(|| Failure("No single originating order for this coordinator turn".into()))?;
-    let (count, orders) = match order_acceptance(db, p, &origin)? {
+    let (count, orders, basis) = match order_acceptance(db, p, &origin)? {
         OrderAcceptance::Published(receipt) => return Ok(receipt),
         OrderAcceptance::NoDeliveries => {
             return Ok(
@@ -244,7 +263,11 @@ pub(super) fn accept_request(db: &Connection, p: &str, command: &Value, owner: &
         OrderAcceptance::Pending { count, pending } => {
             return Ok(json!({"accepted":false,"requiredCount":count,"pending":pending}));
         }
-        OrderAcceptance::Ready { count, orders } => (count, orders),
+        OrderAcceptance::Ready {
+            count,
+            orders,
+            basis,
+        } => (count, orders, basis),
     };
     let seq = append(
         db,
@@ -253,7 +276,7 @@ pub(super) fn accept_request(db: &Connection, p: &str, command: &Value, owner: &
         Some(member_id(owner)?),
         None,
         None,
-        &json!({"scopeSessionId":session,"userRequest":origin,"requiredCount":count,"orderIds":orders}),
+        &json!({"scopeSessionId":session,"userRequest":origin,"reviewBasis":basis,"requiredCount":count,"orderIds":orders}),
     )?;
     Ok(
         json!({"accepted":true,"requiredCount":count,"acceptanceSequence":team_bus::delivery_seq(db,p,seq)?}),
@@ -262,24 +285,53 @@ pub(super) fn accept_request(db: &Connection, p: &str, command: &Value, owner: &
 
 pub(super) fn request_text(db: &Connection, p: &str, origin: &Value) -> R<Option<String>> {
     if let Some(task) = opt(origin, "taskId") {
+        // A manual order points to itself. A member's assignment, even in the
+        // same project, cannot become a substitute for the initiating request.
         return Ok(db
             .query_row(
-                "SELECT json_extract(data,'$.title') FROM collab_tasks WHERE project=? AND id=?",
-                params![p, task],
+                "SELECT data->>'$.title' FROM collab_tasks WHERE project=?1 AND id=?2
+                 AND data->>'$.requestedBy' IS NULL AND data->>'$.userRequest.taskId'=id
+                 AND data->>'$.userRequest.sessionId' IS ?3
+                 AND (?3 IS NULL OR EXISTS(SELECT 1 FROM collab_session_identity
+                       WHERE session_id=?3 AND project_id=?1))",
+                params![p, task, opt(origin, "sessionId")],
                 |row| row.get(0),
             )
             .optional()?);
     }
-    if let (Some(session), Some(message)) = (opt(origin, "sessionId"), opt(origin, "messageId")) {
+    if let (Some(session), Some(message), Some(run)) = (
+        opt(origin, "sessionId"),
+        opt(origin, "messageId"),
+        opt(origin, "runId"),
+    ) {
         if source::has_journal(db)? {
-            return Ok(db.query_row("SELECT json_extract(i.payload_json,'$.content') FROM journal.session_events i
-                JOIN collab_session_identity c ON c.session_id=i.session_id AND c.project_id=?
-                WHERE i.session_id=? AND i.event_type='message.committed' AND json_extract(i.payload_json,'$.role')='user'
-                AND json_extract(i.payload_json,'$.messageId')=? AND NOT EXISTS (
+            // A resident planner can receive a real human input during a bus wake.
+            // Legacy direct runs may predate input.accepted, but a conflicting
+            // acceptance or a second start for the same run is never authoritative.
+            return Ok(db.query_row("SELECT i.payload_json->>'$.content' FROM journal.session_events i
+                JOIN collab_session_identity c ON c.session_id=i.session_id AND c.project_id=?1
+                JOIN journal.session_events s ON s.session_id=i.session_id AND s.run_id=?4 AND s.event_type='run.started'
+                WHERE i.session_id=?2 AND i.event_type='message.committed' AND i.payload_json->>'$.role'='user'
+                AND i.payload_json->>'$.messageId'=?3 AND json_type(i.payload_json,'$.content')='text'
+                AND ((s.payload_json->>'$.inputMessageId'=?3 AND i.sequence<s.sequence)
+                     OR (i.run_id=?4 AND i.sequence>s.sequence))
+                AND json_type(i.payload_json,'$.assignmentTaskId') IS NULL AND json_type(i.payload_json,'$.branchOrigin') IS NULL
+                AND coalesce((SELECT a.payload_json->>'$.messageId' IS ?3 AND a.payload_json->>'$.text' IS i.payload_json->>'$.content'
+                    FROM journal.session_events a WHERE a.session_id=i.session_id AND a.event_type='input.accepted'
+                    AND a.sequence<i.sequence ORDER BY a.sequence DESC LIMIT 1),
+                    s.payload_json->>'$.runtimeSnapshot.projectAssignment' IS NULL)
+                AND NOT EXISTS(SELECT 1 FROM journal.session_events other WHERE other.session_id=s.session_id
+                    AND other.run_id=s.run_id AND other.event_type='run.started' AND other.sequence!=s.sequence)
+                AND NOT EXISTS(SELECT 1 FROM journal.session_events child WHERE child.session_id=i.session_id
+                    AND child.sequence=1 AND child.event_type='session.created' AND json_type(child.payload_json,'$.agentContext')='object')
+                AND NOT EXISTS(SELECT 1 FROM journal.session_events edit WHERE edit.session_id=i.session_id
+                    AND edit.event_type='conversation.revised' AND edit.sequence>i.sequence
+                    AND i.sequence BETWEEN edit.payload_json->>'$.fromSequence' AND edit.payload_json->>'$.throughSequence')
+                AND NOT EXISTS (
                     SELECT 1 FROM journal.session_events owner WHERE owner.session_id=i.session_id
-                    AND owner.event_type='run.started' AND json_extract(owner.payload_json,'$.runtimeSnapshot.projectAssignment')=1
+                    AND owner.event_type='run.started' AND json_extract(owner.payload_json,'$.runtimeSnapshot.projectAssignment') IS NOT NULL
                     AND json_extract(owner.payload_json,'$.inputMessageId')=json_extract(i.payload_json,'$.messageId'))",
-                params![p,session,message],|r|r.get(0)).optional()?);
+                params![p,session,message,run],|r|r.get(0)).optional()?);
         }
     }
     Ok(None)
@@ -331,18 +383,38 @@ pub(super) fn inspected(
     task: &Value,
     attempt: &Value,
     actor: &Value,
+    basis: Option<&Value>,
 ) -> R<bool> {
     let review = &attempt["review"];
     if review["status"] != "pending"
-        || review["inspectedBy"] == actor["id"]
+        || task["userRequest"].is_object() && basis.is_none()
+        || (review["inspectedBy"] == actor["id"]
+            && &review["inspectionBasis"] == basis.unwrap_or(&Value::Null))
         || work::current_attempt(task)?["id"] != attempt["id"]
         || !responsible(db, p, task, attempt, actor)?
     {
         return Ok(false);
     }
     let (tid, aid, who) = (id(task, "id")?, id(attempt, "id")?, member_id(actor)?);
-    db.execute("UPDATE collab_attempts SET data=json_set(data,'$.review.ownerId',?1,'$.review.inspectedBy',?1) WHERE project=?2 AND task=?3 AND id=?4",
-        params![who,p,tid,aid])?;
+    let mut inspected = review.clone();
+    inspected["ownerId"] = json!(who);
+    inspected["inspectedBy"] = json!(who);
+    if let Some(basis) = basis {
+        // Another window of the same coordinator can still hold the previous
+        // decision. Never retarget a command or an independent review in flight.
+        if review["reviewBasis"] != *basis
+            && review["opinionStatus"].is_null()
+            && task["classic"].is_null()
+        {
+            inspected["decisionId"] = json!(random_id(db)?);
+            inspected["reviewBasis"] = basis.clone();
+        }
+        inspected["inspectionBasis"] = basis.clone();
+    }
+    db.execute(
+        "UPDATE collab_attempts SET data=json_set(data,'$.review',json(?)) WHERE project=? AND task=? AND id=?",
+        params![inspected.to_string(),p,tid,aid],
+    )?;
     append(
         db,
         p,
@@ -350,7 +422,7 @@ pub(super) fn inspected(
         Some(who),
         Some(tid),
         Some(aid),
-        &json!({"decisionId":review["decisionId"]}),
+        &json!({"decisionId":inspected["decisionId"],"reviewBasis":basis}),
     )?;
     Ok(true)
 }

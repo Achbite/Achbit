@@ -732,31 +732,39 @@ fn finish_classic(st: &Store, stage: &str, result: &str, expected: &str) {
     .unwrap()
 }
 
-#[test]
-fn classic_external_reviewer_receives_evidence_without_peer_mail_or_authority() {
+fn queued_classic_external_review() -> (Store, Value) {
     let st = Store::new();
     planner(&st, "a");
     let root = activate(&st, "a");
-    st.fact(
-        "a",
-        3,
-        "message.committed",
-        "",
-        json!({"messageId":"q","role":"user","content":"Check the patch"}),
-    );
-    st.fact(
-        "a",
-        4,
-        "run.started",
-        "r",
-        json!({"inputMessageId":"q","runtimeSnapshot":{"collaborationRole":"planner"}}),
-    );
+    review_tests::accepted(&st, 3, "r", "q", "Check the patch");
     st.run_command(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"pi","name":"Pi","enabled":true,"kind":"pi","executable":"pi"}}),false);
     st.run_command(json!({"action":"member.save","projectId":"p","scopeSessionId":"a","expectedRevision":0,"rememberAsDefault":false,
         "entity":{"id":"critic","name":"Critic","roleDescription":"Old assignment","registrationId":"pi","managerId":root["id"]}}),false);
     let team=st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","enabled":true,"requestId":"setup","reviewerId":"critic","plannerId":root["id"]}),false)["classicTeam"].clone();
     let task=st.run_command(json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"r","requestId":"go","title":"Check a file","memberId":team["workerIds"][0]}),true);
     finish_classic(&st, "execute", "Change whitespace", "Check a file");
+    (st, task)
+}
+
+#[test]
+fn classic_external_review_skips_superseded_evidence_and_claims_the_next_order() {
+    let (st, _) = queued_classic_external_review();
+    review_tests::revise(&st, 3, "r", "q");
+    let next = st.run_command(json!({"action":"task.create","projectId":"p","scopeSessionId":"a","requestId":"manual","title":"New independent order","memberId":"critic"}),false);
+    let claimed = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(claimed.task_id, next["id"]);
+    assert!(!claimed.prompt.contains("Change whitespace"));
+    let tasks = transaction(&st.c, &st.s, |db| work::tasks(db, "p")).unwrap();
+    let stale = tasks
+        .iter()
+        .find(|t| t["classic"]["stage"] == "review")
+        .unwrap();
+    assert_eq!(stale["status"], "failed");
+}
+
+#[test]
+fn classic_external_reviewer_receives_evidence_without_peer_mail_or_authority() {
+    let (st, task) = queued_classic_external_review();
     let j = claimed_external(&st.c, &st.s).unwrap().unwrap();
     assert!(j.prompt.contains("Change whitespace") && j.prompt.contains("advisory"));
     assert!(!j.vendor_execution && !j.network_access);
@@ -3217,4 +3225,93 @@ fn recovery_keeps_the_review_seen_at_delivery() {
         Ok(())
     })
     .unwrap();
+}
+
+#[test]
+fn classic_reviewer_can_trace_a_scope_change_and_a_late_report_is_ignored() {
+    let st = Store::new();
+    planner(&st, "a");
+    activate(&st, "a");
+    review_tests::accepted(&st, 3, "order", "human", "只分析，不改代码");
+    let config=st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","enabled":true,"requestId":"setup"}),false);
+    st.run_command(json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"order","requestId":"assign","title":"检查并修复","memberId":config["classicTeam"]["plannerId"]}),true);
+    finish_classic(&st, "plan", "Apply the patch", "acceptance criteria");
+    finish_classic(&st, "execute", "Patch applied", "Apply the patch");
+    let job = opinion_tests::isolated(&st);
+    let evidence: Value =
+        serde_json::from_str(job["title"].as_str().unwrap().lines().last().unwrap()).unwrap();
+    assert_eq!(evidence["request"], "只分析，不改代码");
+    assert_eq!(evidence["plan"]["assignment"], "检查并修复");
+    assert_eq!(evidence["requestReference"]["messageId"], "human");
+    let all = || transaction(&st.c, &st.s, |db| work::tasks(db, "p")).unwrap();
+    let execution = |t: &&Value| t["classic"]["stage"] == "execute";
+    assert_eq!(
+        evidence["delivery"]["reference"]["attemptId"],
+        all().iter().find(execution).unwrap()["attempts"][0]["id"]
+    );
+    review_tests::revise(&st, 3, "order", "human");
+    opinion_tests::finish(&st, &job, "Late review");
+    st.run_command(json!({"action":"project.snapshot","projectId":"p"}), false);
+    let tasks = all();
+    let review = &tasks.iter().find(execution).unwrap()["attempts"][0]["review"];
+    assert!(review["classicReport"].is_null());
+    assert_ne!(review["classicWaiting"], true);
+}
+
+#[test]
+fn classic_request_versions_require_current_reports() {
+    let st = Store::new();
+    planner(&st, "a");
+    activate(&st, "a");
+    review_tests::accepted(&st, 3, "owner", "original", "只分析");
+    request_versions::answer(&st, 6, "scope", "范围 A", false);
+    let config=st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","enabled":true,"requestId":"setup"}),false);
+    st.run_command(json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"owner","requestId":"assign","title":"检查并修复","memberId":config["classicTeam"]["plannerId"]}),true);
+    finish_classic(&st, "plan", "Apply the patch", "acceptance criteria");
+    finish_classic(&st, "execute", "Patch applied", "Apply the patch");
+    let job = opinion_tests::isolated(&st);
+    let evidence: Value =
+        serde_json::from_str(job["title"].as_str().unwrap().lines().last().unwrap()).unwrap();
+    assert_eq!(evidence["supplements"][0]["text"], "范围 A");
+    opinion_tests::finish(&st, &job, "Report A");
+    st.run_command(json!({"action":"project.snapshot","projectId":"p"}), false);
+    let tasks = transaction(&st.c, &st.s, |db| work::tasks(db, "p")).unwrap();
+    let execution = tasks
+        .iter()
+        .find(|t| t["classic"]["stage"] == "execute")
+        .unwrap();
+    let mut inspect = json!({"action":"attempt.read","sessionId":"a","projectId":"p","runId":"owner",
+        "taskId":execution["id"],"attemptId":execution["attempts"][0]["id"]});
+    assert_eq!(
+        st.run_command(inspect.clone(), true)["reviewReport"]["text"],
+        "Report A"
+    );
+    request_versions::answer(&st, 10, "narrow", "范围 B", false);
+    let current = st.run_command(inspect.clone(), true);
+    assert!(current["reviewReport"].is_null());
+    inspect["action"] = json!("task.review");
+    inspect["decisionId"] = current["attempt"]["review"]["decisionId"].clone();
+    inspect["decision"] = json!("accept");
+    inspect["note"] = json!("旧报告");
+    inspect["requestId"] = json!("sign");
+    assert!(st.cmd(inspect, true).is_err());
+}
+
+#[test]
+fn direct_result_review_identifies_the_exact_forwarded_assignment() {
+    let (st, roles) = direct_fixture();
+    st.run_command(json!({"action":"reviewRoute.save","projectId":"p","scopeSessionId":"a","expectedRevision":0,
+        "entity":{"messageType":"message","enabled":true,"reviewerId":roles["reviewerId"]}}),false);
+    let order = direct_order(&st);
+    finish_direct(&st, &order, "succeeded", "Requires review");
+    let job = opinion_tests::isolated(&st);
+    let evidence: Value =
+        serde_json::from_str(job["title"].as_str().unwrap().lines().last().unwrap()).unwrap();
+    assert_eq!(evidence["originalUserRequest"]["text"], order["title"]);
+    assert_eq!(evidence["delivery"]["taskId"], order["id"]);
+    assert_eq!(
+        evidence["delivery"]["attemptId"],
+        order["attempts"][0]["id"]
+    );
+    assert_eq!(evidence["delivery"]["assignment"], order["title"]);
 }

@@ -389,13 +389,28 @@ pub(in crate::collaboration) fn attempt_read(
         })
         .ok_or_else(|| Failure("Unknown attempt for this task".into()))?;
     if let Some(who) = actor {
+        let responsible = review::responsible(db, project_id, &task_data, selected_attempt, who)?;
+        let basis = if responsible
+            || supervision::may_inspect(db, project_id, &task_data, attempt_id, who)?
+        {
+            review::evidence(db, project_id, &task_data["userRequest"])?
+        } else {
+            None
+        };
         let changed = supervision::inspected(
             db,
             project_id,
             &task_data,
             selected_attempt,
             member_id(who)?,
-        )? || review::inspected(db, project_id, &task_data, selected_attempt, who)?;
+        )? || review::inspected(
+            db,
+            project_id,
+            &task_data,
+            selected_attempt,
+            who,
+            basis.as_ref().map(|b| &b.stamp),
+        )?;
         let mut receipt = if changed {
             let refreshed = task(db, project_id, id(&task_data, "id")?)?;
             let attempt = refreshed["attempts"]
@@ -419,7 +434,6 @@ pub(in crate::collaboration) fn attempt_read(
             receipt["recentReturnedVendorInputs"] =
                 json!(vendor_inputs::recent_returned(db, project_id, attempt_id)?);
         }
-        let responsible = review::responsible(db, project_id, &task_data, selected_attempt, who)?;
         if responsible {
             if let Some(status) = review::order_status(db, project_id, query, who, &task_data)? {
                 receipt["orderAcceptance"] = status;
@@ -442,10 +456,8 @@ pub(in crate::collaboration) fn attempt_read(
                 receipt["consultationReceipts"] = json!(receipts);
             }
         }
-        if responsible || supervision::may_inspect(db, project_id, &task_data, attempt_id, who)? {
-            if let Some(text) = review::request_text(db, project_id, &task_data["userRequest"])? {
-                receipt["userRequest"] = json!({"source":task_data["userRequest"],"text":text});
-            }
+        if let Some(basis) = basis {
+            receipt["userRequest"] = basis.for_owner();
         }
         model_view::task(&mut receipt["task"]);
         model_view::attempt(&mut receipt["attempt"]);

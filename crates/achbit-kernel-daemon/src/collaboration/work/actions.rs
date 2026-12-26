@@ -328,7 +328,7 @@ pub(in crate::collaboration) fn review(
         "revise" => "revisionRequested",
         _ => return fail("Invalid review decision"),
     };
-    let receipt = attempt["review"].clone();
+    let mut receipt = attempt["review"].clone();
     if receipt["classicWaiting"] == true {
         return fail("Classic delivery is waiting for the assigned reviewer");
     }
@@ -360,30 +360,48 @@ pub(in crate::collaboration) fn review(
         }
         req(command, "note")?;
     }
-    record_decision(
-        db,
-        project,
-        &task_data,
-        command,
-        actor,
-        status,
-        actor.map_or("@user", |a| a["id"].as_str().unwrap_or("")),
-    )
+    if task_data["userRequest"].is_object() {
+        if let Some(facts) = review::evidence(db, project, &task_data["userRequest"])? {
+            if actor.is_some() && receipt["inspectionBasis"] != facts.stamp {
+                return fail(
+                    "Read this attempt with projectInspect again to verify the current request",
+                );
+            }
+            if status == "accepted" {
+                if actor.is_none() && receipt["reviewBasis"] != facts.stamp {
+                    return fail("This delivery has no verified decision for the current request");
+                }
+                if receipt["opinionStatus"] == "ready" && receipt["opinionBasis"] != facts.stamp
+                    || receipt["classicReport"].is_object()
+                        && receipt["classicReport"]["reviewBasis"] != facts.stamp
+                {
+                    return fail("The independent report does not cover the current request");
+                }
+            }
+            receipt["reviewBasis"] = facts.stamp;
+        } else if actor.is_some()
+            || status == "accepted"
+                && !review::recorded_basis(&task_data["userRequest"], &receipt["reviewBasis"])
+        {
+            return fail("The original user request is no longer available for this decision");
+        }
+    }
+    record_decision(db, project, &task_data, receipt, command, actor, status)
 }
 
 fn record_decision(
     db: &Connection,
     project: &str,
     task_data: &Value,
+    mut receipt: Value,
     command: &Value,
     actor: Option<&Value>,
     status: &str,
-    decided_by: &str,
 ) -> R<Value> {
+    let decided_by = actor.map_or("@user", |a| a["id"].as_str().unwrap_or(""));
     let task_id = id(task_data, "id")?;
     let attempt = current_attempt(task_data)?;
     let attempt_id = id(attempt, "id")?;
-    let mut receipt = attempt["review"].clone();
     receipt.as_object_mut().unwrap().remove("classicWaiting");
     receipt["status"] = json!(status);
     receipt["decidedBy"] = json!(decided_by);

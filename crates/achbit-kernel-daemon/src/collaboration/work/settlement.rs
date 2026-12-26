@@ -131,6 +131,9 @@ fn finish(
     {
         attempt_data["review"] =
             json!({"decisionId":random_id(db)?,"status":"pending","ownerId":null});
+        if let Some(basis) = review::evidence(db, project_id, &task_data["userRequest"])? {
+            attempt_data["review"]["reviewBasis"] = basis.stamp;
+        }
         if let Some(owner) = review::owner(db, project_id, task_data)? {
             attempt_data["review"]["ownerId"] = owner["id"].clone();
         }
