@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 
 #[derive(Default, Clone)]
 pub(super) struct Bindings(Arc<Mutex<Live>>);
@@ -138,39 +138,67 @@ pub(super) async fn dispatch(
     )
     .await?;
     task_scope(&inbox.state, &target, &selected.workspace)?;
-    let binding = id("observation")?;
     let route = Route {
-        target: target.clone(),
-        binding: binding.clone(),
+        target,
+        binding: id("observation")?,
         instance: input.source_instance_id,
         session: input.source_session_id,
         run: input.source_run_id,
         subscription: source.subscription_id().to_owned(),
         budget,
     };
-    journal.bind(route.clone()).await?;
-    let (stop, revoke) = watch::channel(false);
-    let bindings = selected.bindings.clone();
-    {
-        let mut live = bindings.0.lock();
-        if live.closed {
-            stop.send_replace(true);
-        } else {
-            live.routes.insert(binding.clone(), (target.clone(), stop));
+    selected.bindings.open(journal, route, source, inbox).await
+}
+
+impl Bindings {
+    async fn open(
+        &self,
+        journal: Journal,
+        route: Route,
+        source: impl Source + Send + 'static,
+        inbox: impl Inbox + Send + Sync + 'static,
+    ) -> Result<Value, String> {
+        let binding = route.binding.clone();
+        let (stop, revoke) = watch::channel(false);
+        {
+            let mut live = self.0.lock();
+            if live.closed {
+                return Err("observation_controller_closed".into());
+            }
+            live.routes
+                .insert(binding.clone(), (route.target.clone(), stop.clone()));
         }
+        // Dropping the request cannot cancel a blocking catalog write. Own it
+        // in the registered worker and wait for the caller to take the receipt
+        // before allowing any delivery.
+        let bindings = self.clone();
+        let (ready, receipt) = oneshot::channel();
+        let (activate, started) = oneshot::channel();
+        tokio::spawn(async move {
+            match journal.bind(route.clone()).await {
+                Err(reason) => {
+                    let _ = ready.send(Err(reason));
+                }
+                Ok(()) => {
+                    let status = journal.status(route.target.clone(), binding.clone()).await;
+                    if ready.send(status).is_err() || started.await.is_err() {
+                        stop.send_replace(true);
+                    }
+                    drop(stop);
+                    let bus = Bus { route, journal };
+                    if let Err(reason) = bus.forward(source, inbox, revoke).await {
+                        eprintln!("Observation binding {binding} settlement failed: {reason}");
+                    }
+                }
+            }
+            bindings.0.lock().routes.remove(&binding);
+        });
+        let status = receipt.await.map_err(|_| "observation_worker_stopped")??;
+        activate
+            .send(())
+            .map_err(|_| "observation_worker_stopped")?;
+        Ok(status)
     }
-    let bus = Bus {
-        route,
-        journal: journal.clone(),
-    };
-    let active = binding.clone();
-    tokio::spawn(async move {
-        if let Err(reason) = bus.forward(source, inbox, revoke).await {
-            eprintln!("Observation binding {active} settlement failed: {reason}");
-        }
-        bindings.0.lock().routes.remove(&active);
-    });
-    journal.status(target, binding).await
 }
 
 struct SessionInbox {
@@ -358,6 +386,57 @@ mod tests {
             "subscriptionId":"sub","observationId":"sub:1","sequence":1,"sessionId":"session","runId":"run",
             "coverage":"complete","status":"active","items":[]});
         (route, frame)
+    }
+
+    struct Silent;
+    impl Source for Silent {
+        async fn receive(&mut self, _: &Route) -> Result<Observation, String> {
+            panic!("cancelled subscription started")
+        }
+    }
+    impl Inbox for Silent {
+        async fn deliver(&self, _: &Route, _: i64, _: &str) -> Result<Admission, String> {
+            panic!("cancelled subscription delivered")
+        }
+    }
+
+    #[test]
+    fn cancelled_binding_cannot_keep_the_route_reserved() {
+        use crate::conversation_catalog::{catalog_connection, ConversationCatalog};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("catalog.sqlite3");
+        ConversationCatalog::load(&path).unwrap();
+        catalog_connection(&path).unwrap().execute(
+            "INSERT INTO session_catalog(session_id,title,workspace_bindings_json,created_at,updated_at)
+             VALUES('target','Test','[]','0','0')", []).unwrap();
+        let journal = Journal {
+            path,
+            receiver: "receiver".into(),
+        };
+        let (mut route, _) = sample();
+        let bindings = Bindings::default();
+        tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).enable_all().build().unwrap().block_on(async {
+            // Hold the catalog worker until the caller has dropped the request.
+            let (release, hold) = std::sync::mpsc::channel();
+            let worker = tokio::task::spawn_blocking(move || hold.recv().unwrap());
+            tokio::select! {
+                biased;
+                _ = bindings.open(journal.clone(), route.clone(), Silent, Silent) => panic!("catalog worker should be occupied"),
+                _ = tokio::task::yield_now() => {}
+            }
+            release.send(()).unwrap();
+            worker.await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !bindings.0.lock().routes.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+            let status = journal.status(route.target.clone(), route.binding.clone()).await.unwrap();
+            assert_eq!(status["status"], "revoked");
+            assert_eq!(status["deliveries"], 0);
+            route.binding = "next".into();
+            journal.bind(route).await.unwrap();
+        });
     }
 
     #[test]
