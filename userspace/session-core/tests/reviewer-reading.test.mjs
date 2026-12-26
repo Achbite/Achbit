@@ -194,3 +194,68 @@ for (const mode of ['read', 'file', 'permission', 'other-session', 'write-tool',
   assert.ok(completedReviews.every(event => event.payload.outcome === 'completed'));
   if (mode === 'permission') assert.ok(events.some(event => event.type === 'tool.not-executed' && event.payload.reason === 'approvalRequired'));
 });
+
+for (const retry of [false, true]) test('approval rechecks newly cited history by sequence without replacing the current selection'
+  + (retry ? ' on format retry' : ''), async t => {
+  const sessionId = 'session:review-references', journal = new InMemoryCommandJournal();
+  await createSession(journal, sessionId, [workspaceBinding]);
+  const file = { referenceId: 'reference:notes', workspaceId: workspaceBinding.workspaceId, logicalPath: 'notes.md',
+    displayName: 'notes.md', kind: 'file', mediaType: 'text/markdown', byteLength: 32 };
+  const reviews = [], queries = [];
+  const prep = reviewerPreparation({ tools: [shell, reviewHistoryTool], contextWindowTokens: 16384,
+    permissions: { 'agent.permissions.shell': 'review' } });
+  let main = 0, reviewing = false, historical;
+  prep.port.resolveAttachmentLocations = async ({ sequences }) => {
+    if (reviewing) queries.push(sequences);
+    return { roots: [{ workspaceId: file.workspaceId, path: '/project' }],
+      locations: sequences.map(sequence => ({ sequence, workspaceId: file.workspaceId, referenceId: file.referenceId,
+        ...(reviewing && sequence === historical?.sequence ? { error: 'NotFound' } : { path: '/project/notes.md' }) })) };
+  };
+  const actor = actorWith(journal, sessionId, { async *stream(request) {
+    const emit = (name, input) => providerEvent(request.requestId, 'tool.call', { callId: 'provider:' + name, name, input });
+    if (request.purpose === 'approvalReview') {
+      reviews.push(request);
+      if (reviews.length === 1) yield emit('session_read', { sessionId, view: 'messages' });
+      else if (retry && reviews.length === 2) yield providerEvent(request.requestId, 'assistant.message', { content: 'invalid' });
+      else yield providerEvent(request.requestId, 'assistant.message', { content: JSON.stringify({ decision: 'ask', reason: 'Missing file.' }) });
+    } else if (++main === 3) yield emit('bash', { command: 'make check' });
+    else yield providerEvent(request.requestId, 'assistant.message', { content: 'Recorded.' });
+    yield providerEvent(request.requestId, 'completed', {});
+  } }, emptyKernel({ async execute(request) {
+    if (request.toolName === 'session.read') {
+      return completedExecutionReply(request, { sessionId, view: 'messages', items: [historical] });
+    }
+    reviewing = true;
+    return { schemaVersion: 'achbit.kernel-reply', type: 'tool.execution', requestId: request.requestId, callId: request.callId,
+      status: 'approvalRequired', preview: { summary: 'Run make check', effects: ['process'], logicalTargets: ['.'], approvalReviewer: 'agent' } };
+  } }), prep.port, 'review-references');
+  t.after(() => actor.dispose());
+  const submit = (id, text, filesystemReferences) => actor.submit({ ...messageCommand(sessionId, 'command:' + id, text), filesystemReferences });
+  await submit('first', 'Old attachment.', [file]);
+  await waitForProjection(actor, state => state.run?.status === 'completed' && main === 1);
+  const first = (await readEvents(journal, sessionId)).find(event => event.type === 'message.committed');
+  historical = { type: first.type, sequence: first.sequence, ...first.payload };
+  await submit('middle', 'Check the project.', []);
+  await waitForProjection(actor, state => state.run?.status === 'completed' && main === 2);
+  await submit('last', 'Run make check.', [file]);
+  const state = await waitForProjection(actor, state => state.run?.status === 'waiting' && state.pendingApproval?.preview.review?.decision === 'ask');
+  const events = await readEvents(journal, sessionId);
+  const current = events.findLast(event => event.type === 'message.committed' && event.payload.role === 'user');
+  assert.deepEqual(queries, [[current.sequence], [first.sequence, current.sequence]]);
+  assert.equal(reviews.length, retry ? 3 : 2);
+  if (retry) {
+    assert.deepEqual(reviews[1].messages.slice(1), reviews[2].messages.slice(1));
+    assert.deepEqual(reviews[2].tools, []);
+  }
+  for (const request of reviews) {
+    const { userMessages } = JSON.parse(request.messages[1].content);
+    assert.deepEqual(userMessages.map(m => m.content), ['Check the project.', 'Run make check.']);
+    assert.equal(userMessages[1].filesystemReferences[0].path, '/project/notes.md');
+    assert.ok(userMessages.every(m => !('sequence' in m)));
+  }
+  const result = JSON.parse(reviews[1].messages.findLast(m => m.role === 'tool').content);
+  assert.equal(result.items[0].filesystemReferences[0].error, 'NotFound');
+  assert.equal(result.items[0].filesystemReferences[0].path, undefined);
+  assert.deepEqual(events.find(event => event.type === 'tool.completed').payload.record.output.items, [historical]);
+  assert.deepEqual(state.shellAuthorizations, []);
+});

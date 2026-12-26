@@ -239,7 +239,7 @@ export class SessionActor {
   async capacityEvidence(runId: string) {
     const snapshot = await this.#journal.loadSnapshot();
     if (snapshot.state.agentContext || snapshot.state.run?.runId !== runId || isTerminal(snapshot.state.run.status)) throw new LoopFailure('capacity_review_owner_changed', 'The original root run is not active.');
-    return reviewInputs(snapshot, runId).map(({messageId,content}) => ({messageId,content}));
+    return reviewInputs(snapshot, runId).map(input => input.message);
   }
 
   async capacityReservation(runId: string, taskId: string): Promise<CapacityReservation | undefined> {

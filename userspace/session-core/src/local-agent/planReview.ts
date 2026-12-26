@@ -25,7 +25,7 @@ export function preparePlanReview(snapshot: LoopSnapshot, runtime: RunRuntimeSna
   }
   const previous = snapshot.state.plans.find(candidate => candidate.planId === snapshot.state.activePlanRef?.planId
     && candidate.revision === snapshot.state.activePlanRef?.revision);
-  const userMessages = reviewInputs(snapshot, plan.runId, previous?.runId).map(({ filesystemReferences: _files, ...message }) => message);
+  const userMessages = reviewInputs(snapshot, plan.runId, previous?.runId).map(input => input.message);
   const content = JSON.stringify({ reviewKind: 'plan', userMessages,
     ...(snapshot.state.agentContext ? { contextSelection: 'An input marked delegatedTask is a coordinator assignment, not direct human consent.' } : {}),
     proposedPlan: { planId: plan.planId, revision: plan.revision, title: plan.title, summary: plan.summary,

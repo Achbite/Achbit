@@ -5,7 +5,8 @@ import type { ContextMessageContribution } from './plugins.js';
 import type { LoopSnapshot } from './loop.js';
 import type { FileAddresses } from './fileAddresses.js';
 import { LoopFailure } from './loopFailure.js';
-import { requestResourceBindings, validLogicalPath } from './workspaceBindings.js';
+import { runWorkspaceContext } from './loopFacts.js';
+import { validLogicalPath } from './workspaceBindings.js';
 import { createProviderToolCodec, encodeProviderMessage, encodeWorkspaceIdentity, providerFilesystemReferences, providerMessageCodecsByCallId, providerWorkspaceBindings } from './providerToolCodec.js';
 import { sharedCodingToolView } from './codingTools.js';
 import { estimateContextInput, fitsReviewBudget } from './contextBudget.js';
@@ -74,27 +75,33 @@ function reviewEnvironment(context: JsonObject | undefined, handles: ReviewHandl
   return environment;
 }
 
+export function approvalReviewInputs(snapshot: LoopSnapshot, runId: string) {
+  const { activePlanRef, plans } = snapshot.state;
+  const activePlan = plans.find(plan => plan.planId === activePlanRef?.planId && plan.revision === activePlanRef?.revision);
+  const inputs = reviewInputs(snapshot, runId, activePlan?.runId);
+  const sequences = new Set(inputs.map(input => input.sequence));
+  return { activePlan, inputs, sequences, workspaces: runWorkspaceContext(snapshot, runId) };
+}
+
 /** Bounded read/decision turns within the existing Session Provider lifecycle. */
 export function prepareApprovalReview(snapshot: LoopSnapshot, runtime: RunRuntimeSnapshot,
-  approval: NonNullable<SessionProjection['pendingApproval']>, requestId: string, correctFormat = false, evidenceEvents: readonly SessionEvent[] = [], final = false, addresses?: FileAddresses) {
+  approval: NonNullable<SessionProjection['pendingApproval']>, requestId: string, correctFormat = false, evidenceEvents: readonly SessionEvent[] = [], final = false,
+  addresses?: FileAddresses, selection?: ReturnType<typeof approvalReviewInputs>) {
   const run = snapshot.state.run;
   if (!run || run.runId !== approval.runId) throw new Error('approval_review_run_mismatch');
   if (runtime.approvalReviewerError) {
     const { code, message, diagnostics } = runtime.approvalReviewerError;
     throw new LoopFailure(code, message, diagnostics);
   }
-  const workspaceBindings = requestResourceBindings(run.workspaceBindings, snapshot.events);
+  const { activePlan, inputs, workspaces: { workspaceBindings } } = selection ?? approvalReviewInputs(snapshot, approval.runId);
   const scopedTools = approvalReadTools(runtime.tools, snapshot.state.sessionId, workspaceBindings.length > 0);
   const shared = runtime.coreToolInterface === 'shared';
   const toolCodec = createProviderToolCodec(shared ? sharedCodingToolView(scopedTools) : scopedTools,
     [], runtime.providerToolAliases, workspaceBindings, undefined, false, shared, addresses);
   const handles = toolCodec.workspaceHandleById;
-  const activePlan = snapshot.state.plans.find(plan => plan.planId === snapshot.state.activePlanRef?.planId
-    && plan.revision === snapshot.state.activePlanRef?.revision);
-  const inputSequences = new Map(snapshot.events.flatMap(e => e.type === 'message.committed' ? [[e.payload.messageId, e.sequence] as const] : []));
-  const userMessages = reviewInputs(snapshot, approval.runId, activePlan?.runId).map(({ filesystemReferences, ...message }) => ({
-    ...message, ...(filesystemReferences?.length ? { filesystemReferences: providerFilesystemReferences(filesystemReferences, workspaceBindings, addresses, inputSequences.get(message.messageId)) } : {}),
-  }));
+  const userMessages = inputs.map(({ sequence, message, filesystemReferences }) => filesystemReferences?.length
+    ? { ...message, filesystemReferences: providerFilesystemReferences(filesystemReferences, workspaceBindings, addresses, sequence) }
+    : message);
   const plan = activePlan && { planId: activePlan.planId, revision: activePlan.revision, confirmed: true,
     title: activePlan.title, summary: activePlan.summary, mutationManifest: activePlan.mutationManifest.map(item => reviewWorkspace({ ...item }, handles)) };
   const call = snapshot.events.find(event => event.type === 'tool.requested' && event.runId === approval.runId && event.callId === approval.callId);

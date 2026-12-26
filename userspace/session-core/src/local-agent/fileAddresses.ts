@@ -48,7 +48,7 @@ function live(ref: FilesystemReference) {
 
 /** Workspace names are immutable within a run. Only the Host verifies new
  * selections. Rebinding after resume does not reopen historical attachments. */
-export async function fileAddresses(input: RequestScope, signal?: AbortSignal, reviewInputs?: ReadonlySet<string>): Promise<FileAddresses | undefined> {
+export async function fileAddresses(input: RequestScope, signal?: AbortSignal, reviewSequences?: ReadonlySet<number>): Promise<FileAddresses | undefined> {
   const { sessionId, runId, runtime, resolveAttachmentLocations, directoryBindings } = input;
   if (!resolveAttachmentLocations || !directoryBindings?.length
     || (runtime.environment.executionTarget as {kind?: string})?.kind === 'wsl') return;
@@ -80,7 +80,7 @@ export async function fileAddresses(input: RequestScope, signal?: AbortSignal, r
   for (const event of inputs) {
     for (const ref of event.payload.filesystemReferences ?? []) {
       if (!live(ref) || !bound.has(ref.workspaceId)) continue;
-      if (requested.has(event.sequence) || (reviewInputs ? reviewInputs.has(event.payload.messageId) : event.sequence > through)) {
+      if (requested.has(event.sequence) || (reviewSequences ? reviewSequences.has(event.sequence) : event.sequence > through)) {
         sequences.push(event.sequence);
         break;
       }

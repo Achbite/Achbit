@@ -6,14 +6,13 @@ import type {
 import type { LoopSnapshot, AgentLoopDeps, LoopResult, LoopCommand, ExpectedToolRecordIdentity } from './loopTypes.js';
 import type { SessionState } from './reducer.js';
 import {
-  runRuntimeSnapshot, runWorkspaceContext, providerTurnSettledEvent, failedProviderTurnFacts, orderedProviderCallFacts, hasSettlement, settlementResult,
+  runRuntimeSnapshot, providerTurnSettledEvent, failedProviderTurnFacts, orderedProviderCallFacts, hasSettlement, settlementResult,
   finishingResult, localAgentError,
 } from './loopFacts.js';
-import { reviewInputs } from './reviewInputs.js';
 import { fileAddresses, type FileAddresses } from './fileAddresses.js';
 import { preparePlanReview } from './planReview.js';
 import {
-  approvalNeedsAgentReview, decodeApprovalReview, MAX_APPROVAL_EVIDENCE_ROUNDS, prepareApprovalReview, ApprovalReviewFormatFailure,
+  approvalNeedsAgentReview, approvalReviewInputs, decodeApprovalReview, MAX_APPROVAL_EVIDENCE_ROUNDS, prepareApprovalReview, ApprovalReviewFormatFailure,
 } from './approvalReview.js';
 import { LoopFailure, errorFact } from './loopFailure.js';
 import { consumeTextProvider, consumeProvider } from './loopProvider.js';
@@ -194,9 +193,7 @@ async function acceptToolReply(deps: AgentLoopDeps, requestEvent: ToolRequestEve
       let verdict: ReturnType<typeof decodeApprovalReview> = { decision: 'ask', reason: 'Automatic review did not finish.' };
       const evidenceEvents: SessionEvent[] = [];
       let formatRetried = false;
-      const activePlan = reviewSnapshot.state.activePlanRef;
-      const planRun = reviewSnapshot.state.plans.find(plan => plan.planId === activePlan?.planId && plan.revision === activePlan?.revision)?.runId;
-      const reviewed = new Set(reviewInputs(reviewSnapshot, runId, planRun).map(row => row.messageId));
+      let selection: ReturnType<typeof approvalReviewInputs> | undefined;
       let addresses: FileAddresses | undefined;
       const reviewScope = createApprovalReviewScope(deps, approvalId, baseline, signal);
       try {
@@ -207,12 +204,14 @@ async function acceptToolReply(deps: AgentLoopDeps, requestEvent: ToolRequestEve
           let review: ReturnType<typeof prepareApprovalReview> | undefined;
           try {
             reviewScope.signal.throwIfAborted();
-            if (!addresses || evidenceEvents.length) addresses = await fileAddresses({
-              sessionId: reviewSnapshot.state.sessionId, runId, runtime, events: [...reviewSnapshot.events, ...evidenceEvents],
-              ...runWorkspaceContext(reviewSnapshot, runId), resolveAttachmentLocations: deps.composition.runPreparation.resolveAttachmentLocations,
-            }, reviewScope.signal, reviewed);
+            selection ??= approvalReviewInputs(reviewSnapshot, runId);
+            if (!formatRetried) addresses = await fileAddresses({
+              sessionId: reviewSnapshot.state.sessionId, runId, runtime,
+              events: evidenceEvents.length ? [...reviewSnapshot.events, ...evidenceEvents] : reviewSnapshot.events,
+              ...selection.workspaces, resolveAttachmentLocations: deps.composition.runPreparation.resolveAttachmentLocations,
+            }, reviewScope.signal, selection.sequences);
             review = prepareApprovalReview(reviewSnapshot, runtime, pending, reviewRequestId, formatRetried, evidenceEvents,
-              round >= MAX_APPROVAL_EVIDENCE_ROUNDS, addresses);
+              round >= MAX_APPROVAL_EVIDENCE_ROUNDS, addresses, selection);
             await commit({ type: 'context.composed', sessionId: snapshot.state.sessionId, runId, payload: review.receipt });
             let summary: string;
             if (review.request.tools.length) {
