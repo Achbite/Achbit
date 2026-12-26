@@ -1,10 +1,11 @@
+import { useFilePathHint } from './useFilePathHint';
 import type { CodeDiffView } from './codeDiffView';
 import { whenPreviewVisible } from './visibleImageReads';
 import { useSettingsStore } from '../../state/settingsStore';
 import { Button, DisclosureSummary, IconButton, NativeSelect } from '../../ui-components';
 import { localizedError, t } from '../../i18n';
 import { useUiLanguage } from '../../useUiLanguage';
-import { requestReader } from './readerState';
+import { changedFileTarget, requestReader } from './readerState';
 import { resourceFilename } from './resourceLinks';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -25,6 +26,7 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
   const language = useUiLanguage();
   const { readChange } = useConversationHost();
   const sessionId = useConversationSessionId();
+  const fileHint = useFilePathHint(sessionId);
   const identity = useUiOwner('conversation.changes', undefined, { sessionId, groupId: activities[0]?.activityId });
   const [expanded, setExpanded] = useConversationRowState('file-changes:expanded', !compact);
   const [showAll, setShowAll] = useConversationRowState('file-changes:show-all', false);
@@ -104,14 +106,16 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
   </section>;
   const entries = displayed.map((file) => {
     const statistic = counts.get(file.key);
+    const link = fileHint(file.changes.at(-1)!.change.workspaceId, file.path);
     const name = resourceFilename(file.path);
     const directory = file.path.slice(0, file.path.length - name.length);
     return <div className="conversation-change-row" key={file.key}>
-      <button {...identity.action('open-file', 'click', { fileKey: file.key })} type="button" className="conversation-change-file" title={file.path} onClick={() => requestReader(sessionId, { kind: 'diff', file })}>
-        {compact ? <span>{name}</span> : <span className="conversation-change-path"><span>{directory}</span><span>{name}</span></span>}
+      <button {...identity.action('open-file', 'click', { fileKey: file.key })} type="button" className="conversation-change-file" {...link.button} onClick={() => requestReader(sessionId, { kind: 'diff', file })}>
+        {compact ? <span {...link.name}>{name}</span> : <span className="conversation-change-path"><span>{directory}</span><span {...link.name}>{name}</span></span>}
         {statistic?.kind === 'text' && <DiffCounts counts={statistic.counts} />}
         {statistic?.kind === 'binary' && <small>{t(language, 'changes.binary')}</small>}
       </button>
+      {link.hint}
     </div>;
   });
   return <section ref={rootRef} className={`conversation-changes${compact ? ' conversation-changes--compact' : ' conversation-changes--round'}${open ? ' is-expanded' : ''}`}
@@ -173,11 +177,12 @@ function InlineFileChange({ sessionId, groupId, file }: { sessionId: string; gro
     return () => controller.abort();
   }, [readChange, sessionId, file.key, revision]);
   const latest = file.changes.at(-1)!.change;
+  const link = useFilePathHint(sessionId)(latest.workspaceId, file.path);
   return <div className="conversation-change-row">
-    <button {...identity.action('open-file', 'click')} type="button" className="conversation-change-file" title={file.path} onClick={() => requestReader(sessionId,
-      latest.after.exists ? { kind: 'workspace', workspaceId: latest.workspaceId, logicalPath: file.path } : { kind: 'diff', file })}>
-      <span>{resourceFilename(file.path)}</span>{state.preview && <DiffCounts counts={state.preview.counts} />}
+    <button {...identity.action('open-file', 'click')} type="button" className="conversation-change-file" {...link.button} onClick={() => requestReader(sessionId, changedFileTarget(file))}>
+      <span {...link.name}>{resourceFilename(file.path)}</span>{state.preview && <DiffCounts counts={state.preview.counts} />}
     </button>
+    {link.hint}
     {state.error ? <p className="conversation-inline-notice" role="alert" title={state.error}>{localizedError(language, state.error)}</p>
       : state.binary ? <p className="conversation-inline-notice">{t(language, 'changes.binaryDescription')}</p>
       : !state.preview ? <p className="conversation-inline-notice" role="status">{t(language, 'changes.loading')}</p>

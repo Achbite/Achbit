@@ -2,6 +2,7 @@ import { MarkdownContent } from '../../src/components/local-agent/BufferedMarkdo
 import readme from '../../../../README.md?raw';
 import development from '../../../../docs/development.md?raw';
 import React from 'react';
+import { fileHintSession } from './fileHintSession';
 import { changeOverlaySession } from './changeOverlaySession';
 import { BrowserChrome } from '../../src/components/local-agent/BrowserChrome';
 import { measureBrowserSurface } from '../../src/components/local-agent/nativeBrowserLayout';
@@ -184,6 +185,7 @@ saveViewState('file-tree', false);
 const base = projectSession(emptySessionState(sessionId));
 useLocalAgentStore.setState({ sessionId, runtimeReady: true, profileRead: { phase: 'ready' },
   projection: artifactCase ? artifactOpeningSession(base, host, artifactCase)
+    : new URLSearchParams(location.search).has('fileHints') ? fileHintSession(base, host)
     : overlayCase ? changeOverlaySession(base, host) : base });
 if (paneMotion) {
   const date = '2026-12-11T00:00:00Z';

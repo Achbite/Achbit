@@ -68,12 +68,9 @@ pub(crate) async fn conversation_resource_read(
         // knows whether a storage location is a user-facing file address.
         if let Some(id) = resource.workspace_id.as_deref() {
             let gui = state.gui.lock().expect("gui state lock");
-            if gui
-                .conversation_catalog
-                .workspace(id)
-                .is_some_and(|w| w.owner_session_id.is_some() && !w.session_workdir)
-            {
-                result["privateSnapshot"] = json!(true);
+            if let Some(workspace) = gui.conversation_catalog.workspace(id) {
+                result["privateSnapshot"] =
+                    json!(workspace.owner_session_id.is_some() && !workspace.session_workdir);
             }
         }
         return ApiResponse::ok(result).into_response();

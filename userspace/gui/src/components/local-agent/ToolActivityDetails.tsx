@@ -1,3 +1,4 @@
+import { useFilePathHint } from './useFilePathHint';
 import { sandboxProgramReport } from '@achbit/protocol';
 import { deferredShell } from '../../services/desktopHistory';
 import { useHistoryDetail } from './useHistoryDetail';
@@ -20,7 +21,7 @@ import { FileChanges } from './FileChanges';
 import { FileReadPreview } from './FileReadPreview';
 import { changedFiles } from './fileChangeSummary';
 import { useConversationSessionId } from './ConversationSessionScope';
-import { requestReader } from './readerState';
+import { changedFileTarget, requestReader } from './readerState';
 import { resourceFilename } from './resourceLinks';
 import { useConversationRowState } from './ConversationVirtualRow';
 import { ComputerActivity, computerActivitySummary } from './ComputerActivity';
@@ -278,6 +279,10 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
   const readFile = activity.status === 'completed' && tool?.operation === 'fs.read'
     ? resources.find(resource => resource.kind === 'workspacePath' && resource.workspaceId && resource.logicalPath) : undefined;
   const filePath = file?.path ?? readFile?.logicalPath;
+  const hintPath = readFile && /^(?:[a-z]:[\\/]|[\\/])/iu.test(readFile.label)
+    && !readFile.workspaceId?.startsWith('input-workspace-') ? readFile.label : filePath;
+  const fileHint = useFilePathHint(sessionId);
+  const link = hintPath && sessionId ? fileHint(readFile?.workspaceId ?? file!.changes.at(-1)!.change.workspaceId, hintPath) : undefined;
   const toggleExpanded = (event: React.MouseEvent<HTMLButtonElement>) => {
     onExpand(event.currentTarget);
     setExpanded(!expanded);
@@ -362,7 +367,7 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
             {receiptOnly?.truncated && <span>{t(language, 'agent.tool.shell.truncated')}</span>}
           </div>}
           <FileChanges activities={activities} inlineDiff />
-          {readFile && sessionId && <FileReadPreview sessionId={sessionId} workspaceId={readFile.workspaceId!} path={readFile.logicalPath!} language={language} />}
+          {readFile && sessionId && <FileReadPreview sessionId={sessionId} workspaceId={readFile.workspaceId!} path={readFile.logicalPath!} hintPath={hintPath} language={language} />}
           {!filePath && metadata}
           {activity.interruption && <p role="status">{activity.interruption.message}</p>}
           {activity.notExecuted && <p role="status">{notExecutedStatus(activity, language)}</p>}
@@ -413,20 +418,18 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
   </>;
   return (
     <div className={`local-agent__tool-entry local-agent__tool-entry--${activity.status}${command ? ' local-agent__tool-entry--shell' : ''}`}>
-      <UiRegion slot="activity.summary">{filePath && sessionId ? <div className="local-agent__tool-file-heading">
-        <button {...identity.action('open-file', 'click')} type="button" className="local-agent__tool-entry-heading local-agent__tool-file-link" title={filePath} onClick={() => {
+      <UiRegion slot="activity.summary">{link && filePath && sessionId ? <div className="local-agent__tool-file-heading">
+        <button {...identity.action('open-file', 'click')} type="button" className="local-agent__tool-entry-heading local-agent__tool-file-link" {...link.button} onClick={() => {
           if (readFile) {
             requestReader(sessionId, { kind: 'workspace', workspaceId: readFile.workspaceId!, logicalPath: filePath });
             return;
           }
-          const latest = file!.changes.at(-1)!.change;
-          requestReader(sessionId, latest.after.exists
-            ? { kind: 'workspace', workspaceId: latest.workspaceId, logicalPath: filePath }
-            : { kind: 'diff', file: file! });
+          requestReader(sessionId, changedFileTarget(file!));
         }}>
           <span className="local-agent__tool-entry-icon"><AchbitShellIcon name={readFile ? 'artifact' : 'compose'} /></span>
-          <strong>{t(language, readFile ? 'agent.tool.activity.readPath' : tool?.operation === 'fs.delete' ? 'agent.tool.activity.deletedPath' : 'agent.tool.activity.editedPath', { path: '' })}<span>{resourceFilename(filePath)}</span></strong>
+          <strong>{t(language, readFile ? 'agent.tool.activity.readPath' : tool?.operation === 'fs.delete' ? 'agent.tool.activity.deletedPath' : 'agent.tool.activity.editedPath', { path: '' })}<span {...link.name}>{resourceFilename(filePath)}</span></strong>
         </button>
+        {link.hint}
         <button {...identity.action('toggle', 'click')} type="button" className="local-agent__tool-entry-heading" data-conversation-disclosure={`tool:${activity.activityId}`} aria-label={toolActivitySummary(activity, language)} aria-expanded={expanded} onClick={toggleExpanded}>
           <span className="local-agent__tool-entry-chevron" aria-hidden="true"><AchbitShellIcon name="chevronRight" /></span>
         </button>

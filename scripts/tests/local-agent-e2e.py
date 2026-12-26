@@ -1327,6 +1327,11 @@ def main() -> None:
                                        method="POST", body={**original_query, "format": "path"})
             fixture.require(located.get("kind") == "file" and Path(located["path"]).samefile(attachment_file),
                             "Session 文件引用没有定位到外部原文件")
+            fixture.require(located.get("privateSnapshot") is False, "未明确标识外部原文件路径")
+            snapshot = fixture.api_json(daemon_two.base_url, resource_endpoint, token=daemon_two.token,
+                                        method="POST", body={"workspaceId": reference["workspaceId"],
+                                                             "logicalPath": reference["logicalPath"], "format": "path"})
+            fixture.require(snapshot.get("privateSnapshot") is True, "长文本托管副本未标记为私有快照")
             original_read = fixture.api_json(daemon_two.base_url, resource_endpoint, token=daemon_two.token,
                                             method="POST", body=original_query)
             fixture.require(original_read["content"] == ATTACHMENT_CONTENT, "重启后无法通过原引用读取附件原文")

@@ -12,6 +12,7 @@ import { checkWorkbenchScrollbarOwners } from './scrollbar-separator-check.mjs';
 import { checkNavigationRail, checkSidebarMode } from './navigation-rail-check.mjs';
 import { checkTextReview } from './text-review-check.mjs';
 import { checkReadingRail } from './reading-rail-check.mjs';
+import { checkFilePaths } from './file-paths-check.mjs';
 import { checkWorkbenchEdges } from './workbench-edges-check.mjs';
 import { checkComposerAccessories, checkSettingsFill } from './composer-accessories-check.mjs';
 import { checkCollaborationEditors } from './collaboration-editor-check.mjs';
@@ -341,6 +342,8 @@ try {
     await checkReaderSplit(controls);
   } else if (process.argv.includes('--display-plugins')) {
     await checkDisplayPlugins(controls);
+  } else if (process.argv.includes('--file-paths')) {
+    await checkFilePaths(controls);
   } else if (process.argv.includes('--workbench-edges')) {
     await checkWorkbenchEdges({ ...controls, type });
   } else if (process.argv.includes('--scrollbars')) {

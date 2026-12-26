@@ -15,6 +15,16 @@ export type ReaderTarget = ReaderFileTarget | ({ kind: 'diff'; file: ChangedFile
   | { kind: 'artifact'; artifact: ArtifactProjection; interactive?: boolean }
   | AgentReaderTarget) & { sourceSessionId?: string }
   | { kind: 'browser'; previewId?: string; url?: string; filePath?: string; selfPreview?: boolean };
+export function changedFileTarget(file: ChangedFile): ReaderTarget {
+  const {change, recordId, index} = file.changes.at(-1)!;
+  if (!change.after.exists) return {kind: 'diff', file};
+  // An absolute change is reopened through its receipt and today's access checks.
+  if (/^(?:[a-z]:[\\/]|[\\/])/iu.test(file.path)) {
+    return {kind: 'resource', name: file.path.split(/[\\/]/u).at(-1)!, resource: { change: { recordId, index }, logicalPath: '' }};
+  }
+  return {kind: 'workspace', workspaceId: change.workspaceId, logicalPath: file.path};
+}
+
 export type ResolvedReaderTarget = Exclude<ReaderTarget, { kind: 'browser' }>
   | (Extract<ReaderTarget, { kind: 'browser' }> & { previewId: string });
 export interface ReaderLocation {

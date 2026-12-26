@@ -1,3 +1,4 @@
+import { useFilePathHint } from './useFilePathHint';
 import { useEffect, useState } from 'react';
 import type { ConversationResourceReadResult } from '../../services/localAgentApi';
 import { t, type UiLanguage } from '../../i18n';
@@ -6,9 +7,10 @@ import { requestReader } from './readerState';
 import { resourceFilename } from './resourceLinks';
 
 /** Same workspace resource as the Reader; label it as current content, not a historical tool snapshot. */
-export function FileReadPreview({ sessionId, workspaceId, path, language }: {
-  sessionId: string; workspaceId: string; path: string; language: UiLanguage;
+export function FileReadPreview({ sessionId, workspaceId, path, hintPath, language }: {
+  sessionId: string; workspaceId: string; path: string; hintPath?: string; language: UiLanguage;
 }) {
+  const link = useFilePathHint(sessionId)(workspaceId, hintPath ?? path);
   const { resources } = useConversationHost();
   const [state, setState] = useState<{ result?: ConversationResourceReadResult; error?: string }>({});
   useEffect(() => {
@@ -21,10 +23,11 @@ export function FileReadPreview({ sessionId, workspaceId, path, language }: {
   }, [resources, sessionId, workspaceId, path]);
   return <section className="conversation-changes conversation-changes--inline">
     <div className="conversation-change-row">
-      <button type="button" className="conversation-change-file" title={path}
+      <button type="button" className="conversation-change-file" {...link.button}
         onClick={() => requestReader(sessionId, { kind: 'workspace', workspaceId, logicalPath: path })}>
-        <span>{resourceFilename(path)}</span><small>{t(language, 'preview.current')}</small>
+        <span {...link.name}>{resourceFilename(path)}</span><small>{t(language, 'preview.current')}</small>
       </button>
+      {link.hint}
       {state.error ? <p className="conversation-inline-notice" role="alert">{state.error}</p>
         : !state.result ? <p className="conversation-inline-notice" role="status">{t(language, 'preview.reading')}</p>
         : <>
