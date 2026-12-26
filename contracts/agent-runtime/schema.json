@@ -297,6 +297,7 @@
         "diagnostics": {"$ref": "#/$defs/ErrorDiagnostics"}
       }
     },
+    "MessageFilesystemReferences": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/FilesystemReference"}},
     "FilesystemReference": {
       "oneOf": [
         {
@@ -1836,7 +1837,7 @@
         "assignmentTaskId": {"$ref": "#/$defs/Id"},
         "role": {"enum": ["user", "assistant", "tool", "system"]},
         "content": {"type": "string"},
-        "filesystemReferences": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/FilesystemReference"}},
+        "filesystemReferences": {"$ref": "#/$defs/MessageFilesystemReferences"},
         "pluginSelections": {"type": "array", "items": {"$ref": "#/$defs/PluginSelectionInput"}},
         "providerRequestId": {"$ref": "#/$defs/Id"},
         "guidanceReferences": {"type": "array", "items": {"$ref": "#/$defs/GuidanceReference"}}
@@ -2087,7 +2088,7 @@
         "role": {"enum": ["user", "assistant", "tool", "system"]},
         "content": {"type": "string"},
         "displayContent": {"type": "string"},
-        "filesystemReferences": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/FilesystemReference"}},
+        "filesystemReferences": {"$ref": "#/$defs/MessageFilesystemReferences"},
         "pluginSelections": {"type": "array", "items": {"$ref": "#/$defs/PluginSelectionInput"}},
         "feedback": {"enum": ["up", "down", null]},
         "sequence": {"type": "integer", "minimum": 1},
@@ -2197,7 +2198,7 @@
                 "sessionId": {"$ref": "#/$defs/Id"},
                 "text": {"type": "string"},
                 "profileId": {"$ref": "#/$defs/Id"},
-                "filesystemReferences": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/FilesystemReference"}},
+                "filesystemReferences": {"$ref": "#/$defs/MessageFilesystemReferences"},
                 "pluginSelections": {"type": "array", "items": {"$ref": "#/$defs/PluginSelectionInput"}},
                 "reasoningEffortOverride": {"oneOf": [{"type": "null"}, {"enum": ["low", "medium", "high", "xhigh", "max"]}]},
                 "guidanceReferences": {"type": "array", "items": {"$ref": "#/$defs/GuidanceReference"}},
@@ -2230,7 +2231,7 @@
                 "sessionId": {"$ref": "#/$defs/Id"},
                 "task": {"type": "string", "minLength": 1},
                 "profileId": {"$ref": "#/$defs/Id"},
-                "filesystemReferences": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/FilesystemReference"}},
+                "filesystemReferences": {"$ref": "#/$defs/MessageFilesystemReferences"},
                 "pluginSelections": {"type": "array", "items": {"$ref": "#/$defs/PluginSelectionInput"}},
                 "reasoningEffortOverride": {"oneOf": [{"type": "null"}, {"enum": ["low", "medium", "high", "xhigh", "max"]}]},
                 "guidanceReferences": {"type": "array", "items": {"$ref": "#/$defs/GuidanceReference"}},
@@ -2296,6 +2297,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["schemaVersion", "type", "commandId", "sessionId", "runId", "callId", "approvalId", "decision"],
+          "dependentSchemas": {"authorizationScope": {"properties": {"decision": {"const": "allow"}}}},
           "properties": {
             "schemaVersion": {"const": "achbit.command.v3"},
             "type": {"const": "approval.respond"},
@@ -2415,7 +2417,7 @@
             "commandId": {"$ref": "#/$defs/Id"},
             "sessionId": {"$ref": "#/$defs/Id"},
             "messageId": {"$ref": "#/$defs/Id"},
-            "expectedRevision": {"type": "integer", "minimum": 0},
+            "expectedRevision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
             "text": {"$ref": "#/$defs/Id"},
             "hostBinding": {
               "type": "object",
@@ -2951,7 +2953,7 @@
                   "commandId": {"$ref": "#/$defs/Id"},
                   "messageId": {"$ref": "#/$defs/Id"},
                   "text": {"type": "string"},
-                  "filesystemReferences": {"type": "array", "items": {"$ref": "#/$defs/FilesystemReference"}},
+                  "filesystemReferences": {"$ref": "#/$defs/MessageFilesystemReferences"},
                   "pluginSelections": {"type": "array", "items": {"$ref": "#/$defs/PluginSelectionInput"}},
                   "guidanceReferences": {"type": "array", "items": {"$ref": "#/$defs/GuidanceReference"}}
                 }
@@ -3271,6 +3273,7 @@
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["approvalId", "commandId", "decision", "authorityId"],
+                "dependentSchemas": {"authorizationScope": {"properties": {"decision": {"const": "allow"}}}},
                 "properties": {
                   "approvalId": {"$ref": "#/$defs/Id"},
                   "commandId": {"$ref": "#/$defs/Id"},
@@ -4457,6 +4460,10 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["inputTokens", "outputTokens", "contextWindowTokens"],
+      "dependentRequired": {
+        "cacheReadInputTokens": ["cacheMissInputTokens"],
+        "cacheMissInputTokens": ["cacheReadInputTokens"]
+      },
       "properties": {
         "inputTokens": {"type": "integer", "minimum": 0},
         "outputTokens": {"type": "integer", "minimum": 0},
@@ -4831,12 +4838,7 @@
         "text": {
           "type": "string"
         },
-        "filesystemReferences": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/FilesystemReference"
-          }
-        },
+        "filesystemReferences": {"$ref": "#/$defs/MessageFilesystemReferences"},
         "pluginSelections": {
           "type": "array",
           "items": {
@@ -4989,6 +4991,10 @@
     "HostShellReceipt": {
       "type": "object", "additionalProperties": false,
       "required": ["executionScope", "commandOutcome", "tempCleanup"],
+      "dependentSchemas": {
+        "cleanupOsError": {"properties": {"tempCleanup": {"const": "failed"}}},
+        "secondaryError": {"properties": {"tempCleanup": {"const": "failed"}}}
+      },
       "properties": {
         "executionScope": {"const": "host"}, "commandOutcome": {"enum": ["exited", "timedOut", "cancelled", "unknown"]},
         "exitCode": {"type": ["integer", "null"]}, "durationMs": {"type": "integer", "minimum": 0},

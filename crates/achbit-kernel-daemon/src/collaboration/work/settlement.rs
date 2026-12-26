@@ -90,6 +90,30 @@ pub(in crate::collaboration) fn reject_launch(
     finish(db, project_id, task, attempt.clone(), "failed", reason)
 }
 
+/// A managed job that failed preflight was never claimed by an external worker.
+pub(super) fn reject_external_launch(
+    db: &Connection,
+    project_id: &str,
+    task: &Value,
+    reason: &str,
+) -> R<()> {
+    let attempt = current_attempt(task)?;
+    let registration = &attempt["registration"];
+    if task["status"] != "queued"
+        || attempt["status"] != "queued"
+        || req(registration, "kind")? == "native"
+        || opt(registration, "launchMode").unwrap_or("managed") != "managed"
+    {
+        return fail("No queued managed external launch");
+    }
+    finish(db, project_id, task, attempt.clone(), "failed", reason).map_err(|error| {
+        Failure(format!(
+            "Failed to record external launch rejection ({reason}): {error}"
+        ))
+    })?;
+    Ok(())
+}
+
 fn finish(
     db: &Connection,
     project_id: &str,

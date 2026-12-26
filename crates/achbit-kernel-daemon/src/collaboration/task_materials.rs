@@ -67,25 +67,45 @@ pub(super) fn references(db: &Connection, p: &str, task: &Value) -> R<Vec<Value>
     Ok(Vec::new())
 }
 
-pub(super) fn external_paths(db: &Connection, p: &str, task: &Value) -> R<Vec<(Value, PathBuf)>> {
+#[derive(Debug)]
+pub(super) enum ExternalPathError {
+    Unavailable(Failure),
+    Storage(Failure),
+}
+
+pub(super) fn external_paths(
+    db: &Connection,
+    p: &str,
+    task: &Value,
+) -> Result<Vec<(Value, PathBuf)>, ExternalPathError> {
+    use ExternalPathError::{Storage, Unavailable};
+
     let mut paths = Vec::new();
-    for item in references(db, p, task)? {
-        let base: String = db.query_row(
-            "SELECT canonical_root FROM workspaces WHERE workspace_id=?",
-            [id(&item, "workspaceId")?],
-            |r| r.get(0),
-        )?;
-        let base = PathBuf::from(base)
-            .canonicalize()
-            .map_err(|e| Failure(e.to_string()))?;
-        let path = base
-            .join(req(&item, "logicalPath")?)
-            .canonicalize()
-            .map_err(|e| Failure(e.to_string()))?;
-        if !path.starts_with(&base) {
-            return fail("Attached resource moved outside its registered location");
-        }
+    for item in references(db, p, task).map_err(Storage)? {
+        let base: String = db
+            .query_row(
+                "SELECT canonical_root FROM workspaces WHERE workspace_id=?",
+                [id(&item, "workspaceId").map_err(Unavailable)?],
+                |r| r.get(0),
+            )
+            .map_err(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => Unavailable(error.into()),
+                _ => Storage(error.into()),
+            })?;
+        let path = resolve_external_path(&item, PathBuf::from(base)).map_err(Unavailable)?;
         paths.push((item, path));
     }
     Ok(paths)
+}
+
+fn resolve_external_path(item: &Value, base: PathBuf) -> R<PathBuf> {
+    let base = base.canonicalize().map_err(|e| Failure(e.to_string()))?;
+    let path = base
+        .join(req(item, "logicalPath")?)
+        .canonicalize()
+        .map_err(|e| Failure(e.to_string()))?;
+    if !path.starts_with(&base) {
+        return fail("Attached resource moved outside its registered location");
+    }
+    Ok(path)
 }

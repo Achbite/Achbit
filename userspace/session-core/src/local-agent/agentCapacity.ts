@@ -1,6 +1,7 @@
 import { DELEGATED_APPROVAL_PRESET } from '@achbit/protocol';
 import type { JsonObject, NewSessionEvent, RunSettlement, SessionEvent, UserSettings } from '@achbit/protocol';
 import { LoopFailure } from './loopFailure.js';
+import { AgentTaskStartUnknown } from './agentTaskStart.js';
 
 export type CapacityResource = 'concurrentTasks' | 'openMembers' | 'callsThisRun';
 type Need = { resource: CapacityResource; used: number; limit: number; requested: number };
@@ -8,15 +9,8 @@ export type CapacityQuote = { ownerSessionId: string; ownerRunId: string; needs:
 export type CapacityGrant = { sessionId: string; runId: string; callId: string; quote: CapacityQuote; source: 'user' | 'agent' };
 export type CapacityCall = Extract<SessionEvent, { type: 'agent.control.completed' }>;
 export type CapacityTicket = { approvalId: string; afterSequence: number; quote: CapacityQuote; reviewRequestId?: string };
-export type CapacityReservation = Extract<SessionEvent, { type: 'agent.task.created' }>;
-// This key crosses the parent reservation and child input journals. Recovery reads it; it never resubmits it.
-export const capacityInputId = (taskId: string) => `agent-input:${taskId}`;
-export class CapacityStartUnknown extends LoopFailure {
-  constructor(readonly taskId: string, cause: unknown) {
-    const detail = cause instanceof Error ? cause.message : String(cause);
-    super('agent_capacity_start_indeterminate', `Cannot verify child startup for ${taskId}: ${detail}. The assignment was not repeated.`);
-    this.cause = cause;
-  }
+export class CapacityStartUnknown extends AgentTaskStartUnknown {
+  constructor(taskId: string, cause: unknown) { super(taskId, cause, 'agent_capacity_start_indeterminate'); }
 }
 export type CapacitySettlement = Extract<SessionEvent, { type: 'agent.capacity.settled' }>;
 

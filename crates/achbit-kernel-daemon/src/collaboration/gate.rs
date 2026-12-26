@@ -310,12 +310,8 @@ pub(super) fn hold(
     let sender = id(payload, "from")?;
     let reviewer = id(&route, "reviewerId")?;
     let title = format!("Review {kind}");
-    let work = work::create(db, p, reviewer, &title, Some(sender), &[])?;
-    let tid = id(&work, "id")?;
     let source = json!({"messageId":message,"requestedBy":sender});
-    db.execute("UPDATE collab_tasks SET data=json_set(data,'$.opinionFor',json(?),'$.userRequest',json(?)) WHERE project=? AND id=?",
-        params![source.to_string(),origin.to_string(),p,tid])?;
-    db.execute("UPDATE collab_attempts SET data=json_set(data,'$.dutyReadOnly',json('true')) WHERE project=? AND task=?",params![p,tid])?;
+    let tid = opinion::create_task(db, p, reviewer, &title, &source, &origin)?;
     row["taskId"] = json!(tid);
     db.execute(
         "UPDATE collab_message_reviews SET task=?,data=? WHERE project=? AND id=?",

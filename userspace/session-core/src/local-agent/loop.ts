@@ -23,7 +23,8 @@ import { modelContextEvents } from './modelContext.js';
 import { stageForRequest } from './sessionCapabilities.js';
 import { coordinatorAudience, usesProjectInbox } from './sessionMode.js';
 import { consumeProvider } from './loopProvider.js';
-import { capacityTicket, CapacityStartUnknown } from './agentCapacity.js';
+import { capacityTicket } from './agentCapacity.js';
+import { AgentTaskStartUnknown } from './agentTaskStart.js';
 import { TruncatedToolOutput } from './truncatedOutput.js';
 import { finishPluginActivation, interruptedActivation } from './pluginActivation.js';
 export type { LoopSnapshot } from './loopTypes.js';
@@ -344,7 +345,7 @@ export async function runAgentLoop(
     ) {
       return { status: 'suspended', runId };
     }
-    const failure: RunSettlement = { outcome: error instanceof CapacityStartUnknown ? 'indeterminate' : 'failed', error: localAgentError(error) };
+    const failure: RunSettlement = { outcome: error instanceof AgentTaskStartUnknown ? 'indeterminate' : 'failed', error: localAgentError(error) };
     if (!hasSettlement(snapshot.events, runId)) {
       await commit({ type: 'run.finishing', sessionId: snapshot.state.sessionId, runId, payload: failure });
     }

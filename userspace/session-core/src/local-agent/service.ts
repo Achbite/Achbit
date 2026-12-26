@@ -25,7 +25,7 @@ import {
 import type { RunLifecycleState } from './runLifecycle.js';
 import { ownOverview } from './transcriptOverview.js';
 import { requiresReadingProjection, selectReadingWindow } from './readingWindow.js';
-import { type CapacityReservation, capacityInputId } from './agentCapacity.js';
+import { type AgentDispatch, childRunForDispatch } from './agentTaskStart.js';
 import { reduceAgentLifecycle } from './agentLifecycle.js';
 import { recipeForMode } from './sessionMode.js';
 
@@ -111,10 +111,16 @@ export class SessionService implements ConversationPort {
   ) {
     this.#archive = new ArchiveReader(journal, this.#lifetime.signal, observation);
     if (agentHost) this.#agents = new AgentManager(agentHost, {
-      withActor: (id, operation, purpose) => purpose === 'stop'
-        ? this.withStopActor(id, operation) : this.withActor(id, operation),
+      withActor: async (id, operation, purpose) => {
+        // Collecting an earlier assignment must never resume a newer run on a cold member.
+        if (purpose === 'stop' || purpose && !this.#actors.has(id)
+          && (await this.#archive.readRunLifecycle(id)).lifecycle.run?.runId !== purpose.collectRunId) {
+          return this.withStopActor(id, operation);
+        }
+        return this.withActor(id, operation);
+      },
       read: id => this.agentManagement(id),
-      readCapacityStart: reservation => this.readCapacityStart(reservation),
+      readTaskStart: dispatch => this.readTaskStart(dispatch),
     }, configurations, loops);
   }
 
@@ -620,27 +626,12 @@ export class SessionService implements ConversationPort {
   }
 
   /** Inspect only the original child after an interrupted reservation. Never open an Actor or submit another input here. */
-  private async readCapacityStart(reservation: CapacityReservation): Promise<string | null> {
-    const { agentSessionId, taskId, createsAgent } = reservation.payload;
+  private async readTaskStart(dispatch: AgentDispatch): Promise<string | null> {
+    const { agentSessionId, createsAgent } = dispatch.reservation.payload;
     let events;
     try { events = await readSessionEvents(this.journal, agentSessionId); }
     catch (error) { if (createsAgent && isMissingSession(error)) return null; throw error; }
-    const first = events[0];
-    const context = first?.type === 'session.created' && first.payload.agentContext;
-    if (!context || createsAgent && (context.parentSessionId !== reservation.sessionId
-      || context.parentRunId !== reservation.runId || context.parentCallId !== reservation.callId)) throw new Error('agent_lineage_mismatch');
-    const commandId = capacityInputId(taskId);
-    const input = events.find(e => e.type === 'input.accepted' && e.payload.commandId === commandId);
-    const starts = events.filter(e => e.type === 'run.started');
-    if (input?.type === 'input.accepted') {
-      const start = starts.find(e => e.payload.inputMessageId === input.payload.messageId);
-      if (start) return start.runId;
-      throw new Error('agent_child_run_missing');
-    }
-    if (events.some(e => e.type === 'input.queued' && e.payload.commandId === commandId) || createsAgent && starts.length) {
-      throw new Error('agent_task_start_identity_mismatch');
-    }
-    return null; // No accepted input with this reservation's identity in the complete child journal.
+    return childRunForDispatch(events, dispatch);
   }
 
   /** Journal-only management reads do not activate Providers, tools or Actors. */

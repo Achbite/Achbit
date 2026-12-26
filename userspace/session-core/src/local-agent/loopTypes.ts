@@ -7,7 +7,8 @@ import type { SessionState } from './reducer.js';
 import type { AgentComposition, RunActivity } from './plugins.js';
 import type { SessionCapabilityManager } from './sessionCapabilities.js';
 import type { AgentSessionRuntime } from './agentManager.js';
-import type { CapacityGrant, CapacityQuote, CapacityReservation } from './agentCapacity.js';
+import type { CapacityGrant, CapacityQuote } from './agentCapacity.js';
+import type { AgentTaskReservation } from './agentTaskStart.js';
 import type { ControlWait } from './sessionWake.js';
 import type {
   SessionControlCall, ArtifactPresentationInput, PlanPublicationDraft, PlanScopeExtension,
@@ -57,7 +58,7 @@ export interface AgentLoopDeps {
   activity?: RunActivity;
   agents?: {
     execute(runId: string, callId: string, operation: AgentOperation, signal: AbortSignal, grant?: CapacityGrant): Promise<JsonObject>;
-    reconcileCapacityStart?(reservation: CapacityReservation): Promise<string | null>;
+    reconcileCapacityStart?(reservation: AgentTaskReservation): Promise<string | null>;
     capacityEvidence?(quote: CapacityQuote): Promise<readonly {content:string}[]>;
     wait: AgentSessionRuntime['wait'];
   };

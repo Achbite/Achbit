@@ -42,6 +42,33 @@ fn delivery(
     Ok((task.clone(), attempt.clone()))
 }
 
+// The opinion inherits the request as evidence. Only the underlying delivery needs a signature.
+pub(super) fn create_task(
+    db: &Connection,
+    p: &str,
+    reviewer: &str,
+    title: &str,
+    source: &Value,
+    origin: &Value,
+) -> R<String> {
+    let task = work::create(
+        db,
+        p,
+        reviewer,
+        title,
+        Some(id(source, "requestedBy")?),
+        &[],
+    )?;
+    let tid = id(&task, "id")?;
+    db.execute(
+        "UPDATE collab_tasks SET data=json_set(data,'$.opinionFor',json(?),'$.userRequest',json(?),
+            '$.requiredForAcceptance',json('false')) WHERE project=? AND id=?",
+        params![source.to_string(), origin.to_string(), p, tid],
+    )?;
+    db.execute("UPDATE collab_attempts SET data=json_set(data,'$.dutyReadOnly',json('true')) WHERE project=? AND task=?",params![p,tid])?;
+    Ok(tid.to_owned())
+}
+
 pub(super) fn request(db: &Connection, p: &str, v: &Value, owner: &Value) -> R<Value> {
     let reviewer = enabled_member(db, p, id(v, "reviewerId")?)?;
     reviewer_allowed(db, owner, &reviewer)?;
@@ -82,18 +109,7 @@ pub(super) fn request(db: &Connection, p: &str, v: &Value, owner: &Value) -> R<V
             .take(130)
             .collect::<String>()
     );
-    let opinion = work::create(
-        db,
-        p,
-        member_id(&reviewer)?,
-        &title,
-        Some(member_id(owner)?),
-        &[],
-    )?;
-    let tid = id(&opinion, "id")?;
-    db.execute("UPDATE collab_tasks SET data=json_set(data,'$.opinionFor',json(?),'$.userRequest',json(?)) WHERE project=? AND id=?",
-        params![source.to_string(),origin.to_string(),p,tid])?;
-    db.execute("UPDATE collab_attempts SET data=json_set(data,'$.dutyReadOnly',json('true')) WHERE project=? AND task=?", params![p,tid])?;
+    let tid = create_task(db, p, member_id(&reviewer)?, &title, &source, &origin)?;
     append(
         db,
         p,
@@ -103,7 +119,7 @@ pub(super) fn request(db: &Connection, p: &str, v: &Value, owner: &Value) -> R<V
         opt(&source, "attemptId"),
         &json!({"opinionTaskId":tid,"reviewerId":reviewer["id"],"source":source}),
     )?;
-    work::task(db, p, tid)
+    work::task(db, p, &tid)
 }
 
 pub(super) fn prompt(db: &Connection, p: &str, opinion: &Value, reviewer: &Value) -> R<String> {

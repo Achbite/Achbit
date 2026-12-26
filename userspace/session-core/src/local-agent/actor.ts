@@ -26,7 +26,9 @@ import { takeQueuedInputs } from './actor/queuedInputs.js';
 import { handleRunInput, handleMessageEdit, handleProviderContinuation } from './actor/runInput.js';
 import { LoopFailure, errorFact } from './loopFailure.js';
 import { reviewInputs } from './reviewInputs.js';
-import { type CapacityReservation, capacityTicket } from './agentCapacity.js';
+import { capacityTicket } from './agentCapacity.js';
+import type { AgentDispatch } from './agentTaskStart.js';
+import type { AgentTaskSummary } from './agentLifecycle.js';
 import { usesProjectInbox, recipeForMode } from './sessionMode.js';
 import { DEFAULT_AGENT_CONFIGURATION } from './agentConfiguration.js';
 import { projectSession, projectTranscriptRun } from './reducer.js';
@@ -242,11 +244,16 @@ export class SessionActor {
     return reviewInputs(snapshot, runId).map(({messageId,content}) => ({messageId,content}));
   }
 
-  async capacityReservation(runId: string, taskId: string): Promise<CapacityReservation | undefined> {
-    const { events } = await this.#journal.loadSnapshot();
+  async taskReservation(runId: string, taskId: string): Promise<AgentDispatch & { task: AgentTaskSummary }> {
+    const { state, events } = await this.#journal.loadSnapshot();
+    const task = state.agentTasks.find(t => t.parentRunId === runId && t.taskId === taskId);
     const reservation = events.find(e => e.type === 'agent.task.created' && e.runId === runId && e.payload.taskId === taskId);
-    if (reservation?.type === 'agent.task.created' && events.some(e => e.type === 'agent.control.completed'
-      && e.runId === runId && e.callId === reservation.callId && capacityTicket(e.payload.result))) return reservation;
+    if (!task || reservation?.type !== 'agent.task.created') throw new Error('agent_task_reservation_missing');
+    const capacity = events.some(e => e.type === 'agent.control.completed'
+      && e.runId === runId && e.callId === reservation.callId && capacityTicket(e.payload.result));
+    const assignedRuns = new Set(state.agentTasks.flatMap(other =>
+      other.agentSessionId === task.agentSessionId && other.taskId !== taskId && other.childRunId ? [other.childRunId] : []));
+    return { task, reservation, capacity, assignedRuns, ownerSessionId: state.agentContext?.ownerSessionId ?? this.sessionId };
   }
 
   async agentRunAccess(runId: string) {
@@ -386,12 +393,17 @@ export class SessionActor {
       if (settled?.type === 'run.settled') {
         if (settled.payload.outcome !== 'completed') return structuredClone(settled.payload);
         const finalMessageId = settled.payload.finalMessageId;
-        const message = snapshot.state.messages.find(item => item.messageId === finalMessageId);
+        const matches = snapshot.state.messages.filter(item => item.messageId === finalMessageId);
+        const message = matches[0];
         if (!message) throw new Error('agent_final_message_missing');
+        if (matches.length !== 1 || message.role !== 'assistant' || message.runId !== runId) {
+          throw new Error('agent_final_message_mismatch');
+        }
         return { ...settled.payload, content: message.content };
       }
       this.assertOperational();
-      if (snapshot.state.run?.status === 'releaseFailed') throw new Error(`agent_child_release_failed:${snapshot.state.terminalError?.message ?? runId}`);
+      if (snapshot.state.run?.runId !== runId) throw new Error('agent_child_run_mismatch');
+      if (snapshot.state.run.status === 'releaseFailed') throw new Error(`agent_child_release_failed:${snapshot.state.terminalError?.message ?? runId}`);
       if (this.#disposed) throw new Error('agent_child_disposed_before_settlement');
       await this.#wakeups.waitForChange(snapshot.state.revision);
     }
@@ -820,7 +832,7 @@ export class SessionActor {
         waitForInput: async (runId, wait, signal) => {
           // Recreate missing child result leases before subscribing to the ordinary
           // inbox. A journal terminal wakes it like any other input, even after reload.
-          this.#agents?.reattach(runId, (await this.#journal.loadSnapshot()).state.agentTasks);
+          await this.#agents?.reattach(runId, (await this.#journal.loadSnapshot()).state.agentTasks);
           if (!hasProcessActivity) return this.waitForInput(runId, signal, undefined, undefined, wait);
           await this.ensureProcesses(runId);
           await this.#processes?.sync();

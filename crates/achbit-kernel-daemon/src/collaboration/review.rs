@@ -158,6 +158,8 @@ fn order_acceptance(db: &Connection, p: &str, origin: &Value) -> R<OrderAcceptan
              WHERE last.project=t.project AND last.task=t.id)
          WHERE t.project=?1 AND t.data->>'$.ownerSessionId'=?2 AND t.data->>'$.userRequest.sessionId'=?2
          AND t.data->>'$.userRequest.messageId' IS ?3 AND t.data->>'$.userRequest.taskId' IS ?4
+         -- Older opinions have a request and a sender but no explicit acceptance flag.
+         AND json_type(t.data,'$.opinionFor') IS NULL
          AND COALESCE(t.data->>'$.requiredForAcceptance',1)=1
          AND (t.data->>'$.requestedBy' IS NOT NULL OR t.id=?4)
          ORDER BY t.rowid")?;

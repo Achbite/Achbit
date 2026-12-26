@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isHostShellReceipt, isManagedProcessSnapshot, isProcessActivity, readHostShellReceipt } from '@achbit/protocol';
+import { assertRuntimeContract } from './support/runtimeContract.mjs';
 import { processResult, toolResultContent } from '../dist/local-agent/modelToolResult.js';
 import { emptySessionState, reduceSession } from '../dist/local-agent/reducer.js';
 
@@ -20,6 +21,7 @@ for (const [code, primary, outcome] of [[0, null, 'exited'], [1, 'powershell_exi
       result, error: {code:source.errorCode, message:'private-cleanup-path'} };
     const record = { ...job, input: {}, preparedEffect: {origin:'coreBuiltin', canonicalInvocation: {arguments: {executionScope:'host'}}}, outcome:'failed', output:result };
     const wanted = readHostShellReceipt(source, result);
+    assertRuntimeContract('HostShellReceipt', wanted);
     assert.equal(wanted.commandOutcome, outcome); assert.equal(wanted.exitCode, code); assert.equal(wanted.tempCleanup, 'failed');
     for (const projection of [JSON.parse(toolResultContent(record, undefined, new Map(), true)),
       ...['start','notification','requested'].map(view => processResult(job, view))]) {
