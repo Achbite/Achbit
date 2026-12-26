@@ -13,11 +13,15 @@ export function changeOverlaySession(base: SessionProjection, host: Conversation
     : ['dto.rs', 'lifecycle.rs', 'local_agent_store.rs', ...Array.from({ length: 50 }, (_, i) => `file-${i + 4}.ts`)];
   const fileChanges = names.map(name => ({ workspaceId: 'fixture', path: settled ? `userspace/gui/src/achbit-gui/${name}` : `src/${name}`, kind: 'modify' as const, before: { exists: true }, after: { exists: true } }));
   const originalRead = host.readChange;
-  host.readChange = (session, record, i, signal) => record === recordId && session === base.sessionId && fileChanges[i]
-    ? names[i].endsWith('.png')
-      ? Promise.reject({ code: 'file_change_binary_content' })
-      : Promise.resolve({ workspaceId: 'fixture', path: fileChanges[i].path, before: `before ${names[i]}\n`, after: `after ${names[i]}\n` })
-    : originalRead(session, record, i, signal);
+  const lastRead = params.has('holdLastChange')
+    ? new Promise<void>(resolve => { Object.assign(window, { releaseLastChange: resolve }); })
+    : undefined;
+  host.readChange = async (session, record, i, signal) => {
+    if (record !== recordId || session !== base.sessionId || !fileChanges[i]) return originalRead(session, record, i, signal);
+    if (names[i].endsWith('.png')) throw { code: 'file_change_binary_content' };
+    if (lastRead && i === names.length - 1) await lastRead;
+    return { workspaceId: 'fixture', path: fileChanges[i].path, before: `before ${names[i]}\n`, after: `after ${names[i]}\n` };
+  };
   const common = { createdAt: '2026-11-26T02:57:00Z', filesystemReferences: [], pluginSelections: [], feedback: null };
   const messages: SessionProjection['messages'] = [
     { ...common, sequence: 1, messageId: 'overlay:question', role: 'user', content: '请检查本轮文件修改。' },

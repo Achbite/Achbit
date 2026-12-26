@@ -34,7 +34,7 @@ export function observeComposerAccessories(dock: HTMLElement, attach?: (dock: HT
       const anchor = dock.querySelector('.conversation-changes-heading')?.getBoundingClientRect();
       for (const p of obstacles) if (p.right > panel.left && p.left < panel.right)
         extra = Math.max(extra, (top - p.top + gap) / scale);
-      // The 34px jump and 28px trigger share a lower edge. Bridge the step to the wider popup.
+      // Keep the pointer path open from the centered trigger to the popup above the pet.
       put('--file-list-bridge', extra + (anchor ? Math.max(0, (anchor.top - dock.getBoundingClientRect().top) / scale) : 0));
       const owner = shell.closest('.local-agent');
       const surface = owner?.querySelector(owner.matches('.local-agent--expanded') ? '.local-agent__reader' : '.local-agent__viewport');

@@ -44,6 +44,7 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
   const listRef = useRef<HTMLDivElement>(null);
   const interaction = useInteractionFocus();
   const [hovered, setHovered] = useState(false);
+  const pointerInside = useRef(false);
   const transient = compact && !inlineDiff;
   const open = expanded || (transient && hovered);
   useViewportBounds(listRef, transient && open && all.length > 0);
@@ -60,10 +61,11 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
     files: Map<string, FileChangeStatistics>; errors: Map<string, string> };
   const [statistics, setStatistics] = useState<Statistics | null>(null);
   const displayed = useMemo(() => displayedChangedFiles(all, open, showAll), [all, open, showAll]);
-  const displayedSignature = useMemo(() => JSON.stringify(displayed.map(file => file.key)), [displayed]);
+  // The running capsule needs a round total even while closed. History reads only disclosed rows.
+  const statisticsFiles = compact ? all : displayed;
   const current = statistics?.sessionId === sessionId && statistics.read === readChange && statistics.signature === signature ? statistics : null;
   useEffect(() => {
-    if (!visible || inlineDiff || !sessionId || !displayed.length) return;
+    if (!visible || inlineDiff || !sessionId || !statisticsFiles.length || current?.files.size === all.length) return;
     const controller = new AbortController();
     const files = new Map<string, FileChangeStatistics>(), errors = new Map(current?.errors);
     if (statistics?.sessionId === sessionId && statistics.read === readChange) {
@@ -75,7 +77,7 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
     const publish = () => setStatistics({ sessionId, read: readChange, signature, revisions, files: new Map(files), errors: new Map(errors) });
     if (!current) publish();
     void (async () => {
-      for (const file of displayed) {
+      for (const file of statisticsFiles) {
         if (files.has(file.key)) continue;
         try {
           files.set(file.key, await readChangeStatistics(readChange, sessionId, file, controller.signal));
@@ -91,7 +93,7 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
       if (!controller.signal.aborted && frame !== null) { cancelAnimationFrame(frame); frame = null; publish(); }
     })();
     return () => { controller.abort(); if (frame !== null) cancelAnimationFrame(frame); };
-  }, [visible, sessionId, signature, displayedSignature, readChange, inlineDiff]);
+  }, [visible, sessionId, signature, compact, displayed.length, readChange, inlineDiff]);
   const counts = current?.files ?? new Map<string, FileChangeStatistics>();
   const binaryCount = [...counts.values()].filter((value) => value.kind === 'binary').length;
   const partial = counts.size > 0 && counts.size < all.length;
@@ -113,8 +115,14 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
     </div>;
   });
   return <section ref={rootRef} className={`conversation-changes${compact ? ' conversation-changes--compact' : ' conversation-changes--round'}${open ? ' is-expanded' : ''}`}
-    onPointerEnter={event => { if (transient && event.pointerType !== 'touch') setHovered(true); }}
+    // A new total or a disappearing jump button can move the capsule under a stationary pointer.
+    onPointerMove={event => {
+      if (!transient || pointerInside.current || event.pointerType === 'touch') return;
+      pointerInside.current = true;
+      setHovered(true);
+    }}
     onPointerLeave={() => {
+      pointerInside.current = false;
       if (!interaction?.keyboard || !rootRef.current?.contains(document.activeElement)) {
         setHovered(false); if (compact && !expanded) setShowAll(false);
       }
@@ -133,7 +141,6 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
           </span>}
         </span>
         {compact && !partial && total && <DiffCounts counts={total} />}
-        {compact && binaryCount > 0 && <small className="conversation-change-binary-count">{t(language, 'changes.binaryCount', { count: binaryCount })}</small>}
         <AchbitShellIcon name="chevronDown" className="conversation-disclosure-chevron" />
       </button>
       {!compact && <Button {...identity.action('review', 'click')} className="conversation-review-changes"

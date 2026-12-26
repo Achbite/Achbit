@@ -27,7 +27,7 @@
 /* Only decision cards reserve a row. All chat surfaces float the buttons over the transcript. */
 .local-agent__composer-shell:not(.local-agent__composer-shell--decision) > .conversation-change-dock {
   position: absolute; inset: auto auto 100% 50%; transform: translateX(-50%);
-  width: min(760px, 100cqi); min-height: 0; padding-block-end: 6px; margin: 0;
+  width: min(760px, 100cqi); min-height: 0; margin: 0;
 }
 /* The existing 16px call strip already separates the controls from the editor. */
 .local-agent__composer-shell:has(.composer-pet) > .conversation-change-dock { padding-block-end: 0; }

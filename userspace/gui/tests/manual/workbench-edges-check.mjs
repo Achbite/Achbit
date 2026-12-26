@@ -85,12 +85,17 @@ export async function checkWorkbenchEdges({ navigate, evaluate, until, frame, cm
   await record('workbench-flush-stacked',{right:r.right,bottom:r.bottom,samples},r.right===530&&r.bottom===760&&samples[0]===samples[1]&&await hit(chip)&&await hit(actor));
   for (const width of [1280, 390]) {
     await metrics(width,820);
-    await navigate('reader-workbench',{changeOverlay:'wide', mixedChanges:'1', language:'zh-CN'});
+    await navigate('reader-workbench',{changeOverlay:'wide', mixedChanges:'1', holdLastChange:'1', language:'zh-CN'});
     await until(`${q(chip)}?.textContent.includes('4')`);
     await click(chip);
-    await until(`${q(list)}?.querySelector('.conversation-diff-counts') && ${q(chip)}.innerText.includes('二进制')`);
+    await until(`${q(list)}?.querySelector('.conversation-diff-counts') && ${q(list)}.querySelector('.conversation-change-file > small')?.innerText === '二进制文件'`);
+    assert.equal(await evaluate(`${q(chip)}.textContent`), '已修改 4 个文件');
+    await evaluate('window.releaseLastChange()');
+    await until(`${q(chip)}.textContent === '已修改 4 个文件+2-2'`);
+    assert.equal(await evaluate(`${q(list)}.querySelectorAll('.conversation-change-file').length`), 3);
     await click(list+' .conversation-change-more');
     await until(`document.querySelectorAll('${list} .conversation-change-file > .conversation-diff-counts').length===2`);
+    assert.equal(await evaluate(`${q(chip)}.textContent`), '已修改 4 个文件+2-2');
     const rows=await evaluate(`[...${q(list)}.querySelectorAll('.conversation-change-file')].map(b=>{
       const stat=b.lastElementChild, text=b.firstElementChild;
       return {label:stat.innerText, right:stat.getBoundingClientRect().right, end:stat.lastElementChild?.getBoundingClientRect().right ?? stat.getBoundingClientRect().right,

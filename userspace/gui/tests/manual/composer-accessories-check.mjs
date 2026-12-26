@@ -63,7 +63,8 @@ export async function checkComposerAccessories({ navigate, evaluate, until, cmd,
   }
   const rowOK=s=>{
     const controls=[s.chip,s.jump,s.toggle].filter(Boolean);
-    return controls.every((c,i)=>c.hit&&c.bottom<=s.editor.top-3&&c.left>=s.body.left&&c.right<=s.body.right
+    return (!s.chip || !s.jump || Math.abs(s.chip.y-s.jump.y)<0.5)
+      && controls.every((c,i)=>c.hit&&c.bottom<=s.editor.top-3&&c.left>=s.body.left&&c.right<=s.body.right
       && !intersects(c,s.pet)&&controls.slice(i+1).every(other=>!intersects(c,other)));
   };
   const tail=async()=>{await click(elements.jump);await until(`!${q(elements.jump)} && ${q(elements.body)}.hasAttribute('data-following-tail') && Math.abs(${q(elements.body)}.scrollHeight-${q(elements.body)}.clientHeight-${q(elements.body)}.scrollTop)<3`);};
@@ -106,6 +107,21 @@ export async function checkComposerAccessories({ navigate, evaluate, until, cmd,
       style.width === '24px' && style.height === '24px' && style.radius === '9px' &&
       style.background === 'rgba(0, 0, 0, 0)' && style.shadow === 'none');
   };
+  // The active round must show net lines before anyone opens the list.
+  await open('wide','off',{language:'zh-CN'});
+  await evaluate('window.setSurfaceFileCount(29)');
+  await until(`${q(elements.chip)}?.textContent.includes('29 个文件')`);
+  const single=await boxes();
+  await back();
+  const pair=await boxes();
+  const border=await evaluate(`getComputedStyle(${q(elements.chip)}).borderTopWidth`);
+  await record('running-change-accessories',{single:single.chip,chip:pair.chip,jump:pair.jump,gap:pair.editor.top-pair.chip.bottom,border},
+    !single.jump && !single.list && !pair.list && rowOK(pair) && Math.abs(single.chip.y-pair.chip.y)<0.5 &&
+    pair.editor.top-Math.max(pair.chip.bottom,pair.jump.bottom)>=10 && border==='1px' && (await buttonStyle(elements.chip)).shadow!=='none');
+  await until(`${q(elements.chip)}.textContent === '已修改 29 个文件+29-29'`);
+  const complete=await boxes();
+  await record('running-change-total',complete.chip,!complete.list && rowOK(complete) && complete.editor.top===single.editor.top);
+  await tail();
   // A draft used to conceal the default-minimized behavior. Start with an empty editor.
   await open('split', 'off', {readerLink: '1'});
   await back();
