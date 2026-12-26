@@ -496,14 +496,31 @@ pub(super) fn validate_message_filesystem_references(
                 "Duplicate filesystem reference or Host workspace catalog mismatch.".to_string(),
             ));
         }
-        let target = resolve_catalog_reference_path(workspace, logical_path)?;
+        let (target, metadata) = crate::host_inspection::inspect_selection(
+            FsPath::new(&workspace.canonical_root),
+            logical_path,
+            logical_path == ".",
+        )
+        .map_err(|error| {
+            use std::io::ErrorKind;
+            let code = match (error.kind(), error.raw_os_error()) {
+                (ErrorKind::PermissionDenied, None) => "conversation_filesystem_reference_escape",
+                (ErrorKind::InvalidInput | ErrorKind::InvalidData, None) => {
+                    "conversation_filesystem_reference_mismatch"
+                }
+                _ => "conversation_filesystem_reference_unavailable",
+            };
+            (
+                code,
+                format!("Host filesystem reference unavailable: {error}"),
+            )
+        })?;
         match kind {
             "directory" => {
                 if object.len() != 5
                     || logical_path != "."
                     || workspace.display_name != display_name
                     || workspace.owner_session_id.is_some()
-                    || !target.is_dir()
                 {
                     return Err((
                         "conversation_filesystem_reference_mismatch",
@@ -524,12 +541,6 @@ pub(super) fn validate_message_filesystem_references(
                     "conversation_filesystem_reference_invalid",
                     "File reference lacks byteLength.".to_string(),
                 ))?;
-                let metadata = target.metadata().map_err(|error| {
-                    (
-                        "conversation_filesystem_reference_unavailable",
-                        format!("Failed to read referenced file metadata: {error}"),
-                    )
-                })?;
                 let pasted = reference.get("source").is_some();
                 if (pasted && reference["source"] != "pastedText")
                     || object.len() != if pasted { 8 } else { 7 }
@@ -541,7 +552,6 @@ pub(super) fn validate_message_filesystem_references(
                     || (pasted
                         && (workspace.owner_session_id.as_deref() != Some(session_id)
                             || workspace.session_workdir))
-                    || !metadata.is_file()
                     || (pasted && metadata.len() != byte_length)
                     || (pasted && workspace.display_name != display_name)
                     || (!pasted
@@ -568,36 +578,6 @@ pub(super) fn validate_message_filesystem_references(
         }
     }
     Ok(())
-}
-
-fn resolve_catalog_reference_path(
-    workspace: &ConversationWorkspaceRecord,
-    logical_path: &str,
-) -> Result<PathBuf, (&'static str, String)> {
-    let canonical_root = fs::canonicalize(&workspace.canonical_root).map_err(|error| {
-        (
-            "conversation_filesystem_reference_unavailable",
-            format!("Host workspace root unavailable: {error}"),
-        )
-    })?;
-    let requested = if logical_path == "." {
-        canonical_root.clone()
-    } else {
-        canonical_root.join(logical_path)
-    };
-    let canonical = fs::canonicalize(requested).map_err(|error| {
-        (
-            "conversation_filesystem_reference_unavailable",
-            format!("Host filesystem reference unavailable: {error}"),
-        )
-    })?;
-    if !canonical.starts_with(&canonical_root) {
-        return Err((
-            "conversation_filesystem_reference_escape",
-            "Filesystem reference escapes the Host workspace root.".to_string(),
-        ));
-    }
-    Ok(canonical)
 }
 
 pub(super) fn command_file_input_media_types(

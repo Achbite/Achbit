@@ -63,7 +63,20 @@ pub(crate) async fn conversation_resource_read(
             }
             .into_response();
         }
-        return ApiResponse::ok(json!({"path":target,"kind":kind})).into_response();
+        let mut result = json!({"path":target,"kind":kind});
+        // Branch snapshots can have ordinary workspace IDs. Only the catalog
+        // knows whether a storage location is a user-facing file address.
+        if let Some(id) = resource.workspace_id.as_deref() {
+            let gui = state.gui.lock().expect("gui state lock");
+            if gui
+                .conversation_catalog
+                .workspace(id)
+                .is_some_and(|w| w.owner_session_id.is_some() && !w.session_workdir)
+            {
+                result["privateSnapshot"] = json!(true);
+            }
+        }
+        return ApiResponse::ok(result).into_response();
     }
     if matches!(body.format, Some(ResourceReadFormat::Document)) {
         if body.start_byte.is_some() {
@@ -391,23 +404,31 @@ pub(crate) async fn resolve_provider_images(
                 // This does not grant tools access to the source file or its parent.
                 workspace.canonical_root.clone()
             };
-            let path = crate::host_inspection::resolve_workspace_read_path(
-                StdPath::new(&root),
-                &image.logical_path,
-            )
-            .map_err(|error| error.message)?;
-            let source = crate::attachment_image::read_source(path).await?;
-            let (media, bytes) =
-                crate::attachment_image::prepare(source, &image.media_type).await?;
             message
                 .image_data
-                .push(crate::local_agent_api::LocalProviderImage {
-                    media_type: media.into(),
-                    base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-                });
+                .push(read_provider_image(&root, image).await?);
         }
     }
     Ok(())
+}
+
+fn provider_attachment_path(root: &str, logical_path: &str) -> Result<std::path::PathBuf, String> {
+    crate::host_inspection::selected_path(StdPath::new(root), logical_path, false)
+        .map_err(|error| format!("Cannot open attachment {logical_path}: {error}"))
+}
+
+pub(super) async fn read_provider_image(
+    root: &str,
+    image: &crate::local_agent_api::LocalProviderImageReference,
+) -> Result<crate::local_agent_api::LocalProviderImage, String> {
+    use base64::Engine;
+    let path = provider_attachment_path(root, &image.logical_path)?;
+    let source = crate::attachment_image::read_source(path).await?;
+    let (media, bytes) = crate::attachment_image::prepare(source, &image.media_type).await?;
+    Ok(crate::local_agent_api::LocalProviderImage {
+        media_type: media.into(),
+        base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
 }
 
 pub(crate) fn resolve_provider_files(
@@ -458,11 +479,7 @@ pub(super) fn read_provider_file(
     if file.media_type != "application/pdf" {
         return Err("Only PDF is supported for native file input.".into());
     }
-    let path = crate::host_inspection::resolve_workspace_read_path(
-        StdPath::new(&workspace.canonical_root),
-        &file.logical_path,
-    )
-    .map_err(|error| error.message)?;
+    let path = provider_attachment_path(&workspace.canonical_root, &file.logical_path)?;
     let (media, bytes) = read_document_resource(&path)?;
     if media != file.media_type {
         return Err("File contents do not match the attachment format.".into());

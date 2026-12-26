@@ -1,4 +1,5 @@
 use super::*;
+use crate::host_inspection::selected_path;
 use achbit_kernel_runtime::executors::WorkspaceWriteTarget;
 use achbit_kernel_runtime::file_access::resolve_path;
 use serde::Serialize;
@@ -129,6 +130,7 @@ impl LocalAgentKernel {
                 .run_workspace_scopes(&request.session_id, &request.run_id, i64::MAX)?;
         let mut selected_reads = Vec::new();
         let mut bindings = Vec::new();
+        let mut attachment = None;
         for id in &request.workspace_bindings {
             let binding = self.resolver.resolve(id)?;
             if binding
@@ -137,11 +139,20 @@ impl LocalAgentKernel {
                 .is_some_and(|owner| owner != request.session_id)
                 || (!working_directories.contains(id) && !binding.access.read_only())
             {
+                if prepared.workspace_id.as_ref() == Some(id) {
+                    // The execution root may already follow a replacement link.
+                    // Verify attachment permissions against the registered root.
+                    attachment = Some((id, binding));
+                }
                 continue;
             }
+            let root = Path::new(&binding.root);
             if matches!(binding.access, WorkspaceAccess::Project) && !formal.contains(id) {
-                // Attaching a directory makes it readable. Formal project roots supply project write policy.
-                selected_reads.push(resolve_path(Path::new(&binding.root)).map_err(file_error)?);
+                if let Ok(directory) = selected_path(root, ".", true) {
+                    selected_reads.push(directory);
+                }
+            } else if binding.access.read_only() && selected_path(root, ".", true).is_err() {
+                continue;
             } else {
                 bindings.push(binding);
             }
@@ -151,33 +162,25 @@ impl LocalAgentKernel {
             selected_reads.push(root.to_owned());
         }
         if prepared.scope == PreparedEffectScope::WorkspaceRead {
-            if let (Some(workspace), Some(root)) = (
-                prepared.workspace_id.as_deref(),
-                prepared.workspace_root.as_deref(),
-            ) {
-                if !bindings.iter().any(|binding| binding.root == root) {
-                    let owner = prepared
-                        .workspace_access
-                        .as_ref()
-                        .and_then(WorkspaceAccess::owner_session_id);
-                    for relative in
-                        self.journal
-                            .attached_read_paths(&request.session_id, workspace, owner)?
-                    {
-                        // The journal accepts "." only for an explicit directory.
-                        if relative == "." {
-                            selected_reads.push(resolve_path(Path::new(root)).map_err(file_error)?);
-                        } else if prepared
+            if let Some((workspace, binding)) = attachment {
+                let root = Path::new(&binding.root);
+                let owner = binding.access.owner_session_id();
+                for relative in
+                    self.journal
+                        .attached_read_paths(&request.session_id, workspace, owner)?
+                {
+                    // The journal accepts "." only for an explicit directory.
+                    let directory = relative == ".";
+                    if !directory
+                        && !prepared
                             .private_resolved_targets
                             .iter()
-                            .any(|target| Path::new(target) == Path::new(root).join(&relative))
-                        {
-                            if let Some(file) =
-                                crate::host_inspection::attached_file(Path::new(root), &relative)
-                            {
-                                selected_reads.push(file);
-                            }
-                        }
+                            .any(|target| Path::new(target) == root.join(&relative))
+                    {
+                        continue;
+                    }
+                    if let Ok(path) = selected_path(root, &relative, directory) {
+                        selected_reads.push(path);
                     }
                 }
             }
@@ -824,6 +827,71 @@ mod tests {
             std::os::unix::fs::symlink("sibling.txt", &selected).unwrap();
             read.input["path"] = json!("sibling.txt");
             assert!(kernel.prepare_tool(&read).unwrap().file_authority_required);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attachment_read_permissions_stay_at_the_registered_root() {
+        for kind in ["file", "directory", "directory-index", "private"] {
+            let resources = resources();
+            let workspace = if kind == "private" {
+                "resource:private"
+            } else {
+                "resource:outside"
+            };
+            let (kernel, mut read, _) = kernel_with_request(
+                resources.clone(),
+                "fs.read",
+                json!({"workspaceId":workspace, "path":"target.txt"}),
+            );
+            read.workspace_bindings.push(workspace.into());
+            if kind == "directory-index" {
+                kernel.journal.append(&json!({"type":"session.directory-index.attached","sessionId":read.session_id,
+                    "payload":{"commandId":"attach","workspaceBinding":{"workspaceId":workspace,"displayName":"outside"}}})).unwrap();
+            } else {
+                let reference = if kind == "directory" {
+                    json!({"referenceId":"ref:dir","workspaceId":workspace,"logicalPath":".","displayName":"outside","kind":"directory"})
+                } else {
+                    json!({"referenceId":"ref:file","workspaceId":workspace,"logicalPath":"target.txt",
+                        "displayName":"target.txt","kind":"file","mediaType":"text/plain","byteLength":8})
+                };
+                if kind == "private" {
+                    kernel
+                        .journal
+                        .create_session("session:source", "Owner", &json!([]), None, None)
+                        .unwrap();
+                    kernel.journal.append(&json!({"type":"message.committed","sessionId":"session:source",
+                        "payload":{"messageId":"msg:original","role":"user","content":"private","filesystemReferences":[reference]}})).unwrap();
+                }
+                kernel.journal.append(&json!({"type":"message.committed","sessionId":read.session_id,
+                    "payload":{"messageId":"msg:read","assignmentTaskId":"task:assigned","role":"user","content":"read","filesystemReferences":[reference]}})).unwrap();
+            }
+            assert!(
+                !kernel.prepare_tool(&read).unwrap().file_authority_required,
+                "{kind}"
+            );
+            let root = resources.0.join("outside");
+            let replacement = resources.0.join("replacement");
+            std::fs::create_dir(&replacement).unwrap();
+            std::fs::write(replacement.join("target.txt"), "not selected").unwrap();
+            std::fs::rename(&root, resources.0.join("original")).unwrap();
+            std::os::unix::fs::symlink(&replacement, &root).unwrap();
+            let effect = kernel.prepare_tool(&read).unwrap();
+            assert!(effect.file_authority_required, "{kind}");
+            assert_eq!(
+                effect.file_requests.read,
+                vec![replacement.join("target.txt")]
+            );
+            assert!(matches!(
+                kernel.admit(&read, &effect).unwrap(),
+                Admission::ApprovalRequired
+            ));
+            read.input = json!({"workspaceId":"workspace:test", "path":"src/target.txt"});
+            assert!(
+                !kernel.prepare_tool(&read).unwrap().file_authority_required,
+                "{kind}"
+            );
         }
     }
 

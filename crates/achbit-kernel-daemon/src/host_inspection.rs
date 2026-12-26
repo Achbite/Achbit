@@ -88,25 +88,61 @@ fn host_home_dir() -> Option<PathBuf> {
         .filter(|path| path.is_dir())
 }
 
-/// A file reference authorizes one ordinary file, never a directory or a
-/// symlink substituted after selection. Catalog roots are canonical at attach.
 pub(crate) fn attached_file(root: &Path, relative: &str) -> Option<PathBuf> {
-    let relative = Path::new(relative);
-    if relative
-        .components()
-        .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    selected_path(root, relative, false).ok()
+}
+
+pub(crate) fn selected_path(
+    root: &Path,
+    relative: &str,
+    directory: bool,
+) -> std::io::Result<PathBuf> {
+    inspect_selection(root, relative, directory).map(|(path, _)| path)
+}
+
+/// Catalog roots are canonical at selection. A file grants only that ordinary
+/// file, and only an explicit directory reference can select the root itself.
+pub(crate) fn inspect_selection(
+    root: &Path,
+    relative: &str,
+    directory: bool,
+) -> std::io::Result<(PathBuf, fs::Metadata)> {
+    use std::io::{Error, ErrorKind};
+    let selected = if directory && relative == "." {
+        root.to_path_buf()
+    } else if !directory
+        && !relative.is_empty()
+        && Path::new(relative)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
     {
-        return None;
+        root.join(relative)
+    } else {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "Invalid attachment path",
+        ));
+    };
+    if selected.canonicalize()? != selected {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "Attachment no longer resolves to its selected location",
+        ));
     }
-    let selected = root.join(relative);
-    (selected.canonicalize().ok()? == selected && selected.is_file()).then_some(selected)
+    let metadata = selected.symlink_metadata()?;
+    if (directory && !metadata.is_dir()) || (!directory && !metadata.is_file()) {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "Attachment type changed after selection",
+        ));
+    }
+    Ok((selected, metadata))
 }
 
 pub(crate) fn resolve_workspace_read_path(
     root: &Path,
     relative: &str,
 ) -> Result<PathBuf, KernelErrorEnvelope> {
-    let relative = relative.trim();
     let relative = if relative.is_empty() { "." } else { relative };
     let path = Path::new(relative);
     if path.is_absolute()
@@ -166,4 +202,23 @@ fn host_error(code: impl Into<String>, message: impl Into<String>) -> KernelErro
         message_key: None,
         args: None,
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn workspace_browse_keeps_whitespace_distinct_from_root_and_siblings() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path().canonicalize().unwrap();
+    assert_eq!(resolve_workspace_read_path(&root, "").unwrap(), root);
+    for name in ["report", "report ", " "] {
+        fs::write(root.join(name), name).unwrap();
+        assert_eq!(
+            resolve_workspace_read_path(&root, name).unwrap(),
+            root.join(name)
+        );
+    }
+    let cause = root.join(" report").canonicalize().unwrap_err();
+    let missing = resolve_workspace_read_path(&root, " report").unwrap_err();
+    assert_eq!(missing.code, "host_inspection_path_not_found");
+    assert!(missing.message.contains(&cause.to_string()));
 }

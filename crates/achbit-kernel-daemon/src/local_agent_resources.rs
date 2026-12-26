@@ -186,6 +186,37 @@ mod tests {
             .unwrap();
         assert!(contents.to_string().contains("Child finding."));
         assert_eq!(contents["sessionId"], "session:child");
+        std::fs::write(path.join(" result.txt"), "Other finding.\n").unwrap();
+        let siblings = resources
+            .read(json!({"sessionId":"session:child", "view":"resources", "resource": reference}))
+            .unwrap();
+        let other = siblings["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["resource"]["logicalPath"] == " result.txt")
+            .unwrap();
+        let contents = resources
+            .read(json!({"sessionId":"session:child", "view":"resources", "resource":other["resource"]}))
+            .unwrap();
+        assert!(contents.to_string().contains("Other finding."));
+        #[cfg(unix)]
+        {
+            let outside = root.0.join("outside");
+            std::fs::write(&outside, "Private.").unwrap();
+            std::os::unix::fs::symlink(outside, path.join("escape")).unwrap();
+            let mut escaped = file.clone();
+            escaped["logicalPath"] = json!("escape");
+            assert_eq!(
+                resources
+                    .read(
+                        json!({"sessionId":"session:child", "view":"resources", "resource":escaped})
+                    )
+                    .unwrap_err()
+                    .code,
+                "host_inspection_path_outside_workspace"
+            );
+        }
         assert_eq!(
             journal.read_events("session:parent", 0).unwrap()[0]["payload"]["workspaceBindings"],
             json!([])
