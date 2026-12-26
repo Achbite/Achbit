@@ -10,6 +10,8 @@ pub(crate) use self::journal::{
 pub(crate) use self::provider::{evidence_reviewer_stream, local_agent_provider_stream};
 #[cfg(test)]
 use self::provider::{validate_local_provider_request, validate_provider_search_binding};
+mod attachment_locations;
+pub(crate) use attachment_locations::local_agent_attachment_locations;
 mod journal;
 mod provider;
 mod runtime_cleanup;

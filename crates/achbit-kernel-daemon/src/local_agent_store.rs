@@ -44,6 +44,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
+pub(crate) use workspace_queries::SelectedFile;
 
 pub(crate) mod branch;
 #[cfg(feature = "debug-control")]

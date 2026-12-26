@@ -196,6 +196,10 @@ pub(crate) fn build_app(state: HostState) -> Router {
             get(local_agent_command_read),
         )
         .route(
+            "/api/local-agent/runtime/attachment-locations",
+            post(local_agent_attachment_locations),
+        )
+        .route(
             "/api/local-agent/runtime/prepare-run",
             post(local_agent_run_runtime_prepare),
         )
