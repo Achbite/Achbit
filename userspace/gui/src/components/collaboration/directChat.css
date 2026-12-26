@@ -1,0 +1,48 @@
+.direct-chat {
+  display: flex;
+  flex-direction: column;
+  width: min(680px, 100%);
+  max-block-size: var(--dlg-h);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-bottom: var(--dlg-pad);
+  gap: 12px;
+  color: var(--ac-foreground);
+  font: 400 var(--ac-font-body)/1.55 var(--ac-font-ui);
+  overflow-wrap: anywhere;
+}
+.direct-chat:has(.direct-chat__reader) { height: min(740px, var(--dlg-h)); }
+.direct-chat > :not(header, .direct-chat__reader) { margin: 0 var(--dlg-pad); }
+.direct-chat > header { flex: none; }
+.direct-chat > header h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.direct-chat :is(select, input[type=text], textarea) {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--ac-border-strong);
+  border-radius: var(--ac-radius-control);
+  background: var(--ac-surface);
+  color: var(--ac-foreground);
+  font: inherit;
+}
+.direct-chat__create { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.direct-chat__create label { display: grid; gap: 5px; font-size: var(--ac-font-label); }
+.direct-chat__create label.direct-chat__confirm { display: flex; align-items: baseline; gap: 8px; }
+.direct-chat__create > button { justify-self: end; }
+.direct-chat > p, .direct-chat__create > p, .direct-chat__reader .member-message-flow > p {
+  margin: 0;
+  color: var(--ac-muted);
+}
+.direct-chat p[role=alert] { color: var(--ac-danger); }
+.direct-chat__reader { position: relative; display: flex; flex: 1; min-height: 110px; }
+.direct-chat__reader .agent-tasks__child-body {
+  padding: 8px var(--dlg-pad) 24px;
+  overscroll-behavior: contain;
+  font: 400 var(--ac-font-reading-size, var(--ac-font-body))/var(--ac-line-reading, 1.65) var(--ac-font-reading, var(--ac-font-ui));
+}
+.direct-chat__reader .member-message-flow > button { align-self: center; }
+.direct-chat__reader .member-message-flow > p { font: 400 var(--ac-font-label)/1.5 var(--ac-font-ui); }
+.direct-chat__composer { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+.direct-chat__composer textarea { resize: none; field-sizing: content; max-height: min(156px, 22dvh); }
+.direct-chat__composer > div { display: flex; align-items: center; gap: 6px; }
+.direct-chat__composer span { flex: 1; color: var(--ac-muted); font-size: var(--ac-font-caption); }

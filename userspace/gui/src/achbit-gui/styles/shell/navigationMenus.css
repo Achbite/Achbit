@@ -20,6 +20,7 @@
 .achbit-gui-project-create-menu button,
 .achbit-gui-session-context-menu button {
   display: flex;
+  justify-content: flex-start;
   width: 100%;
   min-height: 34px;
   align-items: center;

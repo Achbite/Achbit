@@ -12,6 +12,7 @@
     > :is(
         .achbit-gui-text-dialog,
         .history-search-panel,
+        .direct-chat,
         .ssh-connection-dialog,
         .ws-open-dialog,
         .project-editor-panel,
@@ -40,6 +41,7 @@
   > :is(
     .achbit-gui-text-dialog,
     .history-search-panel,
+    .direct-chat,
     .ssh-connection-dialog,
     .ws-open-dialog,
     .project-editor-panel,
@@ -75,6 +77,7 @@
   dialog[open]
   :is(
     .project-editor-panel,
+    .direct-chat,
     .achbit-gui-text-dialog,
     .agent-plan-review__card,
     .ws-open-dialog,

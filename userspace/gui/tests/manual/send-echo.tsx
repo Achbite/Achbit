@@ -11,6 +11,7 @@ import { installProductUpdateMonitor } from '../../src/services/productUpdates';
 import { useSettingsStore } from '../../src/state/settingsStore';
 import { installPaletteDefaults } from '../../src/theme/palette';
 import { InteractionPreview } from './InteractionPreview';
+import { directChatFixture } from './directChatFixture';
 import '../../src/achbit-gui/styles/achbitDesignTokens.css';
 import '../../src/theme/paletteBase.css';
 import '../../src/achbit-gui/achbitGui.css';
@@ -35,6 +36,8 @@ const syntheticPause = (signal:AbortSignal|undefined, delay:number) => new Promi
   else signal?.addEventListener('abort',abort,{once:true});
 });
 const scenario = query.get('scene');
+const direct = scenario === 'directChat' ? directChatFixture(query.get('language') === 'en-US') : null;
+if (direct && query.get('theme') === 'dark') document.documentElement.dataset.theme = 'dark';
 const pluginTip = query.has('plugin-tip');
 // This case starts with an empty draft, not attachments saved by another fixture in the same tab.
 if (scenario === 'new') sessionStorage.removeItem('achbit:composer:new:independent');
@@ -57,8 +60,8 @@ const navCatalog = { projects: navProjects, sessions: [
   { ...summary(other), title: '一条独立对话' },
   ...Array.from({ length: 24 }, (_, n) => ({ ...summary(`session:loose:${n}`), title: `笔记 ${n + 1}` })),
 ] };
-const catalog = () => scenario === 'navigation' ? navCatalog : { projects: [], sessions: [summary(other), ...(created ? [summary(id)] : [])] };
-let created = scenario !== 'new', serial = 0;
+const catalog = () => direct ? direct.catalog : scenario === 'navigation' ? navCatalog : { projects: [], sessions: [summary(other), ...(created ? [summary(id)] : [])] };
+let created = !direct && scenario !== 'new', serial = 0;
 function message(commandId: string, text: string, messageId = `server:${++serial}`, runId?: string) {
   const sequence = p.revision + 1;
   p = { ...p, revision: sequence, messages: [...p.messages, { commandId, messageId, content: text, role: 'user', sequence,
@@ -98,8 +101,10 @@ function setApproval(phase: 'automatic' | 'human', decision?: 'question' | 'plan
       sequence:seq,providerRequestId:'request:plan',planId:plan.planId,revision:plan.revision}] : [])] };
   return store.getState().refresh();
 }
-store.setState({ sessionId: created ? id : null, projection: created ? p : null, profiles: [profile],
-  selectedProfileId: profile.id, defaultProfileId: profile.id, runtimeReady: true, profileRead: { phase: scenario === 'opening' ? 'loading' : 'ready' },
+const profiles = direct ? [] : [profile];
+const defaultProfileId = direct ? null : profile.id;
+store.setState({ sessionId: created ? id : null, projection: created ? p : null, profiles,
+  selectedProfileId: defaultProfileId, defaultProfileId, runtimeReady: true, profileRead: { phase: scenario === 'opening' ? 'loading' : 'ready' },
   catalogStatus: 'ready', catalog: pluginTip ? { sessions: [], projects: [] } : catalog(), welcomeIndex: 0 });
 if(memberBenchmark) store.getState().observeHistory('ready');
 function gate() { let release!: () => void; const promise = new Promise<void>(done => { release = done; }); return { release, promise }; }
@@ -111,6 +116,7 @@ let pending: { command: Extract<ConversationCommand, {type: 'message.submit'}>; 
 const ok = (data: unknown) => Response.json({ ok: true, data });
 window.fetch = async (input, init) => {
   const path = new URL(input instanceof Request ? input.url : String(input), location.href).pathname;
+  if (direct && path.endsWith('/collaboration')) return direct.handle(JSON.parse(String(init?.body)));
   if (scenario === 'folders') {
     const root = '/fixture';
     if (path === '/api/fs/initial-locations') return ok({ platform: 'linux', locations: [{ kind: 'home', label: 'Fixture', absolutePath: root }] });
@@ -297,13 +303,14 @@ window.fetch = async (input, init) => {
     init?.signal?.addEventListener('abort', () => controller.close(), { once: true });
   } }), { headers: { 'Content-Type': 'text/event-stream' } });
   if (path.endsWith('/plugins')) return ok({ revision: 'fixture', plugins: [] });
-  if (path.endsWith('/llm/profiles')) return ok({ profiles: [profile], connections: [], defaultProfileId: profile.id });
+  if (path.endsWith('/llm/profiles')) return ok({ profiles, connections: [], defaultProfileId });
   if (path.endsWith('/llm/usage')) return ok({ query: JSON.parse(String(init?.body)), coverageFrom: 0, currency: 'USD',
     totals: { calls: 0, reportedCalls: 0, pricedCalls: 0, cacheReportedCalls: 0, cacheReportedInputTokens: 0, inputTokens: 0,
       outputTokens: 0, cacheReadTokens: 0, estimatedCost: 0 }, buckets: [], connections: [], sessions: [] });
   throw Error('unexpected fixture route: ' + path);
 };
 Object.assign(window, { echoFixture: {
+  direct,
   installProductUpdateMonitor,
   readMarker: () => store.getState().readRunMarkers[id] ?? null,
   finishRun(runId: string) {

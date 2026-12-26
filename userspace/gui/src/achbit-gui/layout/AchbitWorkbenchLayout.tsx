@@ -78,6 +78,8 @@ const SettingsCenter = lazy(
 const ProjectEnvironmentSettings = lazy(
   () => loadInterfaceModule(() => import('../../components/settings-center/sections/ProjectEnvironmentSettings')),
 );
+const DirectChatPanel = lazy(() => loadInterfaceModule(() => import('../../components/collaboration/DirectChatPanel'))
+  .then(module => ({ default: module.DirectChatPanel })));
 
 type PositionedMenu<T> = { value: T; x: number; y: number };
 type SettingsLink = { initialPage: 'plugins' } | { initialGeneralSetting: string };
@@ -213,6 +215,9 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<string[]>([]);
   const [projectCreateMenu, setProjectCreateMenu] = useState<{ x: number; y: number } | null>(null);
   const [projectMenu, setProjectMenu] = useState<PositionedMenu<ConversationProject> | null>(null);
+  const projectMenuTrigger = useRef<HTMLElement | null>(null);
+  const [directProjectId, setDirectProjectId] = useState<string | null>(null);
+  const directProject = catalog.projects.find(project => project.id === directProjectId);
   const [sessionMenu, setSessionMenu] = useState<PositionedMenu<ConversationSessionSummary> | null>(null);
   useSettingsEscape(rail.drawer && !projectCreateMenu && !projectMenu && !sessionMenu, dismissDrawer, 'workbench');
   const [folderAction, setFolderAction] = useState<FolderAction | null>(null);
@@ -327,6 +332,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     event.stopPropagation();
     setProjectCreateMenu(null);
     setSessionMenu(null);
+    projectMenuTrigger.current = event.currentTarget.closest('button') ?? event.currentTarget.querySelector('[aria-haspopup="menu"]');
     setProjectMenu(positioned(event, project));
   };
 
@@ -524,7 +530,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
           {preparing && openingStatus}
           <TeamGraphRegion><div className="achbit-gui-main-surfaces" inert={settingsOpen || preparing} aria-hidden={settingsOpen || preparing || undefined}>
             <AchbitConversationShell headerTarget={sessionHeader} inspectedAttempt={inspectedAttempt} onReaderLayoutChange={setReaderLayout}
-              whenChatVisible={!preparing && !loading && !navigationPending && !settingsOpen && !rail.drawer
+              whenChatVisible={!preparing && !loading && !navigationPending && !settingsOpen && !rail.drawer && !directProject
                 && projection && projection.sessionId === activeSessionId
                 && <ReadRunMarker projection={projection} bounds={readerLayout.conversationBounds} />}
               readerNavigation={{
@@ -620,6 +626,10 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
           x={projectMenu.x} y={projectMenu.y} onClose={() => setProjectMenu(null)}
         >
           <div className="achbit-gui-session-context-menu__title">{projectMenu.value.title}</div>
+          <Button role="menuitem" aria-haspopup="dialog" {...identity.action('open-direct-chat', 'click', { projectId: projectMenu.value.id })}
+            onClick={() => { setDirectProjectId(projectMenu.value.id); setProjectMenu(null); }}>
+            <AchbitShellIcon name="message" size={15}/>{t(language, 'collaboration.directChat.title')}
+          </Button>
           <button
             type="button"
             role="menuitem"
@@ -656,6 +666,10 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
         </SidebarMenu>
       )}
 
+      {directProject && <InterfaceLoadBoundary><Suspense fallback={null}>
+        <DirectChatPanel key={directProject.id} project={directProject} language={language} returnFocusRef={projectMenuTrigger}
+          close={() => setDirectProjectId(null)}/>
+      </Suspense></InterfaceLoadBoundary>}
       {linkedMove && <SessionMoveDialog key={linkedMove.session.id} session={linkedMove.session} projects={catalog.projects}
         initialDestination={linkedMove.destination ?? ''} language={language} close={() => setLinkedMove(null)}
         move={id => updateSession(linkedMove.session.id,{projectId:id})}/>}

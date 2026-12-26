@@ -33,6 +33,8 @@ export interface CollaborationRegistration {
   officialSubagents?: 'allowed' | 'disabled';
   executionMode?: 'managed' | 'vendor';
   vendorExecutionAvailable?: boolean;
+  /** Set by the connected Host for registrations eligible for direct conversation. */
+  readonly directChatAvailable?: boolean;
   launchMode?: 'managed' | 'manual';
   args?: string[];
   timeoutMs?: number;

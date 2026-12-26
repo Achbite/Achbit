@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { checkScrollbars } from './scrollbar-check.mjs';
 import { checkWorkbenchScrollbarOwners } from './scrollbar-separator-check.mjs';
 import { checkNavigationRail, checkSidebarMode } from './navigation-rail-check.mjs';
+import { checkDirectChat } from './direct-chat-check.mjs';
 import { checkTextReview } from './text-review-check.mjs';
 import { checkReadingRail } from './reading-rail-check.mjs';
 import { checkWorkbenchEdges } from './workbench-edges-check.mjs';
@@ -357,6 +358,8 @@ try {
     await checkSettingsPages({ ...controls, type });
   } else if (process.argv.includes('--diff-layout')) {
     await checkDiffLayout(controls);
+  } else if (process.argv.includes('--direct-chat-check')) {
+    await checkDirectChat({ ...controls, type });
   } else if (process.argv.includes('--navigation-checks')) {
     await checkDiffLayout(controls);
     await checkChangeReview(controls);
@@ -416,7 +419,7 @@ try {
   for (const check of [
     checkWorkbenchScrollbarOwners, checkDisplayPlugins, checkReviewStabilization,
     c => checkScrollbars(c, '/built-reminder/completion.html'),
-    checkNavigationRail, checkReadingRail, checkWorkbenchEdges, checkComposerAccessories, checkReaderLocationAndSize,
+    checkNavigationRail, checkDirectChat, checkReadingRail, checkWorkbenchEdges, checkComposerAccessories, checkReaderLocationAndSize,
     checkArtifactOpening, checkLiveWindows, completionChecks, checkUnappliedReminders, checkSettingsPages, checkPluginTip, checkCollaborationEditors,
     checkComposerPluginMentions, checkReaderFileMenu, checkReaderSplit, checkReaderTreeReplay, checkPaneMotion, checkComposerOverlays, checkAttachmentThumbnails,
   ]) {
