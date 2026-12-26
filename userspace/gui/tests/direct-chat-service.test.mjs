@@ -5,7 +5,7 @@ import { installGuiFetch, loadGuiModule, okFixture } from './gui-projection-cont
 const service = '/src/services/directChat.ts';
 const session = {
   sessionId: 'direct-1', projectId: 'project-1', registrationId: 'echo', registrationRevision: 2,
-  memberId: 'member-1', name: 'Echo', title: 'Review',
+  memberId: 'member-1', name: 'Echo', title: 'Review', detached: false,
 };
 const { sessionId, projectId, registrationId } = session;
 const create = { projectId, registrationId, requestId: 'create-1', nativeSandbox: 'none', title: session.title };
@@ -17,6 +17,40 @@ const turn = {
   status: 'cancelled', answer: null, error: 'external_agent_cancelled', released: true,
 };
 const page = { ...session, hasEarlier: true, turns: [turn] };
+
+test('deleted project histories use an independent read and only stop the original turn', async t => {
+  const { directChat } = await loadGuiModule(t, service);
+  const detached = { ...session, detached: true };
+  const history = { ...page, detached: true };
+  const replies = [{ sessions: [detached] }, history, { ...receipt, status: 'stopping' }];
+  const requests = [];
+  installGuiFetch(t, (_, init) => {
+    requests.push(JSON.parse(init.body));
+    return okFixture(replies.shift());
+  });
+  assert.deepEqual(await directChat.detached(), [detached]);
+  assert.deepEqual(await directChat.read(sessionId), history);
+  assert.equal((await directChat.stop(stop)).status, 'stopping');
+  assert.deepEqual(requests, [
+    { action: 'direct.read', detached: true }, { action: 'direct.read', sessionId }, { action: 'direct.stop', ...stop },
+  ]);
+});
+
+test('project and detached chat lists cannot cross or lose their access mode', async t => {
+  const { directChat } = await loadGuiModule(t, service);
+  let reply;
+  installGuiFetch(t, () => okFixture(reply));
+  for (const detached of [true, undefined, 'false']) {
+    reply = { sessions: [{ ...session, detached }] };
+    await assert.rejects(directChat.list(projectId), /direct_chat_list_invalid/);
+  }
+  reply = { sessions: [session] };
+  await assert.rejects(directChat.detached(), /direct_chat_list_invalid/);
+  for (const detached of [undefined, 'true']) {
+    reply = { ...page, detached };
+    await assert.rejects(directChat.read(sessionId), /direct_chat_history_invalid/);
+  }
+});
 
 test('direct chat uses only the user collaboration route, retaining input, request IDs and page boundaries', async t => {
   const { directChat } = await loadGuiModule(t, service);

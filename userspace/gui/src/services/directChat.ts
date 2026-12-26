@@ -8,6 +8,7 @@ import {
 export interface DirectChatSession {
   sessionId: string;
   projectId: string;
+  detached: boolean;
   registrationId: string;
   registrationRevision: number;
   memberId: string;
@@ -49,6 +50,7 @@ type DirectCommand =
   | TurnCommand
   | (Create & { action: 'direct.create' })
   | { action: 'direct.read'; projectId: string }
+  | { action: 'direct.read'; detached: true }
   | { action: 'direct.read'; sessionId: string; beforeTurnId?: string };
 
 export function isDirectChatRegistration(entry: CollaborationRegistration): boolean {
@@ -56,7 +58,7 @@ export function isDirectChatRegistration(entry: CollaborationRegistration): bool
 }
 
 function isSession(value: unknown): value is DirectChatSession {
-  return isRecord(value) && isIdentifier(value.sessionId) && isIdentifier(value.projectId)
+  return isRecord(value) && isIdentifier(value.sessionId) && isIdentifier(value.projectId) && typeof value.detached === 'boolean'
     && isIdentifier(value.registrationId) && isPositiveNaturalNumber(value.registrationRevision)
     && isIdentifier(value.memberId) && isNonEmptyText(value.name) && isNonEmptyText(value.title);
 }
@@ -88,7 +90,15 @@ export const directChat = {
   async list(projectId: string, signal?: AbortSignal) {
     if (!isIdentifier(projectId)) throw new Error('direct_chat_project_invalid');
     const result = await post<{ sessions: DirectChatSession[] }>({ action: 'direct.read', projectId }, signal);
-    if (!isArrayOf(result.sessions, isSession) || result.sessions.some(item => item.projectId !== projectId)) {
+    if (!isArrayOf(result.sessions, isSession) || result.sessions.some(item => item.detached || item.projectId !== projectId)) {
+      throw new Error('direct_chat_list_invalid');
+    }
+    return result.sessions;
+  },
+
+  async detached(signal?: AbortSignal) {
+    const result = await post<{ sessions: DirectChatSession[] }>({ action: 'direct.read', detached: true }, signal);
+    if (!isArrayOf(result.sessions, isSession) || result.sessions.some(item => !item.detached)) {
       throw new Error('direct_chat_list_invalid');
     }
     return result.sessions;

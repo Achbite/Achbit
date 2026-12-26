@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type RefObject } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { ConversationProject } from '@achbit/protocol';
 import { t, type UiLanguage } from '../../i18n';
 import { directChat, isDirectChatRegistration, type DirectChatSession, type DirectChatHistory } from '../../services/directChat';
@@ -24,11 +24,16 @@ function chatLabel(item: DirectChatSession) {
 }
 
 export function DirectChatPanel({ project, language, close, returnFocusRef }: {
-  project: ConversationProject; language: UiLanguage; close(): void; returnFocusRef: RefObject<HTMLElement | null>;
+  project?: ConversationProject; language: UiLanguage; close(): void; returnFocusRef: RefObject<HTMLElement | null>;
 }) {
   const [sessions, setSessions] = useState<DirectChatSession[]>();
   const [selected, setSelected] = useState('');
-  const owner = useUiOwner('collaboration.direct-chat', undefined, { projectId: project.id, sessionId: selected || undefined });
+  // A catalog update or a history page can report deletion first. Neither a
+  // late read nor a newly created project should restore write access here.
+  const [removed, setRemoved] = useState(!project);
+  const detach = useCallback(() => setRemoved(true), []);
+  const projectId = removed ? undefined : project?.id;
+  const owner = useUiOwner('collaboration.direct-chat', undefined, { projectId, sessionId: selected || undefined });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -38,23 +43,26 @@ export function DirectChatPanel({ project, language, close, returnFocusRef }: {
     const name = chatLabel(item);
     labels.set(name, (labels.get(name) ?? 0) + 1);
   }
-  const label = t(language, 'collaboration.directChat.title');
+  const label = projectId ? t(language, 'collaboration.directChat.title') + ' · ' + project?.title
+    : t(language, 'collaboration.directChat.detached');
   useInterfaceReloadGuard(false, label, busy);
   useEffect(() => {
     const controller = new AbortController();
     setError('');
-    void directChat.list(project.id, controller.signal).then(list => {
+    if (!projectId) detach();
+    const pending = projectId ? directChat.list(projectId, controller.signal) : directChat.detached(controller.signal);
+    void pending.then(list => {
       if (controller.signal.aborted) return;
       setSessions(list);
-      setSelected(list[0]?.sessionId ?? '');
+      setSelected(current => list.some(item => item.sessionId === current) ? current : list[0]?.sessionId ?? '');
     }).catch(cause => { if (!controller.signal.aborted) setError(String(cause)); });
     return () => controller.abort();
-  }, [project.id, retry]);
+  }, [projectId, retry, detach]);
 
   return <ModalDialog className="achbit-gui-text-dialog-backdrop" aria-labelledby="direct-chat-title" busy={busy}
     onClose={close} returnFocusRef={returnFocusRef}>
-    <section className="direct-chat" {...owner.part('panel')}>
-      <PanelHeader><h2 id="direct-chat-title">{label} · {project.title}</h2>
+    <section className="direct-chat" data-detached={!projectId || undefined} {...owner.part('panel')}>
+      <PanelHeader><h2 id="direct-chat-title">{label}</h2>
         <CloseButton aria-label={t(language, 'collaboration.close')} disabled={busy} onClick={close}/></PanelHeader>
       {error ? <CollaborationErrorNotice language={language} error={error} onRetry={() => setRetry(n => n + 1)}/>
         : !sessions ? <p role="status">{t(language, 'collaboration.loading')}</p> : <>
@@ -63,14 +71,16 @@ export function DirectChatPanel({ project, language, close, returnFocusRef }: {
             {sessions.map(item => <option key={item.sessionId} value={item.sessionId}>
               {chatLabel(item)}{labels.get(chatLabel(item)) === 1 ? '' : ' · ' + item.sessionId.slice(-6)}
             </option>)}
-            <option value="">{t(language, 'collaboration.directChat.new')}</option>
+            {projectId && <option value="">{t(language, 'collaboration.directChat.new')}</option>}
           </NativeSelect>}
-          {session ? <DirectConversation key={session.sessionId} session={session} owner={owner} language={language} busy={busy} setBusy={setBusy}/>
-            : <CreateDirectChat key={project.workspaceBindings[0]?.workspaceId} project={project} language={language}
+          {session ? <DirectConversation key={session.sessionId} session={session} owner={owner} language={language}
+            busy={busy} setBusy={setBusy} readOnly={!projectId} detach={detach}/>
+            : projectId && project ? <CreateDirectChat key={project.workspaceBindings[0]?.workspaceId} project={project} language={language}
               owner={owner} busy={busy} setBusy={setBusy} created={item => {
+                if (item.detached) detach();
                 setSessions([item, ...sessions.filter(other => other.sessionId !== item.sessionId)]);
                 setSelected(item.sessionId);
-              }}/>}
+              }}/> : <p role="status">{t(language, 'collaboration.directChat.noDetached')}</p>}
         </>}
     </section>
   </ModalDialog>;
@@ -128,8 +138,8 @@ function CreateDirectChat({ project, created, language, busy, setBusy, owner }: 
   </form>;
 }
 
-export function DirectChatTranscript({ history, language, earlier, busy }: {
-  history: DirectChatHistory; language: UiLanguage; earlier(): void; busy: boolean;
+export function DirectChatTranscript({ history, language, earlier, busy, readOnly = history.detached }: {
+  history: DirectChatHistory; language: UiLanguage; earlier(): void; busy: boolean; readOnly?: boolean;
 }) {
   return <div className="member-message-flow">
     {history.hasEarlier && <Button disabled={busy} onClick={earlier}>{t(language, 'collaboration.directChat.earlier')}</Button>}
@@ -137,22 +147,77 @@ export function DirectChatTranscript({ history, language, earlier, busy }: {
       <ReadingMessage author="human" name={t(language, 'agent.history.user')} source="user" text={turn.text} itemId={turn.turnId + ':user'}/>
       {turn.answer && <ReadingMessage author="assistant" name={history.name} text={turn.answer} itemId={turn.turnId + ':reply'}/>}
       {(turn.status !== 'completed' || !turn.answer) && <p role="status" data-turn-status={turn.status}>
-        {t(language, 'collaboration.directChat.' + turn.status)}</p>}
+        {t(language, readOnly && turn.status === 'unknown'
+          ? 'collaboration.directChat.unknownDetached' : 'collaboration.directChat.' + turn.status)}</p>}
       {turn.released === false && <p role="alert">{t(language, 'collaboration.directChat.release')}</p>}
       {turn.error && !(turn.status === 'cancelled' && turn.error === 'external_agent_cancelled')
         && <CollaborationErrorNotice language={language} error={turn.error} announce={false}/>}
     </Fragment>)}
-    {!history.turns.length && <p>{t(language, 'collaboration.directChat.empty', { name: history.name })}</p>}
+    {!history.turns.length && <p>{readOnly ? t(language, 'collaboration.directChat.noMessages')
+      : t(language, 'collaboration.directChat.empty', { name: history.name })}</p>}
   </div>;
 }
 
-function DirectConversation({ session, language, busy, setBusy, owner }: Controls & { session: DirectChatSession }) {
+function DirectConversation({ session, language, busy, setBusy, owner, readOnly, detach }: Controls & {
+  session: DirectChatSession; readOnly: boolean; detach(): void;
+}) {
   const { sessionId } = session;
   const { history, running, reading, read, error } = useDirectHistory(session);
-  const draftKey = 'direct:' + sessionId;
-  const [draft, setDraft] = useState(() => readComposerDraft(draftKey));
+  const detached = readOnly || session.detached || history?.detached === true;
+  useEffect(() => { if (detached) detach(); }, [detached, detach]);
   const [failure, setFailure] = useState('');
   const stopRequest = useRef<{ turnId: string; requestId: string } | null>(null);
+
+  async function perform(operation: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setFailure('');
+    try { await operation(); }
+    catch (cause) { setFailure(String(cause)); }
+    finally { await read(); setBusy(false); }
+  }
+
+  function stop() {
+    if (running?.status !== 'running') return;
+    const { turnId } = running;
+    if (stopRequest.current?.turnId !== turnId) stopRequest.current = { turnId, requestId: crypto.randomUUID() };
+    const input = { sessionId, ...stopRequest.current };
+    void perform(async () => { await directChat.stop(input); });
+  }
+
+  const controls = <>
+    <span>{t(language, detached ? 'collaboration.directChat.readOnly' : 'collaboration.directChat.oneShot')}</span>
+    <IconButton {...owner.action('refresh', 'click')} icon="refresh" disabled={busy || reading}
+      aria-label={t(language, 'agent.team.refresh')} onClick={() => void read()}/>
+    {running && <Button {...owner.action('stop', 'click', { turnId: running.turnId })} variant="outline"
+      disabled={busy || running.status === 'stopping'} onClick={stop}>{t(language, 'agent.composer.stop')}</Button>}
+  </>;
+
+  return <>
+    <div className="direct-chat__reader">
+      <AgentReaderBody viewKey={'direct:' + sessionId} active ready={!!history} addressed={false} language={language}>
+        {history ? <DirectChatTranscript history={history} language={language} busy={busy || reading} readOnly={detached}
+          earlier={() => void read(history.turns[0].turnId)}/>
+          : !error && <p role="status">{t(language, 'agent.team.loading')}</p>}
+      </AgentReaderBody>
+    </div>
+    {(error || failure) && <CollaborationErrorNotice language={language} error={error || failure}/>}
+    {detached || !history ? <div className="direct-chat__actions">{controls}</div>
+      : <DirectComposer history={history} owner={owner} language={language} busy={busy}
+          running={!!running} blocked={!!error} perform={perform} clearFailure={() => setFailure('')}>
+        {controls}
+      </DirectComposer>}
+  </>;
+}
+
+// Mount draft storage only after the Host confirms a writable conversation.
+function DirectComposer({ history, language, owner, busy, blocked, running, perform, clearFailure, children }:
+  Omit<Controls, 'setBusy'> & {
+    history: DirectChatHistory; blocked: boolean; running: boolean; children: ReactNode;
+    perform(operation: () => Promise<void>): Promise<void>; clearFailure(): void;
+  }) {
+  const draftKey = 'direct:' + history.sessionId;
+  const [draft, setDraft] = useState(() => readComposerDraft(draftKey));
   function edit(text: string, submissionId?: string) {
     const next = { ...emptyComposerState(), draft: text, submissionId };
     setDraft(next);
@@ -160,55 +225,31 @@ function DirectConversation({ session, language, busy, setBusy, owner }: Control
   }
   // A lost reply can be reconciled by reading the original turn, without a second send.
   useEffect(() => {
-    if (draft.submissionId && history?.turns.some(turn => turn.requestId === draft.submissionId && turn.text === draft.draft)) {
+    if (draft.submissionId && history.turns.some(turn => turn.requestId === draft.submissionId && turn.text === draft.draft)) {
       edit('');
-      setFailure('');
+      clearFailure();
     }
-  }, [history, draft]);
+  }, [history, draft, clearFailure]);
 
-  const canSend = !!history && !running && !error && !busy && !!draft.draft.trim();
-  async function submit(stop: boolean) {
-    if (stop ? busy || running?.status !== 'running' : !canSend) return;
-    setBusy(true);
-    setFailure('');
-    try {
-      if (stop && running) {
-        if (stopRequest.current?.turnId !== running.turnId) {
-          stopRequest.current = { turnId: running.turnId, requestId: crypto.randomUUID() };
-        }
-        await directChat.stop({ sessionId, ...stopRequest.current });
-      } else {
-        const requestId = draft.submissionId ?? crypto.randomUUID();
-        edit(draft.draft, requestId);
-        await directChat.send({ sessionId, text: draft.draft, requestId });
-        edit('');
-      }
-    } catch (cause) { setFailure(String(cause)); }
-    finally { await read(); setBusy(false); }
+  const canSend = !running && !blocked && !busy && !!draft.draft.trim();
+  function submit() {
+    if (!canSend) return;
+    void perform(async () => {
+      const requestId = draft.submissionId ?? crypto.randomUUID();
+      edit(draft.draft, requestId);
+      await directChat.send({ sessionId: history.sessionId, text: draft.draft, requestId });
+      edit('');
+    });
   }
 
-  return <>
-    <div className="direct-chat__reader">
-      <AgentReaderBody viewKey={draftKey} active ready={!!history} addressed={false} language={language}>
-        {history ? <DirectChatTranscript history={history} language={language} busy={busy || reading}
-          earlier={() => void read(history.turns[0].turnId)}/>
-          : !error && <p role="status">{t(language, 'agent.team.loading')}</p>}
-      </AgentReaderBody>
+  return <form className="direct-chat__composer" onSubmit={event => { event.preventDefault(); submit(); }}>
+    <textarea {...owner.action('input', 'type')} aria-label={t(language, 'collaboration.directChat.input', { name: history.name })}
+      placeholder={t(language, 'collaboration.directChat.input', { name: history.name })} rows={2} readOnly={busy}
+      value={draft.draft} onChange={event => edit(event.target.value)} onKeyDown={submitReplyOnEnter}/>
+    <div className="direct-chat__actions">
+      {children}
+      {!running && <Button {...owner.action('send', 'click')} variant="primary" type="submit" disabled={!canSend}
+        title={t(language, 'agent.composer.sendEnter')}>{t(language, 'agent.composer.send')}</Button>}
     </div>
-    {(error || failure) && <CollaborationErrorNotice language={language} error={error || failure}/>}
-    <form className="direct-chat__composer" onSubmit={event => { event.preventDefault(); void submit(false); }}>
-      <textarea {...owner.action('input', 'type')} aria-label={t(language, 'collaboration.directChat.input', { name: session.name })}
-        placeholder={t(language, 'collaboration.directChat.input', { name: session.name })} rows={2} readOnly={busy}
-        value={draft.draft} onChange={event => edit(event.target.value)} onKeyDown={submitReplyOnEnter}/>
-      <div>
-        <span>{t(language, 'collaboration.directChat.oneShot')}</span>
-        <IconButton {...owner.action('refresh', 'click')} icon="refresh" disabled={busy || reading}
-          aria-label={t(language, 'agent.team.refresh')} onClick={() => void read()}/>
-        {running ? <Button {...owner.action('stop', 'click', { turnId: running.turnId })} variant="outline"
-          disabled={busy || running.status === 'stopping'} onClick={() => void submit(true)}>{t(language, 'agent.composer.stop')}</Button>
-          : <Button {...owner.action('send', 'click')} variant="primary" type="submit" disabled={!canSend}
-            title={t(language, 'agent.composer.sendEnter')}>{t(language, 'agent.composer.send')}</Button>}
-      </div>
-    </form>
-  </>;
+  </form>;
 }

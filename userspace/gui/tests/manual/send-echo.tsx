@@ -311,6 +311,11 @@ window.fetch = async (input, init) => {
 };
 Object.assign(window, { echoFixture: {
   direct,
+  removeDirectProjects() {
+    if (!direct) throw Error('Missing direct chat fixture');
+    direct.detach();
+    store.setState({ catalog: direct.catalog });
+  },
   installProductUpdateMonitor,
   readMarker: () => store.getState().readRunMarkers[id] ?? null,
   finishRun(runId: string) {

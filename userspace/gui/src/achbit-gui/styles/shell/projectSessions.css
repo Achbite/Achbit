@@ -32,6 +32,10 @@
   margin-top: 2px;
 }
 
+.achbit-gui-sidebar-section__heading--project > .achbit-gui-sidebar-section__label {
+  flex: 1;
+}
+
 .achbit-gui-sidebar-group-toggle.ac-button,
 .achbit-gui-sidebar-section__label {
   color: var(--sidebar-secondary);

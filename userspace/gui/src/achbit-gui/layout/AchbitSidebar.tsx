@@ -46,6 +46,7 @@ interface AchbitSidebarProps {
   sessionMenuId?: string;
   onCreatePrimarySession: () => void;
   onOpenProjectCreateMenu: (event: React.MouseEvent<HTMLElement>) => void;
+  onOpenDetachedChats?: (opener: HTMLButtonElement) => void;
   onToggleProject: (projectId: string) => void;
   onCreateProjectSession: (project: ConversationProject) => void;
   onActivateSession: (session: ConversationSessionSummary) => void;
@@ -124,6 +125,7 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
   sessionMenuId,
   onCreatePrimarySession,
   onOpenProjectCreateMenu,
+  onOpenDetachedChats,
   onToggleProject,
   onCreateProjectSession,
   onActivateSession,
@@ -351,6 +353,11 @@ const AchbitSidebar: React.FC<AchbitSidebarProps> = ({
             aria-controls={projectListId} onClick={() => setProjectsOpen(value => !value)}>
             {t(language, 'achbitGui.sidebar.project')}
           </SidebarGroupToggle> : <span className="achbit-gui-sidebar-section__label">{t(language, 'achbitGui.sidebar.project')}</span>}
+          {onOpenDetachedChats && <IconButton size="compact" icon="message"
+            {...identity.action('open-detached-chats', 'click')}
+            className="achbit-gui-sidebar-text-action"
+            onClick={event => onOpenDetachedChats(event.currentTarget)}
+            aria-haspopup="dialog" aria-label={t(language, 'collaboration.directChat.detached')}/>}
           <IconButton size="compact" icon="plus"
             {...identity.action('project-create-menu', 'click')}
             className="achbit-gui-sidebar-text-action achbit-gui-sidebar-reveal-action"

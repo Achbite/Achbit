@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { waitForNavigationLayout } from './navigation-rail-check.mjs';
 
 export async function checkDirectChat({ navigate, cmd, evaluate, until, click, type, key, frame, record }) {
   const q = selector => 'document.querySelector(' + JSON.stringify(selector) + ')';
   const action = name => '[data-ui-action="collaboration.direct-chat.' + name + '"]';
   const trigger = index => '[data-ui-action="navigation.sidebar.project-menu"][data-ui-target*="project-' + index + '"]';
   const entry = '[data-ui-action="navigation.toolbar.open-direct-chat"]';
+  const deleted = '[data-ui-action="navigation.sidebar.open-detached-chats"]';
   const panel = '.direct-chat', input = action('input'), fixture = 'window.echoFixture.direct';
   const calls = async name => evaluate(fixture + '.calls.filter(c => c.action===' + JSON.stringify(name) + ')');
   const choose = async (name, value) => {
@@ -115,6 +117,63 @@ export async function checkDirectChat({ navigate, cmd, evaluate, until, click, t
   await until(q(input));
   assert.equal(await evaluate(q(input) + '.value'), '下一条草稿');
   await key('Escape');
+  await until('!' + q(panel));
+  await click(deleted);
+  await until(q('.direct-chat > p[role=status]') + '?.textContent.includes("暂无")');
+  assert.equal(await evaluate('!!' + q(action('program'))), false);
+  await key('Escape');
+  await until('!' + q(panel));
+  await open(0);
+  await until(q(input));
+  await type(input, '请核对会议安排');
+  await click(action('send'));
+  await until(q(action('stop')) + ' && !' + q(action('stop')) + '.disabled');
+  await type(input, '仅保留在原会话中的草稿');
+  const stored = 'sessionStorage.getItem("achbit:composer:direct:direct-new-1")';
+  const draft = await evaluate(stored);
+  assert.ok(draft.includes('仅保留在原会话中的草稿'));
+  const noWriting = async () => {
+    for (const selector of [input, action('send'), action('program'), action('create'), '.direct-chat option[value=""]']) {
+      assert.equal(await evaluate('!!' + q(selector)), false, selector);
+    }
+    assert.equal(await evaluate(q(panel) + '.textContent.includes("仅保留在原会话中的草稿")'), false);
+  };
+  await evaluate('window.echoFixture.removeDirectProjects()');
+  await until(q('#direct-chat-title') + '?.textContent.includes("已删除项目") && ' + q(action('stop')));
+  await noWriting();
+  await key('Escape');
+  await until('!' + q(panel));
+  assert.equal(await evaluate('!!' + q(trigger(0))), false);
+  await evaluate(q(deleted) + '.focus()');
+  await record('direct-chat-detached-entry', { projects: 0 },
+    await evaluate(q(deleted) + '.getBoundingClientRect().width>0 && document.activeElement===' + q(deleted)));
+  await key('Enter');
+  await until(q(action('stop')));
+  await noWriting();
+  assert.equal(await evaluate(q(action('session')) + '.value'), 'direct-new-1');
+  assert.equal(await evaluate(q(panel) + '.textContent.includes("请核对会议安排")'), true);
+  assert.deepEqual((await calls('direct.read')).filter(call => call.detached).at(-1), { action: 'direct.read', detached: true });
+  await record('direct-chat-detached-running', { session: 'direct-new-1' }, await fits());
+  await click(action('stop'));
+  await until(q('.direct-chat [data-source-item="sent-1:user"]') + ' && document.querySelectorAll(".direct-chat [data-turn-status=cancelled]").length===2');
+  const detachedStop = (await calls('direct.stop')).at(-1);
+  assert.deepEqual(detachedStop, { action: 'direct.stop', sessionId: 'direct-new-1', turnId: 'sent-1', requestId: detachedStop.requestId });
+  assert.equal(await evaluate(stored), draft);
+  await choose('session', 'direct-existing');
+  await until(q('.direct-chat .member-message-flow > button'));
+  await click('.direct-chat .member-message-flow > button');
+  await until(q('.direct-chat [data-source-item="turn-1:user"]'));
+  await click(action('refresh'));
+  await until('!' + q(action('refresh')) + '.disabled');
+  assert.equal(await evaluate('!!' + q('.direct-chat [data-source-item="turn-1:user"]')), true);
+  assert.equal((await calls('direct.send')).length, 3);
+  assert.equal((await calls('direct.create')).length, 1);
+  await noWriting();
+  await record('direct-chat-detached-history', { originalTurn: detachedStop.turnId, earlier: true }, await fits());
+  await key('Tab');
+  await key('Escape');
+  await until('!' + q(panel));
+  assert.equal(await evaluate('document.activeElement===' + q(deleted)), true);
   await navigate('send-echo', { scene: 'directChat', language: 'en-US', theme: 'dark' });
   await open(0);
   await until(q('.direct-chat [data-member-message="assistant"] strong'));
@@ -124,6 +183,30 @@ export async function checkDirectChat({ navigate, cmd, evaluate, until, click, t
   await choose('session', '');
   await until(q(action('program')));
   await record('direct-chat-create-narrow', { confirmed: false }, await fits());
+  await choose('session', 'direct-existing');
+  await until(q(input));
+  // The history response can arrive before a catalog refresh.
+  await evaluate(fixture + '.detach()');
+  await click(action('refresh'));
+  await until(q('#direct-chat-title') + '?.textContent.includes("deleted projects")');
+  await noWriting();
+  await until(q('.direct-chat [data-member-message="assistant"] strong'));
+  const title = await evaluate('(() => {const h = ' + q('#direct-chat-title')
+    + '; return { width: h.clientWidth, fullWidth: h.scrollWidth, height: h.clientHeight, fullHeight: h.scrollHeight }; })()');
+  await record('direct-chat-detached-english-narrow', { theme: 'dark', title },
+    await fits() && title.width >= title.fullWidth && title.height >= title.fullHeight);
+  await key('Escape');
+  await until('!' + q(panel));
+  await evaluate('window.echoFixture.removeDirectProjects()');
+  const toggle = '.achbit-gui-navigation-toggle';
+  if (await evaluate(q(toggle) + '.getAttribute("aria-expanded")!=="true"')) await click(toggle);
+  await waitForNavigationLayout(evaluate);
+  await until('!' + q(trigger(0)));
+  await record('direct-chat-detached-drawer', { projects: 0, theme: 'dark' }, await evaluate('(() => {const e = '
+    + q(deleted) + '; const r=e.getBoundingClientRect(); return r.width>0 && e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)); })()'));
+  await click(deleted);
+  await until(q('.direct-chat [data-member-message="assistant"] strong'));
+  await noWriting();
   await key('Escape');
   await until('!' + q(panel));
   await size(1200, 900);

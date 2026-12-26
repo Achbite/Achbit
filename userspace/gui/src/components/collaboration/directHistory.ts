@@ -5,6 +5,7 @@ import { directChat, type DirectChatHistory, type DirectChatSession } from '../.
 export function mergeDirectHistory(session: DirectChatSession, current: DirectChatHistory | null,
   page: DirectChatHistory, before?: string): DirectChatHistory {
   if (session.sessionId !== page.sessionId || session.projectId !== page.projectId || session.memberId !== page.memberId
+    || ((session.detached || current?.detached) && !page.detached)
     || session.registrationId !== page.registrationId || session.registrationRevision !== page.registrationRevision) {
     throw Error('direct_chat_target_changed');
   }
@@ -12,7 +13,7 @@ export function mergeDirectHistory(session: DirectChatSession, current: DirectCh
     if (!current || current.turns[0]?.turnId !== before) throw Error('direct_chat_cursor_invalid');
     const seen = new Set(current.turns.map(turn => turn.turnId));
     if (page.turns.some(turn => seen.has(turn.turnId))) throw Error('direct_chat_cursor_invalid');
-    return { ...current, turns: [...page.turns, ...current.turns], hasEarlier: page.hasEarlier };
+    return { ...current, detached: page.detached, turns: [...page.turns, ...current.turns], hasEarlier: page.hasEarlier };
   }
   if (!current || !page.hasEarlier) return page;
   const start = current.turns.findIndex(turn => turn.turnId === page.turns[0]?.turnId);

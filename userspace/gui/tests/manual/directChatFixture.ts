@@ -12,7 +12,7 @@ export function directChatFixture(english: boolean) {
   };
   const session: DirectChatSession = {
     projectId: 'project-0', sessionId: 'direct-existing', title: english ? 'Check a draft' : '校对草稿',
-    registrationId: 'echo', name: 'Echo', registrationRevision: 2, memberId: 'member-a',
+    registrationId: 'echo', name: 'Echo', registrationRevision: 2, memberId: 'member-a', detached: false,
   };
   const sessions = [session];
   const sample: DirectChatTurn = {
@@ -23,20 +23,29 @@ export function directChatFixture(english: boolean) {
   const earlier = { ...sample, turnId: 'turn-1', requestId: 'request-1', text: english ? 'Earlier draft' : '上次的草稿',
     answer: english ? 'I have read the first draft.' : '我已读过初稿。' };
   const turns = new Map<string, DirectChatTurn[]>([[session.sessionId, [sample]]]);
-  const calls: Record<string, string>[] = [];
+  const calls: Record<string, unknown>[] = [];
   let reject = false;
   const ok = (data: unknown) => Response.json({ ok: true, data });
   return {
-    catalog, calls, rejectNextSend() { reject = true; },
-    handle(input: Record<string, string>) {
+    get catalog() { return session.detached ? { ...catalog, projects: [] } : catalog; },
+    detach() { for (const item of sessions) item.detached = true; },
+    calls, rejectNextSend() { reject = true; },
+    handle(input: Record<string, string> | { action: 'direct.read'; detached: true }) {
       calls.push(input);
+      if ('detached' in input) {
+        if (input.action !== 'direct.read' || input.detached !== true || Object.keys(input).length !== 2) {
+          throw Error('Invalid detached chat request');
+        }
+        return ok({ sessions: sessions.filter(item => item.detached) });
+      }
       const { action, sessionId, projectId, registrationId, requestId, turnId, beforeTurnId, text } = input;
       if (action === 'registry.list') return ok({ registrations: [
         { id: 'hidden', name: 'Ineligible' },
         { id: 'echo', name: 'Echo', directChatAvailable: true },
         { id: 'notes', name: 'Notes', directChatAvailable: true },
       ] });
-      if (action === 'direct.read' && projectId) return ok({ sessions: sessions.filter(s => s.projectId === projectId) });
+      if (action === 'direct.read' && projectId) return ok({ sessions: sessions.filter(s => !s.detached && s.projectId === projectId) });
+      if (session.detached && (action === 'direct.create' || action === 'direct.send')) throw Error('This project was removed');
       if (action === 'direct.create' && projectId === session.projectId && input.nativeSandbox === 'none') {
         const name = registrationId === 'echo' ? 'Echo' : 'Notes';
         const item = { ...session, name, title: input.title ?? name, sessionId: 'direct-new-' + sessions.length,

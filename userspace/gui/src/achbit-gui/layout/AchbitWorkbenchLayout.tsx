@@ -216,8 +216,8 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
   const [projectCreateMenu, setProjectCreateMenu] = useState<{ x: number; y: number } | null>(null);
   const [projectMenu, setProjectMenu] = useState<PositionedMenu<ConversationProject> | null>(null);
   const projectMenuTrigger = useRef<HTMLElement | null>(null);
-  const [directProjectId, setDirectProjectId] = useState<string | null>(null);
-  const directProject = catalog.projects.find(project => project.id === directProjectId);
+  const [directChatTarget, setDirectChatTarget] = useState<{ projectId: string | null } | null>(null);
+  const directProject = catalog.projects.find(project => project.id === directChatTarget?.projectId);
   const [sessionMenu, setSessionMenu] = useState<PositionedMenu<ConversationSessionSummary> | null>(null);
   useSettingsEscape(rail.drawer && !projectCreateMenu && !projectMenu && !sessionMenu, dismissDrawer, 'workbench');
   const [folderAction, setFolderAction] = useState<FolderAction | null>(null);
@@ -502,6 +502,10 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
           sessionMenuId={sessionMenu?.value.id}
           onCreatePrimarySession={createPrimarySession}
           onOpenProjectCreateMenu={openProjectCreateMenu}
+          onOpenDetachedChats={opener => {
+            projectMenuTrigger.current = opener;
+            setDirectChatTarget({ projectId: null });
+          }}
           onToggleProject={(projectId) => setCollapsedProjectIds((current) => (
             current.includes(projectId)
               ? current.filter((id) => id !== projectId)
@@ -530,7 +534,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
           {preparing && openingStatus}
           <TeamGraphRegion><div className="achbit-gui-main-surfaces" inert={settingsOpen || preparing} aria-hidden={settingsOpen || preparing || undefined}>
             <AchbitConversationShell headerTarget={sessionHeader} inspectedAttempt={inspectedAttempt} onReaderLayoutChange={setReaderLayout}
-              whenChatVisible={!preparing && !loading && !navigationPending && !settingsOpen && !rail.drawer && !directProject
+              whenChatVisible={!preparing && !loading && !navigationPending && !settingsOpen && !rail.drawer && !directChatTarget
                 && projection && projection.sessionId === activeSessionId
                 && <ReadRunMarker projection={projection} bounds={readerLayout.conversationBounds} />}
               readerNavigation={{
@@ -627,7 +631,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
         >
           <div className="achbit-gui-session-context-menu__title">{projectMenu.value.title}</div>
           <Button role="menuitem" aria-haspopup="dialog" {...identity.action('open-direct-chat', 'click', { projectId: projectMenu.value.id })}
-            onClick={() => { setDirectProjectId(projectMenu.value.id); setProjectMenu(null); }}>
+            onClick={() => { setDirectChatTarget({ projectId: projectMenu.value.id }); setProjectMenu(null); }}>
             <AchbitShellIcon name="message" size={15}/>{t(language, 'collaboration.directChat.title')}
           </Button>
           <button
@@ -666,9 +670,9 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
         </SidebarMenu>
       )}
 
-      {directProject && <InterfaceLoadBoundary><Suspense fallback={null}>
-        <DirectChatPanel key={directProject.id} project={directProject} language={language} returnFocusRef={projectMenuTrigger}
-          close={() => setDirectProjectId(null)}/>
+      {directChatTarget && <InterfaceLoadBoundary><Suspense fallback={null}>
+        <DirectChatPanel project={directProject} language={language} returnFocusRef={projectMenuTrigger}
+          close={() => setDirectChatTarget(null)}/>
       </Suspense></InterfaceLoadBoundary>}
       {linkedMove && <SessionMoveDialog key={linkedMove.session.id} session={linkedMove.session} projects={catalog.projects}
         initialDestination={linkedMove.destination ?? ''} language={language} close={() => setLinkedMove(null)}
