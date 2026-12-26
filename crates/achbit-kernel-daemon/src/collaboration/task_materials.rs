@@ -40,7 +40,10 @@ pub(super) fn select(
                 AND f.value->>'$.referenceId'=?", params![p,source_attempt,issuer,key])?
         } else if let Some(session) = session.filter(|_| has_journal) {
             read_json(db, "SELECT f.value FROM journal.session_events e, json_each(e.payload_json,'$.filesystemReferences') f
-                WHERE e.session_id=?1 AND e.event_type='message.committed' AND f.value->>'$.referenceId'=?2 AND
+                WHERE e.session_id=?1 AND e.event_type='message.committed' AND f.value->>'$.referenceId'=?2
+                AND NOT EXISTS (SELECT 1 FROM journal.session_events edit WHERE edit.session_id=e.session_id
+                    AND edit.event_type='conversation.revised' AND edit.sequence>e.sequence
+                    AND e.sequence BETWEEN edit.payload_json->>'$.fromSequence' AND edit.payload_json->>'$.throughSequence') AND
                 (e.payload_json->>'$.role'='user' OR (e.payload_json->>'$.role'='system' AND EXISTS(
                     SELECT 1 FROM journal.session_events r WHERE r.session_id=e.session_id AND r.event_type='run.started'
                     AND r.payload_json->>'$.inputMessageId'=e.payload_json->>'$.messageId'
@@ -75,16 +78,15 @@ pub(super) fn external_paths(db: &Connection, p: &str, task: &Value) -> R<Vec<(V
             [id(&item, "workspaceId")?],
             |r| r.get(0),
         )?;
-        let base = PathBuf::from(base)
-            .canonicalize()
-            .map_err(|e| Failure(e.to_string()))?;
-        let path = base
-            .join(req(&item, "logicalPath")?)
-            .canonicalize()
-            .map_err(|e| Failure(e.to_string()))?;
-        if !path.starts_with(&base) {
-            return fail("Attached resource moved outside its registered location");
-        }
+        let directory = match req(&item, "kind")? {
+            "file" => false,
+            "directory" => true,
+            _ => return fail("Unknown attachment type"),
+        };
+        let relative = req(&item, "logicalPath")?;
+        let path =
+            crate::host_inspection::selected_path(FsPath::new(&base), relative, directory)
+                .map_err(|error| Failure(format!("Cannot open attachment {relative}: {error}")))?;
         paths.push((item, path));
     }
     Ok(paths)

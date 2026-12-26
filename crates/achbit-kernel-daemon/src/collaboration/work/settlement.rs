@@ -80,12 +80,23 @@ pub(in crate::collaboration) fn reject_launch(
     reason: &str,
 ) -> R<Value> {
     let attempt = current_attempt(task)?;
-    if !matches!(
-        opt(attempt, "status"),
-        Some("queued" | "running" | "waiting")
-    ) || attempt["registration"]["kind"] != "native"
-    {
-        return fail("No pending native launch");
+    let registration = &attempt["registration"];
+    // A native lease can precede its Session. Managed external attempts must
+    // still be queued, before the Host assumes responsibility for a process.
+    let pending = match opt(registration, "kind") {
+        Some("native") => matches!(
+            opt(attempt, "status"),
+            Some("queued" | "running" | "waiting")
+        ),
+        Some(_) => {
+            task["status"] == "queued"
+                && attempt["status"] == "queued"
+                && opt(registration, "launchMode").unwrap_or("managed") == "managed"
+        }
+        None => false,
+    };
+    if !pending {
+        return fail("No pending launch");
     }
     finish(db, project_id, task, attempt.clone(), "failed", reason)
 }
