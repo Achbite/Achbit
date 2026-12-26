@@ -4,14 +4,14 @@ import { t, type UiLanguage } from '../../i18n';
 
 // Never discard a custom warning or translate command text. Only the exact
 // Kernel summary can be reconstructed safely from the structured operation.
-export function approvalSummary(preview: EffectPreview, language: UiLanguage): string {
+function standardSummary(preview: EffectPreview, language: UiLanguage): string | undefined {
   const op = preview.operation;
-  if (!op) return preview.summary;
+  if (!op) return;
   const { toolName, arguments: args } = op;
   const service = toolName === 'browser.service' && args.action === 'start';
   const shell = toolName === 'bash' || toolName === 'powershell';
   const target = shell ? args.command : preview.logicalTargets.join(', ');
-  if (typeof target !== 'string') return preview.summary;
+  if (typeof target !== 'string') return;
   const format = (locale: UiLanguage) => {
     const action = service
       ? t(locale, 'agent.approval.runService', {
@@ -23,7 +23,12 @@ export function approvalSummary(preview: EffectPreview, language: UiLanguage): s
     return t(locale, 'agent.approval.asHost', { 0: action }) + reason;
   };
   const other = language === 'zh-CN' ? 'en-US' : 'zh-CN';
-  return preview.summary === format(other) ? format(language) : preview.summary;
+  if (preview.summary === format(other)) return format(language);
+  if (preview.summary === format(language)) return preview.summary;
+}
+
+export function approvalSummary(preview: EffectPreview, language: UiLanguage): string {
+  return standardSummary(preview, language) ?? preview.summary;
 }
 
 export function hasApprovalDetails(preview: EffectPreview): boolean {
@@ -49,21 +54,24 @@ export function ApprovalOperationDetails({ preview, language, inline = false }: 
       </div>)}
       {preview.effects.length > 0 && <div><dt>{t(language, 'agent.approval.effects')}</dt><dd>{preview.effects.map(effect => <code key={effect} title={effect}>
           {effect === 'workspaceRead' ? t(language, 'agent.permission.workspaceRead')
+            : inline && effect === 'network' ? t(language, 'agent.permission.networkRead')
             : inline && effect === 'process' ? t(language, 'agent.approval.process')
             : inline && effect === 'external' ? t(language, 'agent.permission.externalEffects') : effect}
         </code>)}</dd></div>}
       {targets.length > 0 && <div><dt>{t(language, 'agent.approval.targets')}</dt><dd>{targets.map(target => <code key={target}>{target}</code>)}</dd></div>}
     </dl>;
-  if (inline) return <section className="local-agent__approval-operation local-agent__decision-scope" aria-label={title}>
-    <pre className="local-agent__decision-command"><code>{approvalSummary(preview, language)}</code></pre>
+  if (!inline) return <details className="local-agent__decision-scope">
+    <DisclosureSummary>{title}</DisclosureSummary>
+    {data}
+  </details>;
+  const summary = standardSummary(preview, language);
+  return <section className="local-agent__approval-operation local-agent__decision-scope" aria-label={title}>
+    <pre className="local-agent__decision-command"><code>{summary ?? preview.summary}</code></pre>
+    {summary && preview.reviewPolicy?.githubConnection === true && <span>{t(language, 'agent.approval.githubConnection')}</span>}
     {data}
     {operation && <details className="local-agent__approval-arguments">
       <DisclosureSummary>{t(language, 'agent.approval.rawArguments')}</DisclosureSummary>
       <pre><code>{JSON.stringify(operation.arguments, null, 2)}</code></pre>
     </details>}
   </section>;
-  return <details className="local-agent__decision-scope">
-    <DisclosureSummary>{title}</DisclosureSummary>
-    {data}
-  </details>;
 }

@@ -179,6 +179,23 @@ fn cancellation_handle_observes_the_current_execution_phase() {
 }
 
 #[test]
+fn a_cancellation_waiter_distinguishes_a_connection_gate_from_an_unconfirmed_execution() {
+    for gate in [false, true] {
+        let control = AttemptControl::default();
+        let waiter = control.clone();
+        assert!(control.start_execution());
+        waiter.request_cancel();
+        assert_eq!(control.claim_outcome(), Some(ActivePhase::Executing));
+        if gate {
+            control.mark_approval_pending();
+        }
+        assert!(!waiter.completed_without_effect());
+        control.finish();
+        assert_eq!(waiter.completed_without_effect(), gate);
+    }
+}
+
+#[test]
 fn cancellation_during_execution_preserves_the_original_failure_in_the_record() {
     struct UnusedWorkspace;
     impl WorkspaceResolverPort for UnusedWorkspace {

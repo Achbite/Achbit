@@ -256,9 +256,19 @@ pub(crate) fn resolve_resource_for_read(
             ))
         }
     };
-    let root = root.canonicalize().map_err(|error| {
-        ApiResponse::error("conversation_resource_unavailable", error.to_string())
-    })?;
+    resolve_bound_resource(&root, resource)
+}
+
+fn resolve_bound_resource(
+    root: &std::path::Path,
+    resource: &ResourceReference,
+) -> Result<PathBuf, ResourceError> {
+    let root = if resource.workspace_id.is_some() {
+        crate::host_inspection::selected_path(root, ".", true)
+    } else {
+        root.canonicalize()
+    }
+    .map_err(|error| ApiResponse::error("conversation_resource_unavailable", error.to_string()))?;
     if root.is_file() {
         if resource.logical_path.is_empty() {
             return Ok(root);
@@ -270,6 +280,44 @@ pub(crate) fn resolve_resource_for_read(
     }
     crate::host_inspection::resolve_workspace_read_path(&root, &resource.logical_path)
         .map_err(|error| ApiResponse::error(error.code, error.message))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn workspace_browse_does_not_follow_a_replaced_catalog_root() {
+    use std::os::unix::fs::symlink;
+    let tree = tempfile::tempdir().unwrap();
+    let parent = tree.path().canonicalize().unwrap();
+    let root = parent.join("selected");
+    let other = parent.join("outside");
+    for path in [&root, &other] {
+        fs::create_dir(path).unwrap();
+        fs::write(path.join(" report"), "result").unwrap();
+        symlink(" report", path.join("alias")).unwrap();
+    }
+    let resource = ResourceReference {
+        workspace_id: Some("workspace:project".into()),
+        logical_path: "alias".into(),
+        file_grant: None,
+        change: None,
+    };
+    assert_eq!(
+        resolve_bound_resource(&root, &resource).unwrap(),
+        root.join(" report")
+    );
+    fs::rename(&root, parent.join("moved")).unwrap();
+    let missing = resolve_bound_resource(&root, &resource).unwrap_err();
+    assert_eq!(
+        missing.error.as_deref(),
+        Some("conversation_resource_unavailable")
+    );
+    assert!(missing
+        .message
+        .as_deref()
+        .unwrap()
+        .contains(&root.canonicalize().unwrap_err().to_string()));
+    symlink(&other, &root).unwrap();
+    assert!(resolve_bound_resource(&root, &resource).is_err());
 }
 
 #[derive(Serialize)]

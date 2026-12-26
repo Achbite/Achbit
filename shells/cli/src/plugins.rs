@@ -62,6 +62,11 @@ async fn github(client: &HttpKernelClient, action: &str) -> Result<Outcome, Stri
     if action == "cancel" {
         return Ok(Outcome::Done);
     }
+    if state["started"] != true {
+        return Err(
+            "This command did not start the GitHub connection. Check the Host and retry.".into(),
+        );
+    }
     let generation = state["generation"].clone();
     let mut shown = false;
     while state["pending"] == true {

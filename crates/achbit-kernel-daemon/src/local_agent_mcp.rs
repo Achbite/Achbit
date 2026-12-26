@@ -101,10 +101,15 @@ pub(crate) struct McpToolCallFailure {
 }
 
 impl McpTool {
+    pub(crate) fn uses_cli(&self) -> bool {
+        matches!(self.instance.client, ToolClient::Cli(_))
+    }
+
     pub(crate) fn call(
         &self,
         mut input: Value,
         context: &KernelToolExecutionContext,
+        cleanup: &mut Option<crate::local_agent_cli::StopFailure>,
     ) -> Result<McpToolCallResult, McpRuntimeError> {
         if self.plugin_uri == "plugin://chrome-devtools@builtin" && self.remote_name == "new_page" {
             if let Some(arguments) = input.as_object_mut() {
@@ -145,7 +150,9 @@ impl McpTool {
             ToolClient::Mcp(client) => {
                 client.call_tool(&self.remote_name, input, metadata, &context.cancellation)
             }
-            ToolClient::Cli(client) => client.call(&self.remote_name, input, metadata, context),
+            ToolClient::Cli(client) => {
+                client.call(&self.remote_name, input, metadata, context, cleanup)
+            }
         }?;
         if self.plugin_uri == "plugin://chrome-devtools@builtin" {
             if let Some(content) = result.output["content"].as_array_mut() {

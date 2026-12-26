@@ -342,7 +342,7 @@ for line in sys.stdin:
             .tools()
             .next()
             .unwrap()
-            .call(json!({"filePath":file}), &context)
+            .call(json!({"filePath":file}), &context, &mut None)
             .unwrap();
         assert!(result.failure.is_none());
         serde_json::from_str::<Value>(result.output["content"][0]["text"].as_str().unwrap())
@@ -726,7 +726,7 @@ fn cli_completion_reclaims_pipe_holders_after_the_launcher_exits() {
             cancellation: Default::default(),
             progress: Default::default(),
         };
-        let _ = send.send(cli.call("spawn", json!({}), None, &context));
+        let _ = send.send(cli.call("spawn", json!({}), None, &context, &mut None));
     });
     let deadline = Instant::now() + Duration::from_secs(3);
     while !pid_path.exists() && Instant::now() < deadline {
@@ -865,8 +865,8 @@ for line in sys.stdin:
         cancellation: Default::default(),
         progress: Default::default(),
     };
-    let old_result = original.call(json!({}), &context).unwrap();
-    let new_result = current.call(json!({}), &context).unwrap();
+    let old_result = original.call(json!({}), &context, &mut None).unwrap();
+    let new_result = current.call(json!({}), &context, &mut None).unwrap();
     let old_text = old_result.output["content"][0]["text"].as_str().unwrap();
     let new_text = new_result.output["content"][0]["text"].as_str().unwrap();
     assert!(old_text.ends_with(":first") && new_text.ends_with(":shared"));
@@ -875,10 +875,17 @@ for line in sys.stdin:
     unchanged.shutdown().unwrap();
     refreshed.shutdown().unwrap();
     settled.shutdown().unwrap();
-    assert!(current.call(json!({}), &context).unwrap().failure.is_none());
+    assert!(current
+        .call(json!({}), &context, &mut None)
+        .unwrap()
+        .failure
+        .is_none());
     stable.shutdown().unwrap();
     assert_eq!(
-        original.call(json!({}), &context).unwrap_err().code,
+        original
+            .call(json!({}), &context, &mut None)
+            .unwrap_err()
+            .code,
         "mcp_server_stopped"
     );
 }
@@ -935,7 +942,7 @@ for line in sys.stdin:
             .tools()
             .find(|tool| tool.remote_name == name)
             .unwrap()
-            .call(json!({}), &context())
+            .call(json!({}), &context(), &mut None)
     };
     let one = call(&first, "first").unwrap();
     let two = call(&second, "second").unwrap();
@@ -1023,13 +1030,13 @@ fn cli_generations_execute_pinned_entries_without_a_server() {
         .tools()
         .next()
         .unwrap()
-        .call(json!({}), &context("old"))
+        .call(json!({}), &context("old"), &mut None)
         .unwrap();
     let new = second
         .tools()
         .next()
         .unwrap()
-        .call(json!({}), &context("new"))
+        .call(json!({}), &context("new"), &mut None)
         .unwrap();
     assert!(old.failure.is_none() && new.failure.is_none());
     assert_eq!(old.output["version"], "first");
@@ -1118,7 +1125,7 @@ fn cancelled_tool_call_stops_and_reclaims_the_stdio_server() {
     };
 
     let error = tool
-        .call(json!({ "text": "Achbit" }), &context)
+        .call(json!({ "text": "Achbit" }), &context, &mut None)
         .expect_err("cancelled MCP call must fail after process cleanup");
     assert_eq!(error.code, "mcp_tool_cancelled");
     runtime

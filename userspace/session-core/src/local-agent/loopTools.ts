@@ -1,6 +1,6 @@
 import { KERNEL_REQUEST_VERSION, KERNEL_REPLY_VERSION, providerRuntimeForPurpose } from '@achbit/protocol';
 import type {
-  SessionEvent, PlanAuthority, ToolExecutionRequest, LocalAgentError, NewSessionEvent, ToolExecutionReply,
+  SessionEvent, PlanAuthority, EffectPreview, ToolExecutionRequest, LocalAgentError, NewSessionEvent, ToolExecutionReply,
   ToolExecutionRecord, ToolInputRejection, RunSettlement, RunRuntimeSnapshot, PreparedToolDescriptor,
 } from '@achbit/protocol';
 import type { LoopSnapshot, AgentLoopDeps, LoopResult, LoopCommand, ExpectedToolRecordIdentity } from './loopTypes.js';
@@ -9,9 +9,10 @@ import {
   runRuntimeSnapshot, providerTurnSettledEvent, failedProviderTurnFacts, orderedProviderCallFacts, hasSettlement, settlementResult,
   finishingResult, localAgentError,
 } from './loopFacts.js';
+import { fileAddresses, type FileAddresses } from './fileAddresses.js';
 import { preparePlanReview } from './planReview.js';
 import {
-  approvalNeedsAgentReview, decodeApprovalReview, MAX_APPROVAL_EVIDENCE_ROUNDS, prepareApprovalReview, ApprovalReviewFormatFailure,
+  approvalNeedsAgentReview, approvalReviewInputs, decodeApprovalReview, MAX_APPROVAL_EVIDENCE_ROUNDS, prepareApprovalReview, ApprovalReviewFormatFailure,
 } from './approvalReview.js';
 import { LoopFailure, errorFact } from './loopFailure.js';
 import { consumeTextProvider, consumeProvider } from './loopProvider.js';
@@ -192,6 +193,8 @@ async function acceptToolReply(deps: AgentLoopDeps, requestEvent: ToolRequestEve
       let verdict: ReturnType<typeof decodeApprovalReview> = { decision: 'ask', reason: 'Automatic review did not finish.' };
       const evidenceEvents: SessionEvent[] = [];
       let formatRetried = false;
+      let selection: ReturnType<typeof approvalReviewInputs> | undefined;
+      let addresses: FileAddresses | undefined;
       const reviewScope = createApprovalReviewScope(deps, approvalId, baseline, signal);
       try {
         for (let round = 0; round <= MAX_APPROVAL_EVIDENCE_ROUNDS + 1; round++) {
@@ -201,7 +204,14 @@ async function acceptToolReply(deps: AgentLoopDeps, requestEvent: ToolRequestEve
           let review: ReturnType<typeof prepareApprovalReview> | undefined;
           try {
             reviewScope.signal.throwIfAborted();
-            review = prepareApprovalReview(reviewSnapshot, runtime, pending, reviewRequestId, formatRetried, evidenceEvents, round >= MAX_APPROVAL_EVIDENCE_ROUNDS);
+            selection ??= approvalReviewInputs(reviewSnapshot, runId);
+            if (!formatRetried) addresses = await fileAddresses({
+              sessionId: reviewSnapshot.state.sessionId, runId, runtime,
+              events: evidenceEvents.length ? [...reviewSnapshot.events, ...evidenceEvents] : reviewSnapshot.events,
+              ...selection.workspaces, resolveAttachmentLocations: deps.composition.runPreparation.resolveAttachmentLocations,
+            }, reviewScope.signal, selection.sequences);
+            review = prepareApprovalReview(reviewSnapshot, runtime, pending, reviewRequestId, formatRetried, evidenceEvents,
+              round >= MAX_APPROVAL_EVIDENCE_ROUNDS, addresses, selection);
             await commit({ type: 'context.composed', sessionId: snapshot.state.sessionId, runId, payload: review.receipt });
             let summary: string;
             if (review.request.tools.length) {
@@ -356,6 +366,14 @@ export function interruptedApprovalReviews(snapshot: LoopSnapshot, runId: string
         error: { code: 'approval_review_interrupted', message: reason } } }));
 }
 
+// A permission change cannot answer a pending login question. An explicit
+// denial still returns to Kernel admission and never dispatches the plugin.
+function connectionPending(preview: EffectPreview, state: SessionState) {
+  if (preview.reviewPolicy?.githubConnection !== true) return false;
+  const permission = preview.reviewPolicy.subject === 'network' ? 'agent.permissions.networkRead' : 'agent.permissions.external';
+  return (state.publishedPermissions ?? state.permissionOverrides)[permission] !== 'deny';
+}
+
 /** Execution is concurrent; all facts still pass through the Actor's serial commit port. */
 export async function dispatchPendingTools(snapshot: LoopSnapshot, deps: AgentLoopDeps, runId: string, signal: AbortSignal, restore?: 'resume' | 'recover'): Promise<LoopResult | undefined> {
   // The turn already captured pending proposals. Execution still obtains current permissions and effects.
@@ -367,7 +385,7 @@ export async function dispatchPendingTools(snapshot: LoopSnapshot, deps: AgentLo
     const changedAt = restore === 'resume' ? snapshot.events.findLast(event => event.type === 'session.permissions.updated')?.sequence ?? 0 : 0;
     const permissions = JSON.stringify(snapshot.state.publishedPermissions ?? snapshot.state.permissionOverrides);
     for (const approval of snapshot.state.pendingApprovals) {
-      if (approval.runId === runId && approval.sequence > changedAt) priorWaits.set(approval.callId, permissions);
+      if (approval.runId === runId && (approval.sequence > changedAt || connectionPending(approval.preview, snapshot.state))) priorWaits.set(approval.callId, permissions);
     }
   }
   const parallel = deps.toolExecution === 'parallel';
@@ -424,13 +442,22 @@ export async function dispatchPendingTools(snapshot: LoopSnapshot, deps: AgentLo
     // Later order barriers were never submitted, even if the current segment failed.
     const current = await deps.readSnapshot();
     const unresolved = new Set(pendingToolRequests(current.events, runId).map(event => event.callId));
-    for (const event of pending.slice(enteredSegmentEnd)) if (unresolved.has(event.callId)) await deps.commit({
-      type: 'tool.not-executed', sessionId: event.sessionId, runId, callId: event.callId,
-      payload: { attemptId: event.payload.attemptId, reason: 'cancelled' },
-    });
+    for (const event of pending.slice(enteredSegmentEnd)) if (unresolved.has(event.callId)) {
+      await markNotExecuted(deps, signal, event);
+    }
     throw error;
   }
   return undefined;
+}
+
+async function markNotExecuted(deps: AgentLoopDeps, signal: AbortSignal, event: ToolRequestEvent, predecessorCallId?: string) {
+  await deps.commit(current => {
+    // Service shutdown suspends the run. The same unanswered gate must survive restart.
+    if (signal.reason === 'session_service_stopped' && awaitingApproval(current.events, event)) return [];
+    return [{ type: 'tool.not-executed', sessionId: event.sessionId, runId: event.runId, callId: event.callId,
+      payload: { attemptId: event.payload.attemptId, reason: predecessorCallId ? 'dependencyFailed' : 'cancelled',
+        ...(predecessorCallId ? { predecessorCallId } : {}) } }];
+  });
 }
 
 async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent[], dependencies: Map<string, string[]>,
@@ -456,29 +483,26 @@ async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent
     if (!failure || signal.aborted && failure.error === signal.reason) failure = { error };
     controller.abort(error);
   };
-  const markNotExecuted = async (event: ToolRequestEvent, predecessorCallId?: string) => {
-    await deps.commit({ type: 'tool.not-executed', sessionId: event.sessionId, runId, callId: event.callId,
-      payload: { attemptId: event.payload.attemptId, reason: predecessorCallId ? 'dependencyFailed' : 'cancelled',
-        ...(predecessorCallId ? { predecessorCallId } : {}) } });
-  };
   try {
     while (true) {
       const snapshot = await deps.readSnapshot();
       const pending = new Set(pendingToolRequests(snapshot.events, runId).map(event => event.callId));
+      if (signal.reason === 'session_service_stopped') signal.throwIfAborted();
       const remaining = segment.filter(event => pending.has(event.callId));
       if (!remaining.length && !active.size) break;
       for (const event of remaining) {
         if (active.has(event.callId)) continue;
-        if (controller.signal.aborted) { await markNotExecuted(event); approvals.delete(event.callId); continue; }
+        if (controller.signal.aborted) { await markNotExecuted(deps, signal, event); approvals.delete(event.callId); continue; }
         const predecessors = dependencies.get(event.callId) ?? [];
         const failed = deps.toolExecution !== 'parallel'
           && predecessors.find(id => !pending.has(id) && snapshot.state.activities[`tool:${id}`]?.status !== 'completed');
-        if (failed) { await markNotExecuted(event, failed); continue; }
+        if (failed) { await markNotExecuted(deps, signal, event, failed); continue; }
         if (predecessors.some(id => pending.has(id))) continue;
         const waiting = approvals.get(event.callId);
         if (waiting) {
           const approval = latestApproval(snapshot.events, runId, event.callId);
-          if (!approval.resolved && JSON.stringify(snapshot.state.publishedPermissions ?? snapshot.state.permissionOverrides) === waiting) continue;
+          if (!approval.resolved && (JSON.stringify(snapshot.state.publishedPermissions ?? snapshot.state.permissionOverrides) === waiting
+            || (approval.requested && connectionPending(approval.requested.payload.preview, snapshot.state)))) continue;
           approvals.delete(event.callId);
         }
         if (deps.toolExecution !== 'parallel' && active.size >= 4) continue;
@@ -488,7 +512,7 @@ async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent
           queuedGates.delete(event.callId);
           // Keep one gate processor in the existing pool. Its Provider/evidence reads may take
           // time; the other slots must still publish terminals and admit independent successors.
-          if (gate.fileGrants === fileGrants(snapshot)) {
+          if (gate.fileGrants === fileGrants(snapshot) || connectionPending(gate.reply.preview, snapshot.state)) {
             reviewing = event.callId;
             active.set(event.callId, acceptToolReply(deps, event, gate.reply, controller.signal).then(
               accepted => ({ event, accepted, permissions: gate.permissions }), error => ({ event, error })));
@@ -541,7 +565,7 @@ async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent
       try {
         if ('error' in completed) throw completed.error;
         if (completed.reply.status === 'approvalRequired') {
-          if (controller.signal.aborted) await markNotExecuted(event);
+          if (controller.signal.aborted) await markNotExecuted(deps, signal, event);
           else queuedGates.set(event.callId, { reply: completed.reply, permissions: completed.permissions, fileGrants: completed.fileGrants });
         } else await acceptToolReply(deps, event, completed.reply, controller.signal);
       } catch (error) {
@@ -556,18 +580,27 @@ async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent
     for (const item of await Promise.all(active.values())) {
       if ('error' in item) {
         stop(item.error);
-        if (reviewing === item.event.callId) await markNotExecuted(item.event);
-      } else if ('accepted' in item || item.reply.status === 'approvalRequired') await markNotExecuted(item.event);
+        if (reviewing === item.event.callId) await markNotExecuted(deps, signal, item.event);
+      } else if ('accepted' in item || item.reply.status === 'approvalRequired') await markNotExecuted(deps, signal, item.event);
       else await acceptToolReply(deps, item.event, item.reply, controller.signal);
     }
     const current = await deps.readSnapshot();
     for (const event of segment) if (!active.has(event.callId)
       && pendingToolRequests(current.events, runId).some(item => item.callId === event.callId)
-      && !current.events.some(item => item.type === 'tool.started' && item.callId === event.callId)) await markNotExecuted(event);
+      && !current.events.some(item => item.type === 'tool.started' && item.callId === event.callId)) await markNotExecuted(deps, signal, event);
   } finally { signal.removeEventListener('abort', onAbort); }
   if (failure) throw failure.error;
   signal.throwIfAborted();
   return undefined;
+}
+
+// A missing kernel record proves nothing about a dispatch after approval.
+// Recovery and a cold stop must use the same evidence of a still-pending wait.
+export function awaitingApproval(events: readonly SessionEvent[], request: ToolRequestEvent): boolean {
+  const { runId, callId } = request;
+  const { requested, resolved } = latestApproval(events, runId, callId);
+  return !!requested && !resolved && !events.some(event => event.type === 'tool.started'
+    && event.runId === runId && event.callId === callId && event.sequence > requested.sequence);
 }
 
 export async function cancelRun(
@@ -595,7 +628,7 @@ export async function cancelRun(
     if (reply.status !== 'notFound') {
       await commitToolRecord(reply.record, expectedToolRecordIdentity(snapshot, current), commit);
       if (reply.record.outcome === 'indeterminate') indeterminate = reply.record.error;
-    } else if (latestApproval(snapshot.events, command.runId, current.callId).requested) {
+    } else if (awaitingApproval(snapshot.events, current)) {
       await commit({ type: 'tool.not-executed', sessionId: snapshot.state.sessionId, runId: command.runId,
         callId: current.callId, payload: { attemptId: current.payload.attemptId, reason: 'cancelled' } });
     } else {

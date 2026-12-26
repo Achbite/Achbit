@@ -1,3 +1,4 @@
+import type { FileAddresses } from '../fileAddresses.js';
 import type { SessionEvent } from '@achbit/protocol';
 import type { JournalReplay } from './journalIndex.js';
 import { attachToolCall, requiredProviderCallId, providerReasoning } from './providerMessages.js';
@@ -15,6 +16,7 @@ export function appendToolUpdate(
     'run.host.rebound' |
     'context.composed' }>,
   replay: JournalReplay,
+  addresses?: FileAddresses,
 ): void {
   const {
     resultHandles, messages, pendingHostRebinds, pendingRunEvidence, pendingProcessUpdates,
@@ -74,7 +76,7 @@ export function appendToolUpdate(
         providerCallId: requiredProviderCallId(providerCallIdByLogicalCallId, event.callId),
         toolOutcome: event.payload.record.outcome,
         content: toolResultContent(event.payload.record, approval, resultHandles(event.callId), callCodecs?.get(event.callId)?.codingTools,
-          resourceGuidance.get(`tool-result:${event.callId}`), reader),
+          resourceGuidance.get(`tool-result:${event.callId}`), reader, addresses),
       },
     });
   } else if (event.type === 'process.updated') {

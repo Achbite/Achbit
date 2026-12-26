@@ -55,3 +55,41 @@ fn model_review_and_user_decision_have_distinct_actions_and_exact_details() {
         assert!(handoff.contains("/reply") && handoff.contains("Scope needs confirmation"));
     }
 }
+
+#[test]
+fn terminal_approval_github_login_keeps_the_operation_and_reply_in_both_languages() {
+    let mut p = crate::conversation_input::fixtures::waiting_projection(
+        "pendingApproval",
+        json!({
+            "approvalId":"approval:test","callId":"call:test","runId":"run:test","sequence":2,"createdAt":"now",
+            "preview":{"summary":"Run github.search: https://api.github.com","reviewPolicy":{"githubConnection":true},
+                "effects":["network"],"logicalTargets":["https://api.github.com"],
+                "operation":{"toolName":"github.search","arguments":{"query":"original {0}"}}}
+        }),
+    );
+    let command = "achbit-cli plugins github login";
+    for (language, instruction) in [
+        (Language::ZhCn, "连接 GitHub"),
+        (Language::EnUs, "Connect GitHub"),
+    ] {
+        let details = decision_details(language, Some(&p));
+        assert!(details.contains("original {0}"));
+        for text in [
+            details,
+            decision_lines(language, Some(&p))
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ] {
+            assert!(text.contains("github.search") && text.contains("/reply"));
+            assert!(text.contains(instruction), "{text}");
+            assert_eq!(text.matches(command).count(), 1);
+        }
+    }
+    let legacy = format!("Warning {{0}}. Run {command} on the Host.");
+    p.pending_approval.as_mut().unwrap().preview.summary = legacy.clone();
+    let details = decision_details(Language::ZhCn, Some(&p));
+    assert!(details.contains(&legacy));
+    assert_eq!(details.matches(command).count(), 1);
+}

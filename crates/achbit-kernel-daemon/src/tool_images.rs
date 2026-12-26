@@ -336,6 +336,7 @@ print(json.dumps({{'content':[{{'type':'image','path':'screen.png','mimeType':'i
                 json!({}),
                 Some(json!({"trace":"original-metadata"})),
                 &archive.context(),
+                &mut None,
             )
             .unwrap();
         assert!(result.failure.is_none());

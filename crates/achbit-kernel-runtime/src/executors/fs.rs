@@ -53,6 +53,7 @@ impl KernelToolExecutor for FsReadExecutor {
         }
         if self.images {
             if let Some(mut image) = read_image(&target)? {
+                record_project_path(&mut image, &target, &context)?;
                 image["workspaceId"] = serde_json::json!(workspace_id(&context)?);
                 image["path"] = serde_json::json!(normalize_relative_path(&path));
                 return Ok(ok(invocation.id, image));
@@ -96,11 +97,17 @@ fn record_project_path(
     context: &KernelToolExecutionContext,
 ) -> KernelResult<()> {
     if let Ok(path) = target.strip_prefix(workspace_root(context)?) {
-        out["verifiedProjectPath"] = serde_json::json!(if path.as_os_str().is_empty() {
-            ".".into()
-        } else {
-            path.to_string_lossy().replace('\\', "/")
-        });
+        let Some(path) = path.to_str() else {
+            return Ok(());
+        };
+        // A literal POSIX backslash cannot round-trip through a workspace address.
+        if !cfg!(windows) && path.contains('\\') {
+            return Ok(());
+        }
+        let path = if path.is_empty() { "." } else { path };
+        #[cfg(windows)]
+        let path = path.replace('\\', "/");
+        out["verifiedProjectPath"] = Value::from(path);
     }
     Ok(())
 }

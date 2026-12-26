@@ -1076,6 +1076,10 @@ impl PreparedCatalogBinding {
         supports_background(self.tool_name(), &self.entry().binding)
     }
 
+    pub(crate) fn uses_cli(&self) -> bool {
+        matches!(&self.entry().binding, ToolExecutorBinding::Mcp(tool) if tool.uses_cli())
+    }
+
     pub(crate) fn uses_external_runtime(&self) -> bool {
         matches!(&self.entry().binding, ToolExecutorBinding::Mcp(_))
     }
@@ -1275,6 +1279,7 @@ impl PreparedCatalogBinding {
         invocation_id: &str,
         input: PreparedToolInput,
         context: KernelToolExecutionContext,
+        cleanup: &mut Option<crate::local_agent_cli::StopFailure>,
     ) -> Result<KernelToolExecutionResult, ToolCatalogError> {
         match (&self.entry().binding, input) {
             (ToolExecutorBinding::Artifact, PreparedToolInput::Dynamic { arguments, .. }) => {
@@ -1445,7 +1450,7 @@ impl PreparedCatalogBinding {
                     arguments: input, ..
                 },
             ) => tool
-                .call(input, &context)
+                .call(input, &context, cleanup)
                 .map(|result| {
                     let error = result.failure.map(|failure| KernelToolExecutionFailure {
                         code: failure.code,

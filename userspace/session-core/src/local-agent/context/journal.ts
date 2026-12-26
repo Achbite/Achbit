@@ -4,6 +4,7 @@ import { journalModelViews } from '../modelView.js';
 import { type ReadSurface, managedJobFromRecord } from '../modelToolResult.js';
 import type { SkillSurface } from '../skillDiscovery.js';
 import type { ConfirmedProjectReply } from '../projectMailbox.js';
+import type { FileAddresses } from '../fileAddresses.js';
 import type { ContextMessageContribution } from '../plugins.js';
 import { createJournalReplay, type JournalSegments } from './journalIndex.js';
 import { retainJournalHistory, finishJournalMessages } from './journalHistory.js';
@@ -26,6 +27,7 @@ export function messagesFromJournal(
   skills?: SkillSurface,
   projectReply?: ConfirmedProjectReply,
   segments?: JournalSegments,
+  addresses?: FileAddresses,
 ): ContextMessageContribution[] {
   const replay = createJournalReplay({
     events, runId, workspaceBindings, modelViewEvents, includeReviewEvidence, callCodecs,
@@ -68,7 +70,7 @@ export function messagesFromJournal(
     switch (event.type) {
       case 'message.committed':
       case 'narrative.committed':
-        appendConversationMessage(event, replay, messageBindings, changedBindings);
+        appendConversationMessage(event, replay, messageBindings, changedBindings, addresses);
         break;
       case 'interaction.requested':
       case 'interaction.resolved':
@@ -105,7 +107,7 @@ export function messagesFromJournal(
       case 'process.wait.changed':
       case 'run.host.rebound':
       case 'context.composed':
-        appendToolUpdate(event, replay);
+        appendToolUpdate(event, replay, addresses);
         break;
       case 'provider.turn.settled':
         appendProviderTurn(event, replay);

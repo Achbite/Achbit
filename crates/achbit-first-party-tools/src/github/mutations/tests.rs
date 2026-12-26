@@ -44,6 +44,47 @@ fn checks_carry_job_ids_and_page_through_both_status_sources() {
     assert_eq!(api.writes(), 0);
 }
 
+#[test]
+fn checks_only_ignore_case_in_the_actions_repository_name() {
+    let commit = "a".repeat(40);
+    let input = json!({"repository":"owner/Repo","sha":commit});
+    for (url, job) in [
+        (
+            "https://github.com/Owner/repo/actions/runs/1/job/42#step:2:3",
+            Some(42),
+        ),
+        ("https://github.com/Other/Repo/actions/runs/1/job/42", None),
+        ("https://github.com/owner/Repo2/actions/runs/1/job/42", None),
+        ("https://github.com/owner/Repo/checks/1", None),
+        ("https://example.com/owner/Repo/actions/runs/1/job/42", None),
+        ("http://github.com/owner/Repo/actions/runs/1/job/42", None),
+        ("https://github.com/owner/Repo/Actions/runs/1/job/42", None),
+        (
+            "https://github.com/owner/Repo/actions/runs/1?next=/job/42",
+            None,
+        ),
+        (
+            "https://github.com/owner/Repo/actions/runs/bad/job/42",
+            None,
+        ),
+        ("https://github.com/owner/Repo/actions/runs/1/job/0", None),
+        ("https://github.com/owner/Repo/actions/runs/1/job/+42", None),
+        ("https://github.com/owner/Repo/actions/runs/1/job/42x", None),
+    ] {
+        let api = Fixture::with(vec![
+            json!({"total_count":1,"check_runs":[{"id":8,"details_url":url}]}),
+            json!({"total_count":0,"statuses":[]}),
+        ]);
+        let result = ci::checks(&api, &input).unwrap();
+        assert_eq!(result["checkRuns"][0]["id"], 8);
+        assert_eq!(result["checkRuns"][0]["jobId"], json!(job), "{url}");
+        assert_eq!(
+            api.calls.borrow()[0].1,
+            format!("/repos/owner/Repo/commits/{commit}/check-runs?per_page=30&page=1")
+        );
+    }
+}
+
 fn target() -> Value {
     json!({"repository":"org/repo","account":"tester","number":4,"base":"main","headSha":"a".repeat(40),"method":"merge"})
 }
@@ -208,4 +249,76 @@ fn explicit_auth_and_status_are_distinct_from_anonymous_access() {
             .code,
         "github_auth_required"
     );
+}
+
+#[test]
+fn merge_uses_one_canonical_head_and_checks_both_commit_ids_after_the_write() {
+    let mut input = target();
+    input["headSha"] = json!("Aa".repeat(20));
+    for (head, merged, reply, confirmed) in [
+        ("A", "B".repeat(40), json!({"sha":"b".repeat(40)}), true),
+        ("a", "b".repeat(40), json!({}), true),
+        ("c", "b".repeat(40), json!({"sha":"b".repeat(40)}), false),
+        ("a", "c".repeat(40), json!({"sha":"b".repeat(40)}), false),
+        ("a", "ä".repeat(20), json!({"sha":"ä".repeat(20)}), false),
+        ("a", "b".repeat(39), json!({}), false),
+    ] {
+        let mut after = live();
+        after["head"]["sha"] = json!(head.repeat(40));
+        after["merged"] = json!(true);
+        after["merge_commit_sha"] = json!(merged);
+        let api = Fixture::with(vec![
+            json!({"delete_branch_on_merge":false}),
+            live(),
+            reply,
+            after,
+        ]);
+        let result = submit(&api, "pr.merge", &input);
+        if confirmed {
+            assert_eq!(result.unwrap()["state"], "merged");
+        } else {
+            assert_eq!(result.unwrap_err().code, "github_write_unconfirmed");
+        }
+        assert_eq!(api.writes(), 1);
+        assert_eq!(
+            api.calls.borrow()[3].2.as_ref().unwrap()["sha"],
+            "a".repeat(40)
+        );
+        assert_eq!(input["headSha"], "Aa".repeat(20));
+    }
+}
+
+#[test]
+fn review_checks_the_pinned_head_before_submission_and_the_returned_commit_afterwards() {
+    let mut input = json!({"repository":"org/repo","account":"tester","number":4,
+        "event":"APPROVE","body":"Approved","headSha":"A".repeat(40)});
+    for (commit, confirmed) in [("Aa".repeat(20), true), ("b".repeat(40), false)] {
+        let api = Fixture::with(vec![
+            live(),
+            json!({"id":1,"html_url":"url","user":{"login":"tester"},"state":"APPROVED","body":"Approved","commit_id":commit}),
+        ]);
+        let result = submit(&api, "pr.review", &input);
+        if confirmed {
+            assert_eq!(result.unwrap()["state"], "APPROVED");
+        } else {
+            assert_eq!(result.unwrap_err().code, "github_write_unconfirmed");
+        }
+        assert_eq!(api.writes(), 1);
+        assert_eq!(
+            api.calls.borrow()[2].2.as_ref().unwrap()["commit_id"],
+            "a".repeat(40)
+        );
+        assert_eq!(input["headSha"], "A".repeat(40));
+    }
+    for (head, error) in [
+        ("b".repeat(40), "github_target_changed"),
+        ("a".repeat(39), "tool_input_invalid"),
+        ("a".repeat(41), "tool_input_invalid"),
+        ("ä".repeat(20), "tool_input_invalid"),
+    ] {
+        input["headSha"] = json!(head);
+        let api = Fixture::with(vec![live()]);
+        assert_eq!(submit(&api, "pr.review", &input).unwrap_err().code, error);
+        assert_eq!(api.writes(), 0);
+    }
 }

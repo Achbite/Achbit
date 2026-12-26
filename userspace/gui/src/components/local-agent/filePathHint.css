@@ -1,0 +1,13 @@
+.settings-help-tooltip.conversation-file-path-hint {
+  max-width: min(360px, calc(100vw - 24px));
+  max-height: min(45vh, 360px);
+  padding: 8px 14px;
+  border-radius: 15px;
+  background: color-mix(in srgb, var(--ac-shadow-color) 86%, var(--ac-fixed-white));
+  color: var(--ac-fixed-white);
+  font: var(--ac-font-code-size)/1.45 var(--ac-font-code);
+  text-align: center;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.settings-help-tooltip.conversation-file-path-hint:popover-open { animation-delay: 0ms; }

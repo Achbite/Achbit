@@ -383,6 +383,72 @@ fn builtin_registry_executes_a_prepared_file_read() {
     assert_eq!(result.output["content"], "Achbit\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn absolute_read_distinguishes_literal_backslashes_from_nested_paths() {
+    let workspace = TempWorkspace::new("literal-backslash");
+    let root = workspace.0.canonicalize().unwrap();
+    fs::create_dir(root.join("a")).unwrap();
+    fs::write(root.join(r"a\b.md"), "literal").unwrap();
+    fs::write(root.join("a/b.md"), "nested").unwrap();
+    let registry = KernelExecutorRegistry::from_executors(builtin_executors(
+        &KernelToolRegistry::default(),
+        KernelExecutorConfig::default(),
+        Arc::new(EmptySecretProvider),
+    ));
+    for (name, content, project_path) in [
+        ("a/b.md", "nested", Some("a/b.md")),
+        (r"a\b.md", "literal", None),
+    ] {
+        let target = root.join(name);
+        let result = registry
+            .invoke(
+                invocation(
+                    "invocation:read",
+                    "fs.read",
+                    serde_json::json!({ "path": target }),
+                ),
+                context_with_target(&root, name),
+            )
+            .unwrap();
+        assert_eq!(result.output["content"], content);
+        assert_eq!(result.output["path"], serde_json::json!(target));
+        assert_eq!(
+            result.output.get("verifiedProjectPath"),
+            project_path.map(serde_json::Value::from).as_ref()
+        );
+    }
+}
+
+#[test]
+fn absolute_image_read_keeps_the_request_and_verified_reader_location() {
+    let workspace = TempWorkspace::new("image-read");
+    let target = workspace.0.canonicalize().unwrap().join(" chart.png");
+    fs::write(&target, b"\x89PNG\r\n\x1a\n\0\0\0\r").unwrap();
+    let registry = KernelExecutorRegistry::from_executors(builtin_executors(
+        &KernelToolRegistry::default(),
+        KernelExecutorConfig {
+            read_images: true,
+            ..Default::default()
+        },
+        Arc::new(EmptySecretProvider),
+    ));
+    let result = registry
+        .invoke(
+            invocation(
+                "invocation:read-image",
+                "fs.read",
+                serde_json::json!({ "path": target }),
+            ),
+            context_with_target(&workspace.0, " chart.png"),
+        )
+        .unwrap();
+
+    assert_eq!(result.output["content"][0]["type"], "image");
+    assert_eq!(result.output["path"], serde_json::json!(target));
+    assert_eq!(result.output["verifiedProjectPath"], " chart.png");
+}
+
 #[test]
 fn builtin_registry_rejects_a_cancelled_attempt_before_execution() {
     let workspace = TempWorkspace::new("registry-cancelled");

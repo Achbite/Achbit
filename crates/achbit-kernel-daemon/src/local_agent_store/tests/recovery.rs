@@ -371,3 +371,92 @@ fn restored_file_grants_preserve_allowed_paths_revocation_and_journal_errors() {
         .expect("corrupt middle event must fail recovery");
     assert_eq!(error.code, "permission_model_restore_failed");
 }
+
+#[test]
+fn cold_cleanup_excludes_only_unanswered_legacy_github_login_probes() {
+    let store = Store::new();
+    let journal = LocalAgentJournal::open(&store.path()).unwrap();
+    journal
+        .create_session("s", "Login", &json!([]), None, None)
+        .unwrap();
+    journal.append(&json!({"type":"run.started","sessionId":"s","runId":"r",
+        "payload":{"inputMessageId":"message:start","workspaceBindings":[],"runtimeSnapshot":runtime_snapshot()}})).unwrap();
+    let append = |call: &str, kind: &str, payload: Value| {
+        journal
+            .append(
+                &json!({"sessionId":"s","runId":"r","callId":call,"type":kind,"payload":payload}),
+            )
+            .unwrap();
+    };
+    let github = "github.actions.logs";
+    let start = json!({"attemptId":"attempt","startedAt":"100"});
+    for call in [
+        "waiting",
+        "cancelled",
+        "adjacent",
+        "wrong",
+        "ordinary",
+        "nonbool",
+        "answered",
+        "restarted",
+    ] {
+        let tool = if call == "ordinary" { "bash" } else { github };
+        append(
+            call,
+            "tool.requested",
+            json!({"providerCallId":format!("provider:{call}"),
+            "attemptId":"attempt","toolName":tool,"input":{}}),
+        );
+        append(call, "tool.started", start.clone());
+        if call == "adjacent" {
+            continue;
+        }
+        let operation = if call == "wrong" { "github.read" } else { tool };
+        let flag = if call == "nonbool" {
+            json!(1)
+        } else {
+            json!(true)
+        };
+        append(
+            call,
+            "approval.requested",
+            json!({"approvalId":call, "preview":{
+            "operation":{"toolName":operation,"arguments":{}}, "reviewPolicy":{"githubConnection":flag}}}),
+        );
+    }
+    append(
+        "cancelled",
+        "tool.not-executed",
+        json!({"attemptId":"attempt","reason":"cancelled"}),
+    );
+    append(
+        "answered",
+        "approval.resolved",
+        json!({"approvalId":"answered","decision":"allow",
+        "commandId":"command:allow","authorityId":"authority:write"}),
+    );
+    append("restarted", "tool.started", start);
+    drop(journal);
+
+    let journal = LocalAgentJournal::open(&store.path()).unwrap();
+    let mut remaining: Vec<_> = journal
+        .run_cleanup_facts("s", "r")
+        .unwrap()
+        .attempts
+        .into_iter()
+        .map(|(call, _, _)| call)
+        .collect();
+    remaining.sort();
+    assert_eq!(
+        remaining,
+        [
+            "adjacent",
+            "answered",
+            "nonbool",
+            "ordinary",
+            "restarted",
+            "restarted",
+            "wrong"
+        ]
+    );
+}

@@ -134,43 +134,58 @@ impl LocalAgentKernel {
                             }
                         }
                     }
-                    // A connection gate resumes the original logical attempt. Its start
-                    // was already published when the provider checked the credential.
-                    let resuming_connection =
-                        if prepared.binding.provider_ref() == "tool-provider:first-party:github" {
-                            match &request.non_workspace_authority {
-                                Some(grant) => self.journal.github_connection_decided(
-                                    &request.session_id,
-                                    &grant.authority_id,
-                                )?,
-                                None => false,
-                            }
-                        } else {
-                            false
+                    // An explicit connection decision is final. Publish the retry's
+                    // start immediately, even if the plugin fails authentication again.
+                    let github = prepared.is_direct_github();
+                    let check_connection = github
+                        && match &request.non_workspace_authority {
+                            Some(grant) => !self.journal.github_connection_decided(
+                                &request.session_id,
+                                &grant.authority_id,
+                            )?,
+                            None => true,
                         };
                     let start_execution = control.start_execution();
-                    if start_execution && is_shell_tool(&prepared.operation) {
-                        self.records.track_shell_launch(
-                            &request,
-                            prepared.process_execution_scope.as_deref(),
-                        )?;
+                    if start_execution && (github || is_shell_tool(&prepared.operation)) {
+                        // Session progress may follow the spawn. A Host crash must
+                        // leave proof of the process even during authentication.
+                        self.records
+                            .track_process_launch(&request, github || prepared.is_host_process())?;
                     }
                     let result = start_execution.then(|| {
-                    if !resuming_connection && !is_shell_tool(&prepared.operation)
-                        && !matches!(&prepared.input, PreparedToolInput::Container { input, .. } if input.action != "inspect")
-                    {
-                        progress.started();
-                    }
-                    self.execute_prepared(
-                        &prepared,
-                        &request,
-                        &authority,
-                        control.cancellation(),
-                        progress,
-                    )
-                });
+                        if !check_connection && !is_shell_tool(&prepared.operation)
+                            && !matches!(&prepared.input, PreparedToolInput::Container { input, .. } if input.action != "inspect")
+                        {
+                            progress.started();
+                        }
+                        self.execute_prepared(
+                            &prepared,
+                            &request,
+                            &authority,
+                            control.cancellation(),
+                            progress.clone(),
+                        )
+                    });
                     let cancel_phase = control.claim_outcome();
                     let completed_at = crate::now_text();
+                    let timing = self.take_execution_timing(&request.attempt_id)?;
+                    if check_connection && start_execution {
+                        if let Some(reply) = tool_receipts::github_connection_reply(
+                            &request,
+                            &prepared,
+                            result.as_ref().and_then(|r| r.as_ref().ok()),
+                        )? {
+                            if self.records.finish_github_probe(&request)? {
+                                control.mark_approval_pending();
+                                return Ok(reply);
+                            }
+                        }
+                        progress.emit(
+                            achbit_kernel_runtime::executors::KernelToolProgress::Started {
+                                started_at: started_at.clone(),
+                            },
+                        );
+                    }
                     let record_result = match (cancel_phase, result) {
                         (Some(ActivePhase::Prepared), _) => tool_record(
                             &request,
@@ -228,26 +243,14 @@ impl LocalAgentKernel {
                                 })),
                             )
                         }
-                        (None, Some(Ok(result))) => {
-                            if let Some(error) = &result.error {
-                                if let Some(reply) = tool_receipts::github_connection_reply(
-                                    self,
-                                    &request,
-                                    &prepared,
-                                    &error.code,
-                                )? {
-                                    return Ok(reply);
-                                }
-                            }
-                            tool_record_from_execution_result(
-                                &request,
-                                &prepared,
-                                authority,
-                                &started_at,
-                                &completed_at,
-                                result,
-                            )
-                        }
+                        (None, Some(Ok(result))) => tool_record_from_execution_result(
+                            &request,
+                            &prepared,
+                            authority,
+                            &started_at,
+                            &completed_at,
+                            result,
+                        ),
                         (None, Some(Err(message))) => {
                             let (outcome, code) = if prepared.is_github_write() {
                                 ("indeterminate", "github_write_unconfirmed")
@@ -273,7 +276,7 @@ impl LocalAgentKernel {
                     record_result.and_then(|mut record| {
                         record["timing"] = json!({"owner":"kernel", "source":"sessionRun", "clockDomain":self.clock.domain,
                             "acceptToResultUs":accepted.elapsed().as_micros(),
-                            "executor":self.take_execution_timing(&request.attempt_id)?,
+                            "executor":timing,
                             "resultStore":{"coverage":"notMeasured"}});
                         self.records.insert(&record)?;
                         Ok(execution_reply(&request, &record))
@@ -353,7 +356,7 @@ impl LocalAgentKernel {
         }
         let record = match self.records.read(call_id)? {
             Some(record) => record,
-            None if active.control.completed_before_execution() => {
+            None if active.control.completed_without_effect() => {
                 return Ok(cancel_reply(call_id, attempt_id, "notFound", None));
             }
             None => return Err(LocalAgentKernelError::new(
@@ -542,7 +545,7 @@ impl LocalAgentKernel {
         let result = self.invoke_measured(
             prepared,
             &request.attempt_id,
-            job_id.map(|id| (request, id)),
+            Some((request, job_id)),
             KernelToolExecutionContext {
                 output_directory: Some(
                     self.session_output_directory(&request.session_id)
@@ -565,7 +568,7 @@ impl LocalAgentKernel {
         &self,
         prepared: &PreparedEffect,
         attempt_id: &str,
-        _managed: Option<(&LocalToolExecutionRequest, &str)>,
+        owner: Option<(&LocalToolExecutionRequest, Option<&str>)>,
         context: KernelToolExecutionContext,
     ) -> Result<KernelToolExecutionResult, String> {
         let started_at = crate::now_text();
@@ -574,17 +577,27 @@ impl LocalAgentKernel {
         let result = (|| {
             // The unit-test harness cannot re-enter the packaged kernel CLI.
             #[cfg(windows)]
-            if let Some((request, job_id)) = _managed.filter(|_| !cfg!(test)) {
+            if let Some((request, Some(job_id))) = owner.filter(|_| !cfg!(test)) {
                 if let Some(owner) =
                     windows_owner::Launch::native(prepared, request, job_id, &context)
                 {
                     return owner.execute(&self.records, context);
                 }
             }
-            prepared
-                .binding
-                .invoke(attempt_id, prepared.input.clone(), context)
-                .map_err(|error| format!("{}: {}", error.code, error.message))
+            let invoke = |cleanup: &mut Option<crate::local_agent_cli::StopFailure>| {
+                prepared
+                    .binding
+                    .invoke(attempt_id, prepared.input.clone(), context, cleanup)
+            };
+            if let Some((request, job_id)) = owner.filter(|_| prepared.binding.uses_cli()) {
+                return self.records.with_cli_cleanup(request, job_id, invoke);
+            }
+            let mut cleanup = None;
+            let result = invoke(&mut cleanup);
+            if let Some(error) = cleanup {
+                eprintln!("CLI attempt {attempt_id}: {error}");
+            }
+            result.map_err(|error| format!("{}: {}", error.code, error.message))
         })();
         let elapsed = start.elapsed();
         let timing = json!({

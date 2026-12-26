@@ -389,7 +389,7 @@ async function readDesktopShellOutput(base: string, sessionId: string,
   return { stdout: data.stdout, stderr: data.stderr };
 }
 
-export interface ResolvedResource { path: string; kind: 'file' | 'directory'; binary?: boolean }
+export interface ResolvedResource { path: string; kind: 'file' | 'directory'; binary?: boolean; privateSnapshot?: boolean }
 
 export function checkedResourcePath(result: ResolvedResource, probe: boolean): ResolvedResource {
   if (!result || typeof result.path !== 'string' || !result.path || !['file', 'directory'].includes(result.kind)

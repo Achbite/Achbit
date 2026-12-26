@@ -20,18 +20,24 @@ fn choice<'a>(input: &'a Value, key: &str, choices: &[&str]) -> ToolResult<&'a s
     Ok(value)
 }
 
-fn reviewed(api: &impl Api, path: &str, input: &Value) -> ToolResult<Value> {
-    let expected = sha(&input["headSha"])?;
+fn same_commit(left: &Value, right: &Value) -> bool {
+    left.as_str()
+        .zip(right.as_str())
+        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+fn reviewed(api: &impl Api, path: &str, input: &Value) -> ToolResult<(Value, Value)> {
+    let head = Value::String(sha(&input["headSha"])?.to_ascii_lowercase());
     let live = api.get(path)?;
     if live["state"] != "open"
-        || live["head"]["sha"] != expected
+        || !same_commit(&live["head"]["sha"], &head)
         || live["number"] != input["number"]
     {
         return Err(conflict(
             "PR is no longer open at the reviewed head. Read it again.",
         ));
     }
-    Ok(live)
+    Ok((live, head))
 }
 
 fn merge(api: &impl Api, repo: &str, path: &str, input: &Value) -> ToolResult<Value> {
@@ -45,7 +51,7 @@ fn merge(api: &impl Api, repo: &str, path: &str, input: &Value) -> ToolResult<Va
             "Branch retention is not assured. Confirm automatic branch deletion separately.",
         ));
     }
-    let live = reviewed(api, path, input)?;
+    let (live, head) = reviewed(api, path, input)?;
     if live["draft"] != false
         || live["base"]["ref"] != base
         || live["merged"] != false
@@ -58,18 +64,18 @@ fn merge(api: &impl Api, repo: &str, path: &str, input: &Value) -> ToolResult<Va
     let result = api.send(
         Method::PUT,
         &format!("{path}/merge"),
-        Some(json!({"sha":input["headSha"],"merge_method":method})),
+        Some(json!({"sha":head,"merge_method":method})),
     )?;
     let after = api.get(path).map_err(|_| unknown())?;
     if after["number"] != input["number"]
-        || after["head"]["sha"] != input["headSha"]
+        || !same_commit(&after["head"]["sha"], &head)
         || after["base"]["ref"] != base
     {
         return Err(unknown());
     }
     if after["merged"] == true
-        && after["merge_commit_sha"].is_string()
-        && (result["sha"].is_null() || after["merge_commit_sha"] == result["sha"])
+        && sha(&after["merge_commit_sha"]).is_ok()
+        && (result["sha"].is_null() || same_commit(&after["merge_commit_sha"], &result["sha"]))
     {
         return Ok(
             json!({"state":"merged","mergeSha":after["merge_commit_sha"],"url":after["html_url"]}),
@@ -152,9 +158,9 @@ pub(super) fn submit(api: &impl Api, name: &str, input: &Value) -> ToolResult<Va
         "pr.review" => {
             fields.extend(["headSha", "event", "body"]);
             let event = choice(input, "event", &["COMMENT", "APPROVE", "REQUEST_CHANGES"])?;
-            reviewed(api, &path, input)?;
+            let (_, head) = reviewed(api, &path, input)?;
             path.push_str("/reviews");
-            json!({"event":event,"body":text(input,"body")?,"commit_id":input["headSha"]})
+            json!({"event":event,"body":text(input,"body")?,"commit_id":head})
         }
         "pr.merge" => {
             fields.extend(["headSha", "base", "method", "allowBranchDeletion"]);
@@ -175,7 +181,7 @@ pub(super) fn submit(api: &impl Api, name: &str, input: &Value) -> ToolResult<Va
     if matches!(name, "issue.update" | "pr.update") && remote["number"] != input["number"] {
         return Err(unknown());
     }
-    for key in ["title", "body", "state", "commit_id"] {
+    for key in ["title", "body", "state"] {
         if body.get(key).is_some() && remote[key] != body[key] {
             return Err(unknown());
         }
@@ -186,7 +192,7 @@ pub(super) fn submit(api: &impl Api, name: &str, input: &Value) -> ToolResult<Va
             Some("REQUEST_CHANGES") => "CHANGES_REQUESTED",
             _ => "COMMENTED",
         };
-        if remote["state"] != expected {
+        if remote["state"] != expected || !same_commit(&remote["commit_id"], &body["commit_id"]) {
             return Err(unknown());
         }
     }

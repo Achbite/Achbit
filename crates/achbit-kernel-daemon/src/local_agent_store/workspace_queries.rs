@@ -1,6 +1,49 @@
 use super::*;
 
+pub(crate) struct SelectedFile {
+    pub sequence: i64,
+    pub reference_id: String,
+    pub workspace_id: String,
+    pub logical_path: String,
+    pub directory: bool,
+}
+
 impl LocalAgentJournal {
+    /// Look up only the selected messages. A caller cannot supply its own filesystem path.
+    pub(crate) fn selected_files(
+        &self,
+        session: &str,
+        sequences: &[i64],
+    ) -> Result<Vec<SelectedFile>, LocalAgentStoreError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT e.sequence, r.value->>'$.referenceId', r.value->>'$.workspaceId', r.value->>'$.logicalPath', r.value->>'$.kind'='directory'
+             FROM session_events e, json_each(e.payload_json,'$.filesystemReferences') r
+             WHERE e.session_id=?1 AND e.sequence IN (SELECT value FROM json_each(?2))
+             AND e.event_type='message.committed' AND (e.payload_json->>'$.role'='user'
+               OR (e.payload_json->>'$.role'='system' AND EXISTS (SELECT 1 FROM session_events run
+                 WHERE run.session_id=e.session_id AND run.event_type='run.started'
+                 AND run.payload_json->>'$.inputMessageId'=e.payload_json->>'$.messageId'
+                 AND run.payload_json->>'$.runtimeSnapshot.projectAssignment'=1)))
+             AND r.value->>'$.kind' IN ('file','directory') AND r.value->>'$.source' IS NULL
+             AND NOT EXISTS (SELECT 1 FROM session_events revision WHERE revision.session_id=e.session_id
+                 AND revision.event_type='conversation.revised' AND e.sequence BETWEEN revision.payload_json->>'$.fromSequence' AND revision.payload_json->>'$.throughSequence')"
+        ).map_err(sql_error("selected_files_read_failed"))?;
+        let rows = statement
+            .query_map(params![session, json!(sequences).to_string()], |row| {
+                Ok(SelectedFile {
+                    sequence: row.get(0)?,
+                    reference_id: row.get(1)?,
+                    workspace_id: row.get(2)?,
+                    logical_path: row.get(3)?,
+                    directory: row.get(4)?,
+                })
+            })
+            .map_err(sql_error("selected_files_read_failed"))?;
+        rows.collect::<Result<_, _>>()
+            .map_err(sql_error("selected_files_read_failed"))
+    }
+
     pub(crate) fn run_workspace_binding_ids(
         &self,
         session_id: &str,

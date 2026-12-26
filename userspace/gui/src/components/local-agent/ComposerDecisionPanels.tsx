@@ -1,7 +1,7 @@
 import { decodeShellCommandRules, isShellAuthorizationScope, sessionAuthorizationScope, type ShellAuthorizationScope } from '@achbit/protocol';
 import { useSettingsStore } from '../../state/settingsStore';
 import { useLocalAgentStore } from '../../state/localAgentStore';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { Activity, useLayoutEffect, useRef, useState } from 'react';
 import { t, type UiLanguage } from '../../i18n';
 import AchbitShellIcon from '../shared/AchbitShellIcon';
 import { Button, IconButton, NativeSelect, PanelHeader } from '../../ui-components';
@@ -154,6 +154,7 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
   const allowHostRun = hostApproval && offeredScopes.includes('runHostShell');
   const allowSession = sessionScope && offeredScopes.includes(sessionScope);
   const approvalRef = useRef<HTMLElement>(null);
+  const approvalAnswered = useRef(false);
   const sessionBrowser = pendingApproval?.preview.authorizationScope === 'sessionBrowser';
   const allowLabel = t(language, sessionBrowser ? 'agent.approval.allowSession' : hostApproval ? 'agent.approval.allowOnce' : primaryScope ? 'agent.approval.allowRun' : 'agent.approval.allow');
   const runCommand = pendingApproval?.preview.authorizationScopes?.includes('runCommand');
@@ -192,6 +193,7 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
   // Keep draft rules within one request, including when the next call is in the same turn.
   useLayoutEffect(() => {
     pendingRuleSave.current = null;
+    approvalAnswered.current = false;
     restoreDetailsFocus.current = false;
     setDetailsOpen(false);
     setRuleDecision('allow');
@@ -238,6 +240,8 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
   }, [pendingApproval?.approvalId, reviewing, deferApprovalOnEscape, showDetails]);
   const answerApproval = async (decision: 'allow' | 'deny', scope?: ShellAuthorizationScope) => {
     if (!pendingApproval || submitting || reviewing) return;
+    // A late login must not override an explicit answer, even if sending it failed.
+    approvalAnswered.current = true;
     try { await respondApproval(decision, scope); } catch { /* The store retains the original error. */ }
   };
   const sendDecision = async (text: string) => {
@@ -361,8 +365,13 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
             <pre className="local-agent__decision-command">
               <code>{githubConnection ? [pendingApproval.preview.operation?.toolName, ...pendingApproval.preview.logicalTargets].join(' · ') : approvalSummary(pendingApproval.preview, language)}</code>
             </pre>
-            {githubConnection && <GitHubPluginAccount key={pendingApproval.approvalId} inline chinese={language === 'zh-CN'}
-              onConnected={resumeGitHubRead ? () => void answerApproval('allow') : undefined} />}
+          </>}
+          {/* Keep the initiating login with this approval, but pause polling and auto-resume in details. */}
+          {githubConnection && <Activity key={JSON.stringify([projection?.sessionId, pendingApproval.approvalId])} mode={showDetails ? 'hidden' : 'visible'}>
+            <GitHubPluginAccount inline chinese={language === 'zh-CN'} deferResume={resumeGitHubRead && submitting}
+              onConnected={resumeGitHubRead ? () => { if (!approvalAnswered.current) void answerApproval('allow'); } : undefined} />
+          </Activity>}
+          {!showDetails && <>
             {pendingApproval.preview.review && <ApprovalReviewReason review={pendingApproval.preview.review} language={language} />}
             <div className="local-agent__decision-actions">
               {(allowHostRun || allowSession) &&

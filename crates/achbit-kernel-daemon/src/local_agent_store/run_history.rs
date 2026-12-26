@@ -167,7 +167,20 @@ impl LocalAgentJournal {
              FROM session_events s LEFT JOIN session_events q
                ON q.session_id=s.session_id AND q.run_id=s.run_id AND q.call_id=s.call_id
               AND q.event_type='tool.requested' AND q.payload_json->>'attemptId'=s.payload_json->>'attemptId'
-             WHERE s.session_id=?1 AND s.run_id=?2 AND s.event_type='tool.started'",
+             WHERE s.session_id=?1 AND s.run_id=?2 AND s.event_type='tool.started'
+               -- Older Hosts started the login probe. Only a lone, unanswered connection
+               -- request proves it stopped there. Cold cancellation can add tool.not-executed.
+               AND NOT EXISTS (
+                 SELECT count(*) FROM session_events e
+                 WHERE q.sequence<s.sequence AND q.payload_json->>'toolName' GLOB 'github.?*'
+                   AND e.session_id=s.session_id AND e.run_id=s.run_id AND e.call_id=s.call_id
+                   AND e.sequence>s.sequence AND e.event_type<>'tool.not-executed'
+                 HAVING count(*)=1 AND count(*) FILTER (
+                   WHERE e.event_type='approval.requested'
+                     AND json_type(e.payload_json,'$.preview.reviewPolicy.githubConnection')='true'
+                     AND e.payload_json->>'$.preview.operation.toolName'=q.payload_json->>'toolName'
+                 )=1
+               )",
             )
             .map_err(sql_error("session_cleanup_facts_read_failed"))?;
         let attempts = statement

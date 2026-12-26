@@ -151,7 +151,10 @@ export async function checkChangeReview({ navigate, cmd, evaluate, until, click,
         colors:getComputedStyle(row.firstChild).color!==getComputedStyle(row.lastChild).color, review:!!el.querySelector('.conversation-review-changes')};
     })()`);
     const start=await stats();
-    await record('change-card-'+scenario,start,start.unframed && start.review && start.colors && start.overflow===0 && start.shown===3 && start.labels>0
+    const binaryLabel = language === 'zh-CN' ? '另含 2 个二进制文件' : 'Plus 2 binary files';
+    const expectedStats = mixed ? '+1-1' + binaryLabel : '+3-3';
+    await record('change-card-'+scenario,start,start.unframed && start.review && start.colors && start.overflow===0 && start.shown===3
+      && start.labels===(mixed?1:0) && start.stats.replace(/\s/g, '')===expectedStats.replace(/\s/g, '')
       && start.reviewBackground!==transparent);
     if (!mixed) {
       const reference = await hover(null, 'toolbar-'+language);

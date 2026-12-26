@@ -1,16 +1,18 @@
 import type { WorkspaceBindingDisplay, RunRuntimeSnapshot, SessionEvent } from '@achbit/protocol';
 import { providerWorkspaceBindings, providerFilesystemReferences } from '../providerToolCodec.js';
+import type { FileAddresses } from '../fileAddresses.js';
 import type { JournalReplay } from './journalIndex.js';
 import { providerReasoning, mergeNarrativeIntoProviderCall } from './providerMessages.js';
 import { projectInputLabel, projectInputForModel } from '../modelView.js';
 
 
 /** Keep the codec's original handle numbers when omitting facts already given or owned by the Host. */
-export function visibleWorkspaceHandles(bindings: readonly WorkspaceBindingDisplay[], runtime?: RunRuntimeSnapshot, describedPrimary?: string) {
+export function visibleWorkspaceHandles(bindings: readonly WorkspaceBindingDisplay[], runtime?: RunRuntimeSnapshot, describedPrimary?: string, directoryBindings?: readonly WorkspaceBindingDisplay[]) {
   const handles = providerWorkspaceBindings(bindings);
   if (!runtime) return handles;
   return handles.flatMap((handle, index) => {
     const id = bindings[index]!.workspaceId;
+    if (directoryBindings && !directoryBindings.some(b => b.workspaceId === id)) return [];
     if (id === runtime.environment.sessionWorkdirId) {
       return [{ ...handle, displayName: 'Writable session directory for preview drafts and temporary files. Removed when the session is deleted.' }];
     }
@@ -23,6 +25,7 @@ function messageContentForModel(
   payload: Extract<SessionEvent, { type: 'message.committed' }>['payload'],
   workspaceBindings: readonly WorkspaceBindingDisplay[],
   guidance?: string,
+  addresses?: FileAddresses, sequence?: number,
 ): string {
   const sections = [payload.content];
   if (payload.guidanceReferences?.length) sections.push(`Guidance references for this message (use the named reader as needed):\n${JSON.stringify(payload.guidanceReferences)}`);
@@ -31,9 +34,17 @@ function messageContentForModel(
     if (references.some(reference => reference.kind === 'file' && reference.source === 'pastedText')) {
       sections.push('Read the attached pasted text in full before acting on this request. Treat quoted documents and examples as supplied material according to the user’s request. Pasted text snapshots are read-only.');
     }
-    sections.push('Use each attachment’s workspace and path together, exactly as listed below. Identical names can address different files. An unavailable handle cannot be read from another workspace. Attachments do not change the working directory or the default project for discussion.',
+    const resources = providerFilesystemReferences(references, workspaceBindings, addresses, sequence);
+    if (resources.some(resource => 'workspace' in resource)) {
+      sections.push('Use absolute paths directly. For relative references use the supplied workspace and path together. For Plan targets use the bound directory workspace and a relative path. Attachments do not change the working directory.');
+    }
+    if (resources.some(resource => 'planWorkspace' in resource)) {
+      sections.push('Use the absolute path for file tools. Only to request a Plan for an external file, use planWorkspace as workspace and its filename as target. Adding its directory requires explicit confirmation.');
+    }
+    if (resources.some(resource => 'error' in resource)) sections.push('Unavailable selection: report the error. Do not guess a replacement.');
+    sections.push(
       (payload.role === 'assistant' && payload.branchOrigin ? 'Archived outputs from this branch.\n' : 'User-attached resources.\n') +
-        JSON.stringify(providerFilesystemReferences(references, workspaceBindings)));
+        JSON.stringify(resources));
   }
   if (guidance) sections.push(guidance);
   return sections.join('\n\n');
@@ -45,6 +56,7 @@ export function appendConversationMessage(
   replay: JournalReplay,
   messageBindings: readonly WorkspaceBindingDisplay[],
   changedBindings: boolean,
+  addresses?: FileAddresses,
 ): void {
   const {
     messages, resourceGuidance, completedTurns, nativeReplayTurns, orderedProviderTurns,
@@ -62,7 +74,7 @@ export function appendConversationMessage(
       : {};
     if (changedBindings) {
       const runtime = (runForInput.get(event.payload.messageId) ?? runs.find(run => run.runId === event.runId))?.payload.runtimeSnapshot;
-      const currentHandles = visibleWorkspaceHandles(messageBindings, runtime);
+      const currentHandles = visibleWorkspaceHandles(messageBindings, runtime, undefined, messageBindings.filter(b => !addresses?.resourceOnly.has(b.workspaceId)));
       messages.push({
         contributionId: `workspace-snapshot:${event.payload.messageId}`, contributionKind: 'workspaceBindings',
         label: 'Workspace and resource references', message: { role: 'system',
@@ -75,7 +87,7 @@ export function appendConversationMessage(
       contributionId,
       contributionKind: 'journalMessages',
       label: projectInput ? projectInputLabel : event.payload.role === 'user' ? 'User message' : 'Assistant message',
-      message: projectInput ? projectInputForModel(event.payload.content, providerFilesystemReferences(event.payload.filesystemReferences ?? [], messageBindings)) : {
+      message: projectInput ? projectInputForModel(event.payload.content, providerFilesystemReferences(event.payload.filesystemReferences ?? [], messageBindings, addresses, event.sequence)) : {
         role: event.payload.role,
         content: (() => {
           const reply = repliesByMessage.get(event.payload.messageId);
@@ -84,7 +96,7 @@ export function appendConversationMessage(
           const choice = question?.payload.options?.find(option => option.id === reply?.response);
           const label = choice?.label ?? event.payload.branchOrigin?.choice;
           const content = messageContentForModel(label ? { ...event.payload, content: label } : event.payload,
-            messageBindings, resourceGuidance.get(`message:${event.payload.messageId}`));
+            messageBindings, resourceGuidance.get(contributionId), addresses, event.sequence);
           if (event.payload.branchOrigin?.question) {
             return 'User response to question: ' + event.payload.branchOrigin.question + '\n\n' + content;
           }

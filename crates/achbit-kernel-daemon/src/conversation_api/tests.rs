@@ -1,7 +1,8 @@
 use super::catalog::{catalog_session_ids, request_statuses, visible_session_ids};
 use super::deletion::{deletion_cleanup_ids, partial_deletion_response};
 use super::resources::{
-    read_document_resource, read_file_change_response, read_provider_file, read_reader_image,
+    read_document_resource, read_file_change_response, read_provider_file, read_provider_image,
+    read_reader_image,
 };
 use super::sessions::session_creation_failure;
 use super::titles::title_request_excerpt;
@@ -657,7 +658,8 @@ fn message_filesystem_references_must_match_host_catalog() {
     );
     std::fs::create_dir_all(&root).expect("create temporary reference directory");
     let mut catalog = catalog_fixture();
-    catalog.workspaces[0].canonical_root = root.to_string_lossy().to_string();
+    catalog.workspaces[0].canonical_root =
+        root.canonicalize().unwrap().to_string_lossy().to_string();
     let command = json!({
         "filesystemReferences": [{
             "referenceId": "reference:test",
@@ -700,6 +702,58 @@ fn message_filesystem_references_must_match_host_catalog() {
     assert!(projection_binds_directory(&projection, "workspace:test"));
     assert!(!projection_binds_directory(&projection, "workspace:other"));
     std::fs::remove_dir_all(root).expect("remove temporary reference directory");
+}
+
+#[cfg(unix)]
+#[test]
+fn selected_resource_resolves_user_links_once_and_rejects_later_substitution() {
+    use std::os::unix::fs::symlink;
+
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path().join("selection");
+    std::fs::create_dir_all(root.join("other")).unwrap();
+    let original = root.join("brief.md");
+    std::fs::write(&original, "original").unwrap();
+    std::fs::write(root.join("other/brief.md"), "replaced").unwrap();
+    let alias = tree.path().join("link.md");
+    symlink(&original, &alias).unwrap();
+    let mut catalog = catalog_fixture();
+    let inputs = [
+        FilesystemReferencePathInput {
+            kind: "file".into(),
+            path: alias.display().to_string(),
+        },
+        FilesystemReferencePathInput {
+            kind: "directory".into(),
+            path: root.display().to_string(),
+        },
+    ];
+    let mut workspaces = Vec::new();
+    let refs = resolve_filesystem_references(&catalog, &mut workspaces, &inputs, "now").unwrap();
+    catalog.workspaces.extend(workspaces);
+    let validate = |item: &Value| {
+        validate_message_filesystem_references(
+            &catalog,
+            "session:test",
+            &json!({"filesystemReferences":[item]}),
+        )
+    };
+    assert_eq!(refs[0]["logicalPath"], "brief.md");
+    validate(&refs[0]).unwrap();
+    validate(&refs[1]).unwrap();
+    std::fs::remove_file(&original).unwrap();
+    symlink("other/brief.md", &original).unwrap();
+    assert_eq!(
+        validate(&refs[0]).unwrap_err().0,
+        "conversation_filesystem_reference_escape"
+    );
+    let moved = tree.path().join("moved");
+    std::fs::rename(&root, &moved).unwrap();
+    symlink(&moved, &root).unwrap();
+    assert_eq!(
+        validate(&refs[1]).unwrap_err().0,
+        "conversation_filesystem_reference_escape"
+    );
 }
 
 #[test]
@@ -817,9 +871,80 @@ fn native_pdf_reads_original_bytes_and_keeps_workspace_authority() {
     assert!(read_provider_file(&workspace, "session:other", &reference).is_err());
     reference.logical_path = "../outside.pdf".into();
     assert!(read_provider_file(&workspace, "session:pdf", &reference).is_err());
+    let other = b"%PDF-1.7\nother";
+    fs::write(tree.0.join(" source.pdf"), other).unwrap();
+    reference.logical_path = " source.pdf".into();
+    let file = read_provider_file(&workspace, "session:pdf", &reference).unwrap();
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(file.base64)
+            .unwrap(),
+        other
+    );
+    #[cfg(unix)]
+    {
+        fs::remove_file(tree.0.join(" source.pdf")).unwrap();
+        std::os::unix::fs::symlink("source.pdf", tree.0.join(" source.pdf")).unwrap();
+        assert!(read_provider_file(&workspace, "session:pdf", &reference)
+            .unwrap_err()
+            .contains("selected location"));
+    }
+    reference.logical_path = "missing.pdf".into();
+    let cause = tree.0.join("missing.pdf").canonicalize().unwrap_err();
+    assert!(read_provider_file(&workspace, "session:pdf", &reference)
+        .unwrap_err()
+        .contains(&cause.to_string()));
     reference.logical_path = "source.pdf".into();
     fs::write(tree.0.join("source.pdf"), b"not a PDF").unwrap();
     assert!(read_provider_file(&workspace, "session:pdf", &reference).is_err());
+}
+
+#[tokio::test]
+async fn native_image_reads_only_the_selected_file() {
+    use base64::Engine;
+    let tree = TemporaryTree::new("native-image");
+    let root = tree.0.canonicalize().unwrap();
+    let selected = root.join(" image.png");
+    image::DynamicImage::new_rgba8(1, 1)
+        .save(&selected)
+        .unwrap();
+    image::DynamicImage::new_rgba8(2, 2)
+        .save(root.join("image.png"))
+        .unwrap();
+    fs::copy(&selected, root.join("clipboard.png")).unwrap();
+    let mut reference = crate::local_agent_api::LocalProviderImageReference {
+        workspace_id: "input-workspace-private".into(),
+        logical_path: "clipboard.png".into(),
+        media_type: "image/png".into(),
+    };
+    let private = read_provider_image(root.to_str().unwrap(), &reference)
+        .await
+        .unwrap();
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(private.base64)
+            .unwrap(),
+        fs::read(&selected).unwrap()
+    );
+    reference.logical_path = " image.png".into();
+    let image = read_provider_image(root.to_str().unwrap(), &reference)
+        .await
+        .unwrap();
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(image.base64)
+            .unwrap(),
+        fs::read(&selected).unwrap()
+    );
+    #[cfg(unix)]
+    {
+        fs::remove_file(&selected).unwrap();
+        std::os::unix::fs::symlink("image.png", &selected).unwrap();
+        assert!(read_provider_image(root.to_str().unwrap(), &reference)
+            .await
+            .unwrap_err()
+            .contains("selected location"));
+    }
 }
 
 #[test]

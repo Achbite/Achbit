@@ -7,7 +7,9 @@ import {
   type ProviderToolCodec, providerToolView, createProviderToolCodec, providerMessageCodecsByCallId,
   encodeProviderMessage,
 } from './providerToolCodec.js';
-import type { PromptContributions, SessionToolStage, ContextMessageContribution } from './plugins.js';
+import type {
+  PromptContributions, SessionToolStage, ContextMessageContribution, ResolveAttachmentLocations,
+} from './plugins.js';
 import type { ConfirmedProjectReply } from './projectMailbox.js';
 import { modelContextStart } from './modelContext.js';
 import { LoopFailure } from './loopFailure.js';
@@ -24,6 +26,7 @@ import { primaryWorkingDirectory } from './sessionEnvironment.js';
 import { replyInstructions, projectCoordinatorInstruction } from './productInstructions.js';
 import { codingPromptInstructions } from './codingPrompt.js';
 import { conversationBudget } from './contextBudget.js';
+import { fileAddresses, type FileAddresses } from './fileAddresses.js';
 import { visibleWorkspaceHandles } from './context/journalMessages.js';
 import { visualContextMessages } from './visualContext.js';
 import { assertContextContributions, cloneModelMessage, buildContextCompositionReceipt } from './context/receipts.js';
@@ -37,6 +40,7 @@ export interface PreparedProviderRequest {
 }
 
 type ConversationRequestInput = PromptContributions & {
+  addresses?: FileAddresses;
   sessionId: string;
   runId: string;
   runtime: RunRuntimeSnapshot;
@@ -58,9 +62,12 @@ type ConversationRequestInput = PromptContributions & {
 
 export async function buildAgentProviderRequest(input: ConversationRequestInput & {
   responseConstraint: 'normal';
+  resolveAttachmentLocations?: ResolveAttachmentLocations;
+  runFileRoots?: Map<string, string | null>;
 }, signal?: AbortSignal): Promise<PreparedProviderRequest> {
   signal?.throwIfAborted();
-  const prepared = buildConversationProviderRequest({ ...input, purpose: 'agent' });
+  const addresses = await fileAddresses(input, signal);
+  const prepared = buildConversationProviderRequest({ ...input, purpose: 'agent', addresses });
   signal?.throwIfAborted();
   return prepared;
 }
@@ -112,7 +119,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   const productUsage = input.toolGuidance?.flatMap(contribute => contribute({
     runtime: input.runtime, runId: input.runId, events: input.events, tools: runtimeTools, controls: controlTools,
   })) ?? [];
-  const toolView = providerToolView(runtimeTools, input.runtime, input.workspaceBindings, input.directoryBindings);
+  const toolView = providerToolView(runtimeTools, input.runtime, input.workspaceBindings, input.directoryBindings, input.addresses);
   const toolCodec = createProviderToolCodec(
     applyToolGuidance(toolView,
       input.runtime.toolPromptContributions, surface.tools, productUsage.filter(usage => !usage.contributionId)),
@@ -122,6 +129,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
     readScope,
     input.runtime.codingTools,
     input.runtime.coreToolInterface === 'shared',
+    input.addresses,
   );
   // Replay this request's immutable journal view once for history and receipt composition.
   const journalView = journalModelViews(modelViewEvents);
@@ -160,7 +168,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
     { from: input.purpose === 'contextCompaction' ? input.compactionFrom : undefined,
       backgroundCheckpoints: input.purpose === 'contextCompaction' ? input.backgroundCheckpoints : undefined,
       // Leave most of the live window for current facts, tools and the next reply.
-      olderSummaryBytes: Math.max(0, Math.floor(conversationBudget(input.runtime.provider).pressureAt / 4)) });
+      olderSummaryBytes: Math.max(0, Math.floor(conversationBudget(input.runtime.provider).pressureAt / 4)) }, input.addresses);
   const controlAliases = new Map(controlTools.map(tool => [tool.name, toolCodec.wireByCanonical.get(tool.name)!]));
   const policy = workspacePermissionInstruction(input.runtime, runtimeTools, controlAliases);
   const primaryId = input.workspaceBindings[0]?.workspaceId;
@@ -223,7 +231,10 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
     label: 'Active tool stage',
     message: { role: 'system', content: input.toolStage.instruction },
   });
-  const handles = visibleWorkspaceHandles(prefixBindings, input.runtime, cwd ? primaryId : undefined);
+  // A later Plan can promote a file's parent to a workspace. Its
+  // confirmation must not rewrite the initial Provider request.
+  const initialDirectories = firstRun?.type === 'run.started' ? firstRun.payload.workspaceBindings : input.directoryBindings;
+  const handles = visibleWorkspaceHandles(prefixBindings, input.runtime, cwd ? primaryId : undefined, initialDirectories);
   if (hasWorkspaceBindings && handles.length && (!coding || toolCodec.workspaceToolNames.size)) instructions.push({
     contributionId: 'session:workspace-bindings',
     contributionKind: 'workspaceBindings',

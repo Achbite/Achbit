@@ -19,6 +19,8 @@ export function skillScopeInputs(events: readonly SessionEvent[], sources: reado
     if (e.type !== 'tool.completed' || e.payload.record.toolName !== 'fs.read' || e.payload.record.outcome !== 'completed'
       || e.payload.record.preparedEffect.origin !== 'coreBuiltin' || !roots.has(e.payload.record.preparedEffect.workspaceId ?? '')) return [];
     const out: unknown = e.payload.record.output;
+    // Image receipts carry a Reader address, not a new Skill discovery scope.
+    if (out && typeof out === 'object' && 'content' in out && Array.isArray(out.content)) return [];
     return out && typeof out === 'object' && 'verifiedProjectPath' in out && typeof out.verifiedProjectPath === 'string' ? [e.callId] : [];
   }));
   // The settled Provider turn supplies native call order, independently of I/O completion order.

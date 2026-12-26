@@ -1,4 +1,4 @@
-use crate::{input_object, limit_text, optional_u64, required_string, ToolError, ToolResult};
+use crate::{input_object, limit_text, optional_u64, ToolError, ToolResult};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::ops::Range;
@@ -20,7 +20,11 @@ pub(crate) fn call(name: &str, input: &Value, metadata: Option<&Value>) -> ToolR
 
 fn read(input: &Value, metadata: Option<&Value>) -> ToolResult<Value> {
     let object = input_object(input, &["path", "startPage", "endPage"])?;
-    let logical_path = required_string(object, "path")?;
+    let logical_path = object
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| !path.trim().is_empty())
+        .ok_or_else(|| ToolError::new("tool_input_invalid", "path is required"))?;
     let requested_start = optional_u64(object, "startPage", 1, 1, u64::MAX)? as usize;
     let requested_end = match object.get("endPage") {
         None => None,
@@ -259,6 +263,13 @@ mod tests {
         assert_eq!(error.code, "pdf_extract_failed");
         assert!(error.message.contains("Page 2"), "{}", error.message);
         assert!(error.message.contains("MediaBox"), "{}", error.message);
+        let named = call(
+            "read",
+            &json!({"path":" paper.pdf ", "startPage":1, "endPage":1}),
+            Some(&context),
+        )
+        .unwrap();
+        assert_eq!(named["path"], " paper.pdf ");
         for number in [1, 3] {
             let output = call(
                 "read",

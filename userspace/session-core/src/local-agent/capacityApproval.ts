@@ -32,7 +32,7 @@ const INSTRUCTIONS = `Review only the additional subagent capacity needed for th
 function reviewRequest(s: LoopSnapshot, runtime: RunRuntimeSnapshot, call: CapacityCall, ticket: CapacityTicket, rootMessages?: readonly {content:string}[]) {
   if (runtime.approvalReviewerError) { const e=runtime.approvalReviewerError; throw new LoopFailure(e.code,e.message,e.diagnostics); }
   const requestId=ticket.reviewRequestId!, reviewer=providerRuntimeForPurpose(runtime,'approvalReview');
-  const userMessages=reviewInputs(s,call.runId).map(({filesystemReferences:_files,...m})=>m);
+  const userMessages=reviewInputs(s,call.runId).map(input=>input.message);
   if (s.state.agentContext && !rootMessages?.length) throw new LoopFailure('capacity_review_evidence_missing','Original coordinator user instructions are unavailable.');
   const content=JSON.stringify({ reviewKind:'subagentCapacity', grant:'thisDispatchOnly', approvalId:ticket.approvalId,
     caller:{sessionId:call.sessionId,runId:call.runId,callId:call.callId}, userMessages, ...(rootMessages ? {rootUserMessages:rootMessages} : {}),

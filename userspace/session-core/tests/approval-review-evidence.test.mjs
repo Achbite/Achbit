@@ -115,3 +115,15 @@ test('capture review uses the exact window from the latest current-run list, wit
   }
   assert.equal(fixture('computer.control', { action: 'capture', windowId: 42 }, [{ ...listed([window]), runId: 'run:previous' }]).prepare().packet.observedTarget, undefined);
 });
+
+test('a structured file operation ranks the exact path ahead of newer same-name evidence', () => {
+  const paths = ['target', 'b', 'c', 'd', 'e'].map(dir => dir + '/AGENTS.md');
+  const f = fixture('fs.edit', { path: paths[0], workspaceId: 'workspace:test' }, [
+    ...paths.map(path => ({ toolName: 'fs.read', input: { path, workspaceId: 'workspace:test' }, output: { content: path } })),
+    { toolName: 'fs.read', input: { path: paths[0], workspaceId: 'workspace:other' }, output: { content: 'other' } },
+  ]);
+  const { records } = f.prepare().packet.recentObservations;
+  assert.equal(records.length, 4);
+  assert.equal(records.at(-1).output.text, paths[0]);
+  assert.equal(JSON.parse(records.at(-1).input.text).workspace, 'primary');
+});

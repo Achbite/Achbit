@@ -51,7 +51,9 @@ fn approval_summary(language: Language, preview: &achbit_kernel_client::EffectPr
         Language::ZhCn => Language::EnUs,
         Language::EnUs => Language::ZhCn,
     };
-    if preview.summary == format(other) {
+    if let Some(hint) = crate::terminal_approval::github_connection_hint(language, preview) {
+        format!("{hint} {}", format(language))
+    } else if preview.summary == format(other) {
         format(language)
     } else {
         preview.summary.clone()

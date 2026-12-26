@@ -80,6 +80,7 @@ pub(in crate::collaboration) fn reject_launch(
     reason: &str,
 ) -> R<Value> {
     let attempt = current_attempt(task)?;
+    // A native lease can precede its Session.
     if !matches!(
         opt(attempt, "status"),
         Some("queued" | "running" | "waiting")

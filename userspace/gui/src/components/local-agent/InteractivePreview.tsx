@@ -83,8 +83,9 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
   const flow = inline && !page && height !== null;
   const limitHeight = usePreviewSurfaceSize(limit, flow).height;
   const long = flow && limitHeight > 0 && height * scale > limitHeight + 1;
-  const showDisclosure = long && !showSource && ready && !error;
-  const clipped = showDisclosure && !expanded;
+  const showFrame = !showSource && content !== null;
+  const hasExcerpt = long && showFrame;
+  const clipped = hasExcerpt && !expanded;
   const disclosureKey = `preview:${contentTarget?.rowKey}:${contentTarget?.contentKey}:${contentTarget?.nodeOffset}:${artifact.artifactId}`;
   const bodyId = useId();
   const interacted = useRef(false);
@@ -166,7 +167,7 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
         const active = data.focused === true && frame.current.ownerDocument.activeElement === frame.current;
         setFrameFocused(active);
         if (active && clipped && Number.isFinite(data.bottom) && data.bottom <= frame.current.clientHeight
-          && data.bottom * scale > limitHeight - 60) {
+          && surface.current && surface.current.offsetTop + data.bottom * scale > limitHeight - 60) {
           focusOffset.current = data.bottom * scale;
           setExpanded(true);
         }
@@ -256,7 +257,7 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
       {!error && !ready && <p className="interactive-preview__status" role="status">{t(language, 'preview.loading')}</p>}
       {!error && reloaded && ready && <small className="interactive-preview__status" role="status">{t(language, 'preview.reloaded')}</small>}
       <div className="interactive-preview__source" hidden={!showSource}>{showSource && content !== null && <RichContentScope.Provider value={{ ...target, contentKey: 'preview-source' }}><CodeContent code={content} language="html" /></RichContentScope.Provider>}</div>
-      <div ref={surface} className="interactive-preview__surface" hidden={showSource || document === undefined}
+      <div ref={surface} className="interactive-preview__surface" hidden={!showFrame}
         data-conversation-disclosure={inline ? disclosureKey : undefined}
         data-preview-layout={page ? 'adaptive' : 'flow'}
         style={!page && height !== null ? { '--preview-flow-height': `${height * scale}px` } as React.CSSProperties : undefined}>
@@ -265,7 +266,7 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
             height: `${100 / scale}%`, transformOrigin: 'top left', transform: `scale(${scale})` } : undefined} />}
       </div>
     </div>
-    {showDisclosure && <Button {...identity.action('toggle-height', 'click')} className="interactive-preview__expand"
+    {hasExcerpt && <Button {...identity.action('toggle-height', 'click')} className="interactive-preview__expand"
       aria-controls={bodyId} aria-expanded={expanded} data-conversation-disclosure={`${disclosureKey}:end`}
       onClick={event => {
         // Reveal content below the reading position. On collapse keep the button in reach.

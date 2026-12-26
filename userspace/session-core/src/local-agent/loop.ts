@@ -7,7 +7,7 @@ import {
   localAgentError,
 } from './loopFacts.js';
 import {
-  pendingToolRequests, commitToolRecord, expectedToolRecordIdentity, latestApproval, cancelRun,
+  pendingToolRequests, commitToolRecord, expectedToolRecordIdentity, awaitingApproval, cancelRun,
   dispatchPendingTools, interruptedApprovalReviews,
 } from './loopTools.js';
 import {
@@ -79,6 +79,7 @@ export async function runAgentLoop(
     }
   }
   let runtime = runRuntimeSnapshot(snapshot, runId);
+  const runFileRoots = new Map<string, string | null>();
   let lastRetainedCatalog: string | undefined;
   let restoreApprovals: 'resume' | 'recover' | undefined = command.type === 'resume' || command.type === 'recover' ? command.type : undefined;
   try {
@@ -104,13 +105,9 @@ export async function runAgentLoop(
 
     if (command.type === 'recover') {
       const pending = pendingToolRequests(snapshot.events, runId);
-      const unresolved = pending.find(request => {
-        // An answer arriving during this Actor's record lookups is not an unknown
-        // dispatch by the old executor. Classify only work outstanding at restart.
-        const { requested, resolved } = latestApproval(initial.events, runId, request.callId);
-        return !requested || resolved || initial.events.some(event => event.type === 'tool.started'
-          && event.runId === runId && event.callId === request.callId && event.sequence > requested.sequence);
-      });
+      // An answer arriving during this Actor's record lookups is not a dispatch
+      // by the old executor. Classify only work outstanding at restart.
+      const unresolved = pending.find(request => !awaitingApproval(initial.events, request));
       if (unresolved) {
         await commit({
           type: 'run.finishing',
@@ -212,6 +209,8 @@ export async function runAgentLoop(
           responseConstraint: 'normal',
           instructionProjectors: deps.composition.instructionProjectors,
           toolGuidance: deps.composition.toolGuidance,
+          runFileRoots,
+          resolveAttachmentLocations: deps.composition.runPreparation.resolveAttachmentLocations,
           toolStage: stageForRequest(capabilities, runtime, snapshot.state, snapshot.events),
           ...workspaceContext,
           providerRequestId: deps.nextId('provider-request'),

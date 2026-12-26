@@ -183,28 +183,22 @@ pub(super) fn input_rejection_reply(
 /// connection. The CLI has exited; Session owns its normal per-call wait, not a
 /// long-lived tool process. An ambiguous or dispatched mutation never enters here.
 pub(super) fn github_connection_reply(
-    kernel: &LocalAgentKernel,
     request: &LocalToolExecutionRequest,
     prepared: &PreparedEffect,
-    code: &str,
+    result: Option<&KernelToolExecutionResult>,
 ) -> Result<Option<Value>, LocalAgentKernelError> {
-    if prepared.binding.provider_ref() != "tool-provider:first-party:github"
-        || prepared.source_binding.is_some()
-        || !matches!(
-            code,
-            "github_auth_required" | "github_code_search_auth_required"
-        )
-    {
+    let Some(error) = result.and_then(|r| r.error.as_ref()) else {
+        return Ok(None);
+    };
+    let code = error.code.as_str();
+    if !matches!(
+        code,
+        "github_auth_required" | "github_code_search_auth_required"
+    ) {
         return Ok(None);
     }
     let mut preview = prepared.preview(&prepared.operation);
     if let Some(grant) = &request.non_workspace_authority {
-        if kernel
-            .journal
-            .github_connection_decided(&request.session_id, &grant.authority_id)?
-        {
-            return Ok(None);
-        }
         preview["revalidation"] =
             json!({"authorityId":grant.authority_id,"reason":"githubAuthentication"});
     }
@@ -214,7 +208,6 @@ pub(super) fn github_connection_reply(
     }
     preview["approvalReviewer"] = json!("user");
     preview["reviewPolicy"] = json!({"subject":prepared.review_policy().0,"mode":"ask","reviewGrant":"thisCallOnly", "githubConnection":true,"cause":code});
-    preview["summary"] = json!(format!("Connect GitHub in Settings or run `achbit-cli plugins github login` on the connected Host, then allow this call once. {}",preview["summary"].as_str().unwrap_or_default()));
     Ok(Some(
         json!({"schemaVersion":KERNEL_REPLY_VERSION,"type":"tool.execution","requestId":request.request_id,
         "callId":request.call_id,"status":"approvalRequired","approvalId":random_id("approval")?,"preview":preview}),

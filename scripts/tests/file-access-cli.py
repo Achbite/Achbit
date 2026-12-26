@@ -143,13 +143,26 @@ class Provider(fixture.MockProviderHandler):
         if step == 1:
             if state.workspace_mode == 'project':
                 require(results['old-project-read'] == (state.workspace / '.git/HEAD').read_text(), results)
+            if state.workspace_mode == 'permission':
+                message = next(m['content'] for m in state.requests[-1]['messages']
+                               if m['role'] == 'user' and 'User-attached resources.' in m['content'])
+                selected, = json.loads(message.split('User-attached resources.\n')[1])
+                require(path_spelling(selected['path']) == state.target_path and 'workspace' not in selected,
+                        'Expected one exact file address')
+                state.selected_file = selected
+                scope = selected['planWorkspace']
+                require(scope == 'workspace3', 'The first file permission must select its own workspace')
+            else:
+                scope = 'workspace3'
             self._send_tool_calls([('workspace-plan', names['plan'], {
                 'title': 'Write supplied workspace result', 'summary': 'Modify only the declared file.',
                 'steps': [{'stepId': 'write', 'title': 'Write', 'details': 'Write after the workspace and Plan are admitted.'}],
-                'mutationManifest': [{'operation': 'fs.write', 'workspace': 'workspace3', 'target': state.workspace_file}],
+                'mutationManifest': [{'operation': 'fs.write', 'workspace': scope, 'target': state.workspace_file}],
             })])
         elif step == 2:
-            self._send_tool_calls([('workspace-write', names['write'], {'workspace': 'workspace3', 'path': state.workspace_file, 'content': 'workspace-authorized'})])
+            address = ({'path': state.selected_file['path']} if state.workspace_mode == 'permission'
+                       else {'workspace': 'workspace3', 'path': state.workspace_file})
+            self._send_tool_calls([('workspace-write', names['write'], {**address, 'content': 'workspace-authorized'})])
         elif step == 3:
             require(results['workspace-write']['changed'] is True, results)
             self._send_text('workspace-permission-complete')
@@ -171,27 +184,30 @@ class Provider(fixture.MockProviderHandler):
                 content = message.get('content', '')
                 if message['role'] == 'user' and isinstance(content, str) and '[{"referenceId"' in content:
                     refs.extend(json.loads(content[content.index('[{"referenceId"'):]))
-            state.external_reference = next(ref for ref in refs if ref['kind'] == 'file')
-            state.project_reference = next(ref for ref in refs if ref['displayName'] == 'referenced-src')
-            directory = next(ref for ref in refs if ref['displayName'] == 'reference-folder')
-            require(directory['workspace'] == state.external_reference['workspace'], 'File and parent directory lost their shared address identity')
-            self._send_tool_calls([('reference-read', names['read'], {'workspace': directory['workspace'], 'path': 'target.txt'})])
+            require([path_spelling(ref['path']) for ref in refs] == state.selected_paths, 'Selected paths changed')
+            directory, selected, inside = refs
+            require(selected['kind'] == 'file' and 'workspace' not in selected and 'workspaceId' not in selected,
+                    'A selected file should have one address')
+            require(Path(selected['path']).parent == Path(directory['path']) and directory['workspace'] != inside['workspace'],
+                    'The two directory scopes must be distinct and the selected file must stay under its parent')
+            state.external_directory, state.external_reference, state.project_reference = refs
+            self._send_tool_calls([('reference-read', names['read'], {'path': selected['path']})])
         elif ordinal == 3:
             require(results['reference-read'] == 'original-reference', results)
-            ref, inside = state.external_reference, state.project_reference
+            inside = state.project_reference
             self._send_tool_calls([('reference-plan', names['plan'], {
                 'title': 'Update the added projects', 'summary': 'Write only the two requested results after approval.',
                 'steps': [{'stepId': 'write', 'title': 'Write results', 'details': 'Modify the supplied file and add the project result.'}],
                 'mutationManifest': [
-                    {'operation': 'fs.write', 'workspace': ref['workspace'], 'target': ref['path']},
+                    {'operation': 'fs.write', 'workspace': state.external_directory['workspace'], 'target': 'target.txt'},
                     {'operation': 'fs.write', 'workspace': inside['workspace'], 'target': 'result.txt'},
                 ],
             })])
         elif ordinal == 4:
             ref, inside = state.external_reference, state.project_reference
             self._send_tool_calls([
-                ('reference-write', names['write'], {'workspace': ref['workspace'], 'path': ref['path'], 'content': 'modified-original'}),
-                ('project-reference-write', names['write'], {'workspace': inside['workspace'], 'path': 'result.txt', 'content': 'project-write'}),
+                ('reference-write', names['write'], {'path': ref['path'], 'content': 'modified-original'}),
+                ('project-reference-write', names['write'], {'path': str(Path(inside['path']) / 'result.txt'), 'content': 'project-write'}),
             ])
         elif ordinal == 5:
             require(results['reference-write']['changed'] is True, results)
@@ -231,6 +247,8 @@ def check_queued_reference_targets(daemon, state, root, workspace):
         references = fixture.api_json(daemon.base_url, endpoint + '/filesystem-references/resolve', token=daemon.token, method='POST', body={
             'references': [{'path': str(outside), 'kind': 'directory'}, {'path': str(target), 'kind': 'file'}, {'path': str(inside), 'kind': 'directory'}],
         })
+        state.selected_paths = [resolved_path(p) for p in (outside, target, inside)]
+        require(references[0]['workspaceId'] == references[1]['workspaceId'], 'File and parent directory lost their shared address identity')
         require(fixture.projection(daemon, session)['workspaceBindings'] == before['workspaceBindings'], 'Merely selecting resources created bindings before submission')
         submit('command:reference-targets', 'Read and modify these targets.', runId=run_id, filesystemReferences=references)
         queued = fixture.projection(daemon, session)
@@ -336,6 +354,7 @@ def check_project_workspace_and_permission(daemon, server, root, workspace):
     target.write_text('unchanged')
     for decision in ('cancel', 'confirm'):
         state = state_for('permission', 'target.txt')
+        state.target_path = resolved_path(target)
         sid = session(shared)
         fixture.cli(daemon, sid, '/permissions ' + json.dumps({'agent.permissions.workspaceMutation': 'plan'}))
         references = api(f'sessions/{sid}/filesystem-references/resolve', {'references': [{'kind': 'file', 'path': str(target)}]})

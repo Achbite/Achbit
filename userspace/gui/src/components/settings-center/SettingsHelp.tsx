@@ -8,7 +8,7 @@ type HelpSource = 'pointer' | 'focus' | 'keyboard' | 'activation' | 'layout' | '
 const pointerGap = 12;
 
 /** Pointer help keeps its opening position; keyboard help stays anchored to its control. */
-export function useSettingsHelp(description: React.ReactNode, { compact = false, showOnClick = false, above = false } = {}) {
+export function useSettingsHelp(description: React.ReactNode, { compact = false, showOnClick = false, above = false, deferred = false, className = '' } = {}) {
   const interaction = useInteractionFocus();
   const id = useId();
   const ref = useRef<HTMLSpanElement>(null);
@@ -19,7 +19,8 @@ export function useSettingsHelp(description: React.ReactNode, { compact = false,
   const crossingGap = useRef(false);
   const focused = useRef(false);
   const [open, setOpen] = useState(false);
-  const hasHelp = !!description;
+  const ready = !!description;
+  const hasHelp = deferred || ready;
   const close = (source: HelpSource, reason: string) => {
     crossingGap.current = false;
     closing.current = { source, reason };
@@ -84,10 +85,10 @@ export function useSettingsHelp(description: React.ReactNode, { compact = false,
   useLayoutEffect(() => {
     if (!hasHelp) { setOpen(false); return; }
     const tooltip = ref.current;
-    if (!tooltip || !open) return;
+    if (!tooltip || !open || !ready) return;
     tooltip.showPopover();
     position();
-    window.__ACHBIT_DEBUG_UI__?.observe?.('settings.help', 'help.opened', { instanceId: id, ...opening.current });
+    if (!deferred) window.__ACHBIT_DEBUG_UI__?.observe?.('settings.help', 'help.opened', { instanceId: id, ...opening.current });
     const resize = () => close('layout', 'resize');
     const scroll = (event: Event) => {
       if (!tooltip.contains(event.target instanceof Node ? event.target : null)) close('layout', 'scroll');
@@ -109,12 +110,13 @@ export function useSettingsHelp(description: React.ReactNode, { compact = false,
       window.removeEventListener('resize', resize);
       window.removeEventListener('scroll', scroll, true);
       tooltip.hidePopover();
-      window.__ACHBIT_DEBUG_UI__?.observe?.('settings.help', 'help.closed',
+      if (!deferred) window.__ACHBIT_DEBUG_UI__?.observe?.('settings.help', 'help.closed',
         { instanceId: id, ...(closing.current ?? { source: 'lifecycle', reason: 'surface-removed' }) });
     };
-  }, [open, hasHelp, id]);
+  }, [open, hasHelp, ready, deferred, id]);
   return {
-    helpId: hasHelp ? id : undefined,
+    open,
+    helpId: ready ? id : undefined,
     helpEvents: {
       'data-escape-layer': open ? 'open' : undefined,
       onMouseEnter: (event: React.MouseEvent<HTMLElement>) => {
@@ -137,8 +139,8 @@ export function useSettingsHelp(description: React.ReactNode, { compact = false,
         }
       },
     },
-    help: hasHelp ? <span id={id} ref={ref} role="tooltip" popover="manual"
-      className={`settings-help-tooltip${compact ? ' settings-help-tooltip--compact' : ''}${above ? ' settings-help-tooltip--above' : ''}`}
+    help: ready && (!deferred || open) ? <span id={id} ref={ref} role="tooltip" popover="manual"
+      className={`settings-help-tooltip${compact ? ' settings-help-tooltip--compact' : ''}${above ? ' settings-help-tooltip--above' : ''}${className ? ' ' + className : ''}`}
       onMouseLeave={checkPointer} onPointerDown={event => event.stopPropagation()}
       onClick={event => { event.preventDefault(); event.stopPropagation(); }}>{description}</span> : null,
   };

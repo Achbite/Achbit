@@ -265,6 +265,16 @@ impl LocalAgentKernel {
         self.desktop
             .release_run(&request.session_id, &request.run_id)
             .map_err(|e| LocalAgentKernelError::new("computer_sharing_cleanup_failed", e))?;
+        if previous.is_none()
+            && self
+                .records
+                .has_unconfirmed_cli_cleanup(&key.session_id, &key.run_id)?
+        {
+            return Err(LocalAgentKernelError::new(
+                "run_runtime_cleanup_unconfirmed",
+                "CLI process tree cleanup could not be confirmed.",
+            ));
+        }
         let mut state = self.lock_generations()?;
         let already_released = state.released_run_bindings.contains_key(&key);
         if let Some(generation) = state.run_bindings.remove(&key) {

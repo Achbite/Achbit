@@ -1,4 +1,5 @@
 use super::*;
+use achbit_kernel_runtime::file_access::process_visible_path;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ExternalJob {
@@ -136,6 +137,15 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             Some(snapshot) => snapshot.clone(),
             None => scope_domain::workspace(db, &project_id, opt(&task_data, "ownerSessionId"))?,
         };
+        let Some(root) = opt(&workspace, "cwd") else {
+            settlement::reject_external_launch(
+                db,
+                &project_id,
+                &task_data,
+                "Project has no bound workspace",
+            )?;
+            continue;
+        };
         let base = id(reg, "id")?;
         let independent_report = workflow::independent(&task_data);
         if independent_report && review::current_evidence(db, &project_id, &task_data)?.is_none() {
@@ -178,18 +188,10 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
                 continue;
             }
         };
-        let Some(root) = opt(&workspace, "cwd") else {
-            settlement::reject_external_launch(
-                db,
-                &project_id,
-                &task_data,
-                "Project has no bound workspace",
-            )?;
-            continue;
-        };
         if !materials.is_empty() {
             let manifest: Vec<Value> = materials.iter().map(|(item,path)| json!({
-                "referenceId":item["referenceId"],"kind":item["kind"],"name":item["displayName"],"path":path
+                "referenceId":item["referenceId"],"kind":item["kind"],"name":item["displayName"],
+                "path":process_visible_path(path)
             })).collect();
             prompt.push_str("\n\nRead the resources selected for this assignment: ");
             prompt.push_str(&json!(manifest).to_string());
@@ -224,7 +226,7 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             && reg["executionMode"] == "vendor";
         if independent_report {
             prompt.push_str("\n\nRead-only project workspace: ");
-            prompt.push_str(root);
+            prompt.push_str(&process_visible_path(FsPath::new(root)).to_string_lossy());
         } else if owner_session.is_some() && req(reg, "kind")? != "custom" {
             prompt.push_str(concat!(
                 "\n\nFor text and mailbox assignments, the assignment, incoming messages and checkpoint supply your working materials. ",
@@ -237,7 +239,7 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             } else {
                 "\n\nProject workspace (read-only): "
             });
-            prompt.push_str(root);
+            prompt.push_str(&process_visible_path(FsPath::new(root)).to_string_lossy());
         }
         return Ok(Some(ExternalJob {
             independent_report,

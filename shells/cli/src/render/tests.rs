@@ -467,3 +467,31 @@ fn changes_are_summarized_once_after_text_on_each_terminal_outcome() {
         assert!(text.contains("create result.txt · achbit-cli diff"));
     }
 }
+
+#[test]
+fn terminal_approval_github_login_preserves_the_command_and_raw_operation() {
+    let mut approval: ApprovalProjection = serde_json::from_value(json!({
+        "approvalId":"approval:test","callId":"call:test","runId":"run:test","sequence":2,"createdAt":"now",
+        "preview":{"summary":"Run github.search: https://api.github.com","reviewPolicy":{"githubConnection":true},
+            "effects":["network"],"logicalTargets":["https://api.github.com"],
+            "operation":{"toolName":"github.search","arguments":{"query":"raw {0}"}}}
+    })).unwrap();
+    let render = |a: &ApprovalProjection| {
+        let mut out = Vec::new();
+        render_approval(&mut out, a, Some("/reply")).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let command = "achbit-cli plugins github login";
+    let text = render(&approval);
+    for fact in [
+        "连接 GitHub",
+        &approval.preview.summary,
+        "raw {0}",
+        "/reply 1",
+    ] {
+        assert!(text.contains(fact), "{text}");
+    }
+    assert_eq!(text.matches(command).count(), 1);
+    approval.preview.review_policy = None;
+    assert!(!render(&approval).contains(command));
+}

@@ -76,8 +76,9 @@ class ProviderState:
         self.first_request_started = threading.Event()
         self.release_first_request = threading.Event()
 
-    def bind_session(self, daemon: fixture.OwnedDaemon, session_id: str) -> None:
+    def bind_session(self, daemon: fixture.OwnedDaemon, session_id: str, attachment_file: Path) -> None:
         fixture.require(self._daemon is None, "Provider fixture 已绑定 Session")
+        self.attachment_path = str(attachment_file.resolve())
         self._daemon = daemon
         self._session_id = session_id
 
@@ -147,21 +148,18 @@ class ProviderState:
             attachment_messages = [
                 fixture.message_text(message.get("content")) for message in messages
                 if isinstance(message, dict) and message.get("role") == "user"
-                and '"path":"e2e-note.txt"' in fixture.message_text(message.get("content"))
+                and "User-attached resources.\n" in fixture.message_text(message.get("content"))
             ]
             fixture.require(len(attachment_messages) == 1, "文件引用逻辑路径未唯一进入首轮用户消息")
             references = reference_list(attachment_messages[0], "User-attached resources.\n")
             fixture.require(isinstance(references, list) and len(references) == 1, "Provider 文件引用必须唯一")
             attachment_reference = references[0]
             fixture.require(attachment_reference.get("mediaType") == "text/plain", "文件引用 mediaType 未进入首轮请求")
-            attachment_workspace = attachment_reference.get("workspace")
-            fixture.require(
-                isinstance(attachment_workspace, str)
-                and (attachment_workspace == "primary" or (
-                    attachment_workspace.startswith("workspace") and attachment_workspace[9:].isdigit()
-                )),
-                "文件引用未使用逻辑 workspace handle",
-            )
+            fixture.require(attachment_reference.get("path") == self.attachment_path
+                            and not {"workspace", "workspaceId", "sameFileAs"}.intersection(attachment_reference),
+                            "文件引用必须只提供本次选中的确切绝对路径")
+            fixture.require(attachment_messages[0].count(json.dumps(self.attachment_path, ensure_ascii=False)) == 1,
+                            "同一文件被重复声明")
             fixture.require(ATTACHMENT_CONTENT not in joined, "文件内容被错误嵌入首轮 Provider 请求")
             with self._lock:
                 self._old_wire_name = wire_name
@@ -223,7 +221,7 @@ class ProviderState:
             raise AssertionError(f"Provider 收到未登记的第 {ordinal} 个请求")
         return {
             "read": tools_by_name["fs.read"]["wireName"],
-            **({"readWorkspace": attachment_workspace} if ordinal == 1 else {}),
+            **({"readPath": self.attachment_path} if ordinal == 1 else {}),
             **({"reverse": wire_name} if wire_name is not None else {}),
             "pdf": tools_by_name["pdf.read"]["wireName"],
             "search": tools_by_name["web.search"]["wireName"],
@@ -372,12 +370,10 @@ class MockProviderHandler(fixture.MockProviderHandler):
                 )
                 self._send_tool_calls([
                     ("provider-call-sibling", wire_names["read"], {
-                        "workspace": wire_names["readWorkspace"],
-                        "path": "unselected-note.txt",
+                        "path": str(Path(wire_names["readPath"]).with_name("unselected-note.txt")),
                     }),
                     ("provider-call-read-one", wire_names["read"], {
-                        "workspace": wire_names["readWorkspace"],
-                        "path": "e2e-note.txt",
+                        "path": wire_names["readPath"],
                     }),
                     ("provider-call-one", wire_names["reverse"], {"text": "alpha"}),
                     ("provider-call-pdf-one", wire_names["pdf"], {
@@ -923,8 +919,11 @@ def assert_persisted_tool_bindings_and_release(config_root: Path, session_id: st
         if run_index == 0:
             attachment_records = [record for _, record in run_records
                                   if record.get("toolName") == "fs.read"
-                                  and record.get("input", {}).get("path") == "e2e-note.txt"]
-            fixture.require(len(attachment_records) == 1 and ATTACHMENT_CONTENT in json.dumps(
+                                  and record.get("input", {}).get("path") == provider.attachment_path]
+            fixture.require(len(attachment_records) == 1
+                            and attachment_records[0]["output"].get("verifiedProjectPath") == "e2e-note.txt"
+                            and attachment_records[0]["input"].get("workspaceId") != primary_workspace_id
+                            and ATTACHMENT_CONTENT in json.dumps(
                 attachment_records[0].get("output"), ensure_ascii=False),
                 "fs.read 没有从 Host 文件快照唯一返回附件原文")
 
@@ -1095,7 +1094,7 @@ def main() -> None:
     with ExitStack() as storage:
         try:
             temporary = storage.enter_context(tempfile.TemporaryDirectory(prefix="achbit-basic-loop-e2e-"))
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             config_root = root / "config-root"
             workspace_root = root / "workspace"
             skill_root = root / "runtime-skill"
@@ -1142,7 +1141,7 @@ def main() -> None:
             daemon_one.start()
             created = fixture.create_session(daemon_one, workspace_root)
             session_id = created["sessionId"]
-            provider.bind_session(daemon_one, session_id)
+            provider.bind_session(daemon_one, session_id, attachment_file)
             creation_bindings = created.get("workspaceBindings")
             fixture.require(
                 isinstance(creation_bindings, list) and len(creation_bindings) == 1,
@@ -1215,7 +1214,7 @@ def main() -> None:
             operation = preview.get("operation") or {}
             arguments = operation.get("arguments") or {}
             fixture.require(waiting.get("pendingApprovals") == [approval], "出现未登记的其他待审批请求")
-            fixture.require(operation.get("toolName") == "fs.read" and arguments.get("path") == sibling_file.name,
+            fixture.require(operation.get("toolName") == "fs.read" and arguments.get("path") == str(sibling_file.resolve()),
                             "只应对未附加文件请求审批")
             fixture.require((Path(operation.get("workspaceRoot", "")) / arguments["path"]).resolve() == sibling_file.resolve(),
                             "相邻文件读取审批没有指向相邻文件")
@@ -1328,6 +1327,11 @@ def main() -> None:
                                        method="POST", body={**original_query, "format": "path"})
             fixture.require(located.get("kind") == "file" and Path(located["path"]).samefile(attachment_file),
                             "Session 文件引用没有定位到外部原文件")
+            fixture.require(located.get("privateSnapshot") is False, "未明确标识外部原文件路径")
+            snapshot = fixture.api_json(daemon_two.base_url, resource_endpoint, token=daemon_two.token,
+                                        method="POST", body={"workspaceId": reference["workspaceId"],
+                                                             "logicalPath": reference["logicalPath"], "format": "path"})
+            fixture.require(snapshot.get("privateSnapshot") is True, "长文本托管副本未标记为私有快照")
             original_read = fixture.api_json(daemon_two.base_url, resource_endpoint, token=daemon_two.token,
                                             method="POST", body=original_query)
             fixture.require(original_read["content"] == ATTACHMENT_CONTENT, "重启后无法通过原引用读取附件原文")

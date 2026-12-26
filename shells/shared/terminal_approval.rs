@@ -1,9 +1,28 @@
 //! A decision is bound to the operation the human actually inspected, not its displayed ordinal.
 use crate::i18n::Language;
 use achbit_kernel_client::{
-    approval_response_command, ApprovalProjection, HttpKernelClient, SessionProjection,
-    AUTHORIZATION_OPTIONS,
+    approval_response_command, ApprovalProjection, EffectPreview, HttpKernelClient,
+    SessionProjection, AUTHORIZATION_OPTIONS,
 };
+
+/// Old Hosts embedded login instructions in their summary. Leave that text and
+/// custom warnings intact and add guidance only to a plain operation summary.
+pub(crate) fn github_connection_hint(l: Language, preview: &EffectPreview) -> Option<&'static str> {
+    if preview.review_policy.as_ref()?["githubConnection"] != true {
+        return None;
+    }
+    let tool = &preview.operation.as_ref()?.tool_name;
+    let summary = if preview.logical_targets.is_empty() {
+        Language::EnUs.format("agent.approval.runTool", std::slice::from_ref(tool))
+    } else {
+        Language::EnUs.format(
+            "agent.approval.runTarget",
+            &[tool.clone(), preview.logical_targets.join(", ")],
+        )
+    };
+    (preview.summary == summary).then(|| l.text("agent.approval.githubConnection"))
+}
+
 #[derive(Clone)]
 struct Target {
     session: String,
@@ -116,6 +135,9 @@ impl ApprovalMenu {
             a.preview.summary.lines().next().unwrap_or("").to_owned(),
         ];
         let mut details = vec![a.preview.summary.clone()];
+        if let Some(hint) = github_connection_hint(l, &a.preview) {
+            details.push(hint.to_owned());
+        }
         if let Some(op) = &a.preview.operation {
             details.push(format!(
                 "{} · {} {}",

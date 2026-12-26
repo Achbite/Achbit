@@ -23,7 +23,7 @@
           "path": {
             "type": "string",
             "minLength": 1,
-            "description": "Path from the selected workspace binding: use the attachment’s logical path or the verified relative path of an existing PDF file."
+            "description": "Use the supplied absolute PDF path directly. A relative path belongs to the selected workspace."
           },
           "startPage": {
             "type": "integer",
@@ -51,7 +51,7 @@
         "contributionRef": "tool-prompt-contribution:first-party:pdf.read",
         "promptSnippet": "Read page text from an attached PDF or one already saved in a bound workspace without installing a parser.",
         "usageGuidelines": [
-          "For an attachment, use its supplied workspace handle and path. For a PDF link, first obtain the file through an authorized download into a writable workspace; then pass its verified relative path, not the URL.",
+          "Use the exact attachment path. Include its supplied workspace for a relative reference. Download a linked PDF to an authorized location before reading the local file.",
           "Use the returned page numbers and truncation flags to continue. Text extraction does not verify layout or perform OCR; inspect the relevant page visually when those matter."
         ]
       }
