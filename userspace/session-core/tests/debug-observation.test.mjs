@@ -144,3 +144,87 @@ test('terminal delivery backpressure reports the same failed outcome on unsubscr
     }
   }
 });
+
+test('observation chunks account for long identities and preserve Unicode ranges', async t => {
+  const frames = [], hub = new DebugObservations(async frame => frames.push(frame));
+  t.after(() => hub.dispose());
+  hub.subscribe({ subscriptionId: 'small', sessionId, inputBudgetTokens: 256 });
+  const content = '长句🪴\n\u0000'.repeat(100);
+  hub.accept(draft('attempt:' + 'a'.repeat(479), content));
+  hub.close('small'); await nextTick();
+  assert.equal(hub.status('small').status, 'closed');
+  assert.ok(frames.length > 1 && frames.every(frame => frame.estimatedTokens <= 256));
+  const pieces = frames.flatMap(frame => frame.items);
+  assert.equal(pieces.map(p => p.text).join(''), content);
+  let start = 0;
+  for (const piece of pieces) {
+    assert.ok(piece.text.isWellFormed());
+    assert.deepEqual(piece.range, { unit: 'utf16', start, end: start + piece.text.length });
+    start = piece.range.end;
+  }
+});
+
+test('oversize observation metadata fails only the affected subscriber and reports a partial range', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const input of [
+    draft('attempt:' + 'a'.repeat(515), '长句🪴\n\u0000'.repeat(100)),
+    draft('attempt:' + 'a'.repeat(800), 'One.'),
+    event(1, 'approval.requested', { description: 'x'.repeat(2000) }, { callId: 'call:' + 'a'.repeat(800) }),
+  ]) {
+    const frames = [], hub = new DebugObservations(async frame => frames.push(frame));
+    t.after(() => hub.dispose());
+    hub.subscribe({ subscriptionId: 'small', sessionId, inputBudgetTokens: 256 });
+    hub.subscribe({ subscriptionId: 'large', sessionId });
+    assert.doesNotThrow(() => hub.accept(input));
+    t.mock.timers.tick(1000); await nextTick();
+    const small = hub.status('small');
+    assert.equal(small.status, 'failed');
+    assert.equal(small.error.code, 'observation_capture_budget_exceeded');
+    assert.deepEqual(small.error.missingRange, { afterObservationSequence: 0, through: 'unknown' });
+    assert.equal(small.coverage, 'partial');
+    assert.equal(frames.filter(f => f.subscriptionId === 'small').length, 1);
+    assert.equal(frames.find(f => f.subscriptionId === 'small').status, 'failed');
+    assert.equal(frames.find(f => f.subscriptionId === 'large').status, 'active');
+  }
+});
+
+test('idle observation and status polls never deliver model input', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const frames = [], hub = new DebugObservations(async frame => frames.push(frame));
+  t.after(() => hub.dispose());
+  hub.subscribe({ subscriptionId: 'idle', sessionId });
+  for (let i = 0; i < 4; i++) {
+    t.mock.timers.tick(180000); await nextTick();
+    assert.equal(hub.status('idle').lastSentObservationSequence, 0);
+  }
+  hub.close('idle'); await nextTick();
+  assert.deepEqual(frames, []);
+});
+
+test('missing ranges honor an in-flight send settled before the failure notification', async t => {
+  for (const received of [true, false]) {
+    const frames = [];
+    const pending = Promise.withResolvers();
+    const hub = new DebugObservations(async frame => {
+      frames.push(structuredClone(frame));
+      if (frame.sequence === 1) await pending.promise;
+    });
+    t.after(() => hub.dispose());
+    hub.subscribe({ subscriptionId: 'slow', sessionId, inputBudgetTokens: 256 });
+    hub.accept(draft('attempt', 'Start.'));
+    await nextTick();
+    assert.equal(frames.length, 1);
+    hub.accept(event(1, 'approval.requested', { description: 'x'.repeat(2000) }, { callId: 'call:' + 'a'.repeat(800) }));
+    assert.equal(hub.status('slow').error.missingRange.afterObservationSequence, 0);
+    if (received) pending.resolve();
+    else pending.reject(new Error('receiver closed'));
+    await nextTick();
+    const status = hub.status('slow');
+    assert.equal(status.error.code, 'observation_capture_budget_exceeded');
+    assert.equal(status.error.notificationDelivered, received);
+    assert.equal(status.error.missingRange.afterObservationSequence, received ? 1 : 0);
+    assert.deepEqual(frames.map(f => f.sequence), received ? [1, 2] : [1]);
+    if (received) assert.deepEqual(frames[1].error.missingRange, status.error.missingRange);
+    else assert.equal(status.error.deliveryError.code, 'observation_send_failed');
+  }
+});

@@ -24,6 +24,36 @@ async function dispatch(error) {
   return failures;
 }
 
+test('empty polls around a read-only duty never submit or wake an extra run', async () => {
+  const controller = new AbortController();
+  const polls = [null, null, { ...job, dutyReadOnly: true }, null, null];
+  const calls = [];
+  const host = {
+    async collaboration(action) {
+      calls.push(action);
+      if (action === 'native.recover') return { runs: [] };
+      if (action === 'native.next') {
+        const claim = polls.shift();
+        if (!polls.length) controller.abort();
+        return { job: claim };
+      }
+      return {};
+    },
+    async json() {
+      calls.push('session');
+      return { sessionId: 'b' };
+    },
+  };
+  await runProjectWorker(host, async (command, runId, readOnly) => {
+    calls.push([command.type, command.commandId, command.sessionId, runId, readOnly]);
+    return { status: 'accepted' };
+  }, async () => calls.push('cancel'), async () => calls.push('wake'), controller.signal);
+  assert.deepEqual(calls, [
+    'native.recover', 'native.next', 'native.next', 'native.next', 'session', 'native.bind',
+    ['message.submit', job.attemptId, 'b', job.runId, true], 'native.next', 'native.next',
+  ]);
+});
+
 test('rejected member profile settles only the claimed attempt, transport loss stays recoverable', async () => {
   const failure = new RemoteRejection('llm_profile_unavailable', 'Profile is disabled: p1');
   const [receipt] = await dispatch(failure);

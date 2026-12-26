@@ -91,6 +91,7 @@ impl Store {
             .unwrap();
     }
 }
+mod duty;
 mod member_requests;
 mod registry;
 mod registry_removal_tests;

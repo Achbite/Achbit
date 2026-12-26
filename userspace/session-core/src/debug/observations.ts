@@ -226,13 +226,19 @@ export class DebugObservations implements SessionObservationSink {
     if (bytes > s.budget * 3 && (item.kind === 'text' || item.kind === 'toolOutput')) {
       const range = item.range as { unit: string; start: number; end: number };
       const content = item.kind === 'text' ? String(item.text) : item.bytes as number[];
-      const chunkSize = Math.max(1, Math.floor((s.budget * 3 - 640) / 8));
+      // Use the largest offset for both endpoints. An escaped UTF-16 unit takes
+      // at most six JSON bytes, a byte in an output array at most four.
+      const empty = { ...item, range: { ...range, start: range.end },
+        ...(item.kind === 'text' ? { text: '' } : { bytes: [] }) };
+      const available = s.budget * 3 - Buffer.byteLength(JSON.stringify(empty));
+      const chunkSize = Math.max(1, Math.floor(available / (item.kind === 'text' ? 6 : 4)));
       for (let offset = 0; offset < content.length;) {
         let end = Math.min(offset + chunkSize, content.length);
         if (typeof content === 'string' && end < content.length && /[\uD800-\uDBFF]/u.test(content[end - 1]!)) end++;
         const part = content.slice(offset, end);
-        this.add(s, { ...item, range: { unit: range.unit, start: range.start + offset, end: range.start + end },
-          ...(item.kind === 'text' ? { text: part } : { bytes: part }) });
+        const fragment = { ...item, range: { unit: range.unit, start: range.start + offset, end: range.start + end },
+          ...(item.kind === 'text' ? { text: part } : { bytes: part }) };
+        this.enqueue(s, fragment, Buffer.byteLength(JSON.stringify(fragment)));
         if (s.phase !== 'active') return;
         offset = end;
       }
@@ -244,6 +250,14 @@ export class DebugObservations implements SessionObservationSink {
         runId: item.runId, callId: item.callId, sourceSessionId: item.sourceSessionId, agentRoute: item.agentRoute,
         source: 'sessionJournal', contentDelivery: 'referenced', contentBytes: bytes };
       bytes = Buffer.byteLength(JSON.stringify(item));
+    }
+    this.enqueue(s, item, bytes);
+  }
+  private enqueue(s: Subscription, item: Item, bytes: number): void {
+    // A reference or a single character with its identity may itself be too large.
+    if (bytes > s.budget * 3) {
+      this.fail(s, 'observation_capture_budget_exceeded', 'An observation fragment with its source identity exceeded the input budget.');
+      return;
     }
     if (s.pendingBytes + bytes > s.budget * 3 && s.pending.length) this.flush(s, 'inputBudget');
     if (s.phase !== 'active') return;
@@ -274,8 +288,17 @@ export class DebugObservations implements SessionObservationSink {
       while (this.outgoing.length) {
         const next = this.outgoing.shift()!; this.outgoingBytes -= next.bytes;
         if (next.subscription.phase === 'failed' && next.value.status !== 'failed') continue;
-        try { await this.send(next.value); next.subscription.lastSentSequence = next.value.sequence as number;
-          if (next.value.status === 'failed' && next.subscription.failure) next.subscription.failure.notificationDelivered = true; }
+        try {
+          await this.send(next.value);
+          const s = next.subscription;
+          s.lastSentSequence = next.value.sequence as number;
+          if (s.failure) {
+            if (next.value.status === 'failed') s.failure.notificationDelivered = true;
+            // Capture can fail while a data frame is still in flight. Its
+            // receipt precedes the queued failure notice on this connection.
+            else s.failure.missingRange = { afterObservationSequence: s.lastSentSequence, through: 'unknown' };
+          }
+        }
         catch (error) { this.fail(next.subscription, 'observation_send_failed', String(error)); }
       }
     } finally { this.sending = false; }
