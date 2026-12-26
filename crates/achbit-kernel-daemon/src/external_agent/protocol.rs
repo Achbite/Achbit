@@ -821,7 +821,18 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
                         }
                     }
                 }
-                self.session = id_at(&result, "/thread/id")?;
+                let session = id_at(&result, "/thread/id")?;
+                if let Some(profile) = self.provider_profile.as_deref() {
+                    // Older servers can omit the thread's own provider receipt.
+                    if result["modelProvider"] != profile
+                        || result["thread"]
+                            .get("modelProvider")
+                            .is_some_and(|value| value.as_str() != Some(profile))
+                    {
+                        return Err("codex_provider_profile_mismatch".into());
+                    }
+                }
+                self.session = session;
                 self.bind(json!({"driver":"codex"})).await?;
                 #[cfg(windows)]
                 if self.windows_lpac_network.is_some() {
@@ -867,13 +878,6 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
                     if remote["status"] != "ready" {
                         return Err("codex_member_execution_scope_unavailable".into());
                     }
-                }
-                if self
-                    .provider_profile
-                    .as_ref()
-                    .is_some_and(|p| result["modelProvider"] != *p)
-                {
-                    return Err("codex_provider_profile_mismatch".into());
                 }
                 self.confirmed_profile = self.provider_profile.is_some();
                 batch = self.offer_mail().await?;
@@ -1436,6 +1440,57 @@ mod tests {
             .unwrap_err()
             .contains("failed"));
     }
+    #[tokio::test]
+    async fn codex_checks_both_provider_receipts_before_binding_the_thread() {
+        let workspace = Path::new("/workspace");
+        for (receipt, matches) in [
+            (json!({"modelProvider":"local","thread":{"id":"t"}}), true),
+            (
+                json!({"modelProvider":"local","thread":{"id":"t","modelProvider":"local"}}),
+                true,
+            ),
+            (
+                json!({"modelProvider":"local","thread":{"id":"t","modelProvider":"other"}}),
+                false,
+            ),
+            (
+                json!({"modelProvider":"local","thread":{"id":"t","modelProvider":null}}),
+                false,
+            ),
+            (
+                json!({"modelProvider":"other","thread":{"id":"t","modelProvider":"local"}}),
+                false,
+            ),
+            (json!({"thread":{"id":"t","modelProvider":"local"}}), false),
+        ] {
+            let frames = [
+                json!({"id":1,"result":receipt}),
+                json!({"id":2,"result":{"turn":{"id":"a"}}}),
+                json!({"method":"item/completed","params":{"threadId":"t","turnId":"a","item":{"id":"msg","type":"agentMessage","text":"answer"}}}),
+                json!({"method":"turn/completed","params":{"threadId":"t","turn":{"id":"a","status":"completed"}}}),
+            ];
+            let script = frames
+                .iter()
+                .map(|frame| format!("{frame}\n"))
+                .collect::<String>();
+            let mut wire = Wire::new(Kind::Codex, BufReader::new(script.as_bytes()), Vec::new());
+            wire.provider_profile = Some("local".into());
+            let result = wire
+                .execute(workspace, workspace, workspace, "private prompt", "", "")
+                .await;
+            let sent = String::from_utf8(wire.output).unwrap();
+            assert_eq!(sent.contains("turn/start"), matches, "{receipt}");
+            assert_eq!(sent.contains("private prompt"), matches, "{receipt}");
+            if matches {
+                assert_eq!(result.unwrap(), "answer");
+                assert_eq!(wire.session, "t");
+            } else {
+                assert_eq!(result.unwrap_err(), "codex_provider_profile_mismatch");
+                assert!(wire.session.is_empty());
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn codex_refuses_conflicting_workspace_before_sending_the_prompt() {
