@@ -175,9 +175,10 @@ impl LocalAgentKernel {
                             &prepared,
                             result.as_ref().and_then(|r| r.as_ref().ok()),
                         )? {
-                            self.records.finish_github_probe(&request)?;
-                            control.mark_approval_pending();
-                            return Ok(reply);
+                            if self.records.finish_github_probe(&request)? {
+                                control.mark_approval_pending();
+                                return Ok(reply);
+                            }
                         }
                         progress.emit(
                             achbit_kernel_runtime::executors::KernelToolProgress::Started {
@@ -544,7 +545,7 @@ impl LocalAgentKernel {
         let result = self.invoke_measured(
             prepared,
             &request.attempt_id,
-            job_id.map(|id| (request, id)),
+            Some((request, job_id)),
             KernelToolExecutionContext {
                 output_directory: Some(
                     self.session_output_directory(&request.session_id)
@@ -567,7 +568,7 @@ impl LocalAgentKernel {
         &self,
         prepared: &PreparedEffect,
         attempt_id: &str,
-        _managed: Option<(&LocalToolExecutionRequest, &str)>,
+        owner: Option<(&LocalToolExecutionRequest, Option<&str>)>,
         context: KernelToolExecutionContext,
     ) -> Result<KernelToolExecutionResult, String> {
         let started_at = crate::now_text();
@@ -576,17 +577,27 @@ impl LocalAgentKernel {
         let result = (|| {
             // The unit-test harness cannot re-enter the packaged kernel CLI.
             #[cfg(windows)]
-            if let Some((request, job_id)) = _managed.filter(|_| !cfg!(test)) {
+            if let Some((request, Some(job_id))) = owner.filter(|_| !cfg!(test)) {
                 if let Some(owner) =
                     windows_owner::Launch::native(prepared, request, job_id, &context)
                 {
                     return owner.execute(&self.records, context);
                 }
             }
-            prepared
-                .binding
-                .invoke(attempt_id, prepared.input.clone(), context)
-                .map_err(|error| format!("{}: {}", error.code, error.message))
+            let invoke = |cleanup: &mut Option<crate::local_agent_cli::StopFailure>| {
+                prepared
+                    .binding
+                    .invoke(attempt_id, prepared.input.clone(), context, cleanup)
+            };
+            if let Some((request, job_id)) = owner.filter(|_| prepared.binding.uses_cli()) {
+                return self.records.with_cli_cleanup(request, job_id, invoke);
+            }
+            let mut cleanup = None;
+            let result = invoke(&mut cleanup);
+            if let Some(error) = cleanup {
+                eprintln!("CLI attempt {attempt_id}: {error}");
+            }
+            result.map_err(|error| format!("{}: {}", error.code, error.message))
         })();
         let elapsed = start.elapsed();
         let timing = json!({

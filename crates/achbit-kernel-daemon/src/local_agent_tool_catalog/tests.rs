@@ -309,7 +309,7 @@ for line in sys.stdin:
                     output_directory: None, workspace_root: None, workspace_id: None,
                     private_resolved_targets: vec![], workspace_write_targets: None,
                     file_access: Default::default(), cancellation, progress,
-                }).map_err(|error| format!("{}: {}", error.code, error.message))
+                }, &mut None).map_err(|error| format!("{}: {}", error.code, error.message))
             }).unwrap()
     };
     start("job:failure", "failure");
@@ -456,7 +456,12 @@ fn document_archive_failure_keeps_the_written_file_and_original_error() {
         let input = binding
             .canonicalize(json!({"path":"report.md", "format":"markdown", "content":content}))
             .unwrap();
-        let run = binding.invoke("attempt:doc", input, document_context(&target, archive));
+        let run = binding.invoke(
+            "attempt:doc",
+            input,
+            document_context(&target, archive),
+            &mut None,
+        );
         assert_eq!(std::fs::read(&target).unwrap(), content.as_bytes());
         let run = run
             .expect("a successful write must have an execution result even if its archive failed");

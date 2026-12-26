@@ -1266,7 +1266,8 @@ impl LocalToolRecordStore {
         let encoded = serde_json::to_string(record).map_err(|error| {
             LocalAgentKernelError::new("tool_record_encode_failed", error.to_string())
         })?;
-        self.lock_records()?
+        let inserted = self
+            .lock_records()?
             .execute(
                 "INSERT INTO tool_records(
                      record_id, session_id, run_id, call_id, attempt_id, tool_name,
@@ -1303,6 +1304,12 @@ impl LocalToolRecordStore {
             .map_err(|error| {
                 LocalAgentKernelError::new("tool_record_append_failed", error.to_string())
             })?;
+        if inserted != 1 {
+            return Err(LocalAgentKernelError::new(
+                "tool_record_append_failed",
+                "The tool record was not stored.",
+            ));
+        }
         Ok(())
     }
 }

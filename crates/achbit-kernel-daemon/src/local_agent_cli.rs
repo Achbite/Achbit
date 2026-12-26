@@ -11,6 +11,22 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Debug)]
+pub(crate) struct StopFailure {
+    pub first: std::io::Error,
+    pub retry: Option<std::io::Error>,
+}
+
+impl std::fmt::Display for StopFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "cleanup failed: {}", self.first)?;
+        if let Some(retry) = &self.retry {
+            write!(f, "; cleanup retry failed: {retry}")?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct CliClient {
     pub command: String,
@@ -25,6 +41,7 @@ impl CliClient {
         arguments: Value,
         metadata: Option<Value>,
         context: &KernelToolExecutionContext,
+        cleanup: &mut Option<StopFailure>,
     ) -> Result<McpToolCallResult, McpRuntimeError> {
         let fail = |code, message| McpRuntimeError::new(code, message);
         if context.cancellation.is_cancelled() {
@@ -66,27 +83,18 @@ impl CliClient {
             .map_err(|error| fail("cli_spawn_failed", format!("{}: {error}", self.command)))?;
         let mut owned = OwnedCli {
             process: child,
-            stopped: false,
+            cleanup_attempted: false,
             workers: None,
         };
-        let mut stdin = owned
-            .process
-            .child
-            .stdin
-            .take()
-            .ok_or_else(|| fail("cli_pipe_failed", "stdin is unavailable".into()))?;
-        let stdout = owned
-            .process
-            .child
-            .stdout
-            .take()
-            .ok_or_else(|| fail("cli_pipe_failed", "stdout is unavailable".into()))?;
-        let stderr = owned
-            .process
-            .child
-            .stderr
-            .take()
-            .ok_or_else(|| fail("cli_pipe_failed", "stderr is unavailable".into()))?;
+        let (Some(mut stdin), Some(stdout), Some(stderr)) = (
+            owned.process.child.stdin.take(),
+            owned.process.child.stdout.take(),
+            owned.process.child.stderr.take(),
+        ) else {
+            let error = fail("cli_pipe_failed", "CLI standard pipe is unavailable".into());
+            *cleanup = owned.stop();
+            return Err(error);
+        };
         let output = std::thread::spawn(move || bounded_output(stdout, 4 * 1024 * 1024));
         let errors = std::thread::spawn(move || bounded_output(stderr, 64 * 1024));
         // Writing also runs on a pipe worker so cancellation can stop a non-reading process.
@@ -115,83 +123,60 @@ impl CliClient {
                 Err(error) => break Err(fail("cli_wait_failed", error.to_string())),
             }
         };
-        if let Err(error) = owned.stop() {
-            let mut original = match status {
-                Err(error) => error,
-                Ok(status) if !status.success() => fail(
-                    "cli_process_failed",
-                    format!("{} exited {status}", self.command),
-                ),
-                Ok(_) => fail(
-                    "cli_cleanup_failed",
-                    "CLI process tree cleanup failed".into(),
-                ),
-            };
-            original
-                .message
-                .push_str(&format!("; cleanup failed: {error}"));
-            return Err(original);
-        }
-        let CliWorkers {
-            input,
-            output,
-            errors,
-        } = owned
+        *cleanup = owned.stop();
+        let stopped = cleanup
+            .as_ref()
+            .is_none_or(|failure| failure.retry.is_none());
+        let workers = owned
             .workers
             .take()
             .expect("CLI workers belong to this attempt");
-        // Collect every worker before propagating a failure; none outlives this attempt.
-        let input = input
-            .join()
-            .map_err(|_| fail("cli_input_failed", "CLI stdin worker failed".into()))
-            .and_then(|result| result.map_err(|message| fail("cli_input_failed", message)));
-        let output = output
-            .join()
-            .map_err(|_| fail("cli_output_failed", "CLI stdout worker failed".into()))
-            .and_then(|result| result.map_err(|message| fail("cli_output_failed", message)));
-        let errors = errors
-            .join()
-            .map_err(|_| fail("cli_output_failed", "CLI stderr worker failed".into()))
-            .and_then(|result| result.map_err(|message| fail("cli_output_failed", message)));
-        (|| {
-            let status = status?;
-            if !status.success() {
-                let detail = match &errors {
-                    Ok(bytes) => String::from_utf8_lossy(bytes).into_owned(),
-                    Err(error) => format!("stderr capture failed: {}", error.message),
-                };
-                return Err(fail(
-                    "cli_process_failed",
-                    format!("{} exited {status}: {detail}", self.command),
-                ));
+        let input = join_pipe(workers.input, "stdin", stopped);
+        let output = join_pipe(workers.output, "stdout", stopped);
+        let errors = join_pipe(workers.errors, "stderr", stopped);
+        let status = status.and_then(|status| {
+            if status.success() {
+                return Ok(());
             }
-            input?;
-            let output = output?;
+            let detail = match &errors {
+                Ok(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+                Err(error) => format!("stderr capture failed: {}", error.message),
+            };
+            Err(fail(
+                "cli_process_failed",
+                format!("{} exited {status}: {detail}", self.command),
+            ))
+        });
+        status?;
+        input?;
+        let output = output?;
+        // A valid stdout receipt is independent of a surviving stderr writer.
+        if stopped {
             errors?;
-            let value: Value = serde_json::from_slice(&output).map_err(|error| {
-                fail(
-                    "cli_output_invalid",
-                    format!("CLI must return one JSON result: {error}"),
-                )
-            })?;
-            let failure = value
-                .get("error")
-                .filter(|error| !error.is_null())
-                .map(|error| McpToolCallFailure {
-                    code: error["code"]
-                        .as_str()
-                        .unwrap_or("cli_tool_failed")
-                        .to_string(),
-                    message: error["message"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| error.to_string()),
-                });
-            Ok(McpToolCallResult {
-                output: value,
-                failure,
-            })
-        })()
+        }
+        let value: Value = serde_json::from_slice(&output).map_err(|error| {
+            fail(
+                "cli_output_invalid",
+                format!("CLI must return one JSON result: {error}"),
+            )
+        })?;
+        let failure = value
+            .get("error")
+            .filter(|error| !error.is_null())
+            .map(|error| McpToolCallFailure {
+                code: error["code"]
+                    .as_str()
+                    .unwrap_or("cli_tool_failed")
+                    .to_string(),
+                message: error["message"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| error.to_string()),
+            });
+        Ok(McpToolCallResult {
+            output: value,
+            failure,
+        })
     }
 }
 fn bounded_output(mut reader: impl Read, limit: usize) -> Result<Vec<u8>, String> {
@@ -215,6 +200,30 @@ fn bounded_output(mut reader: impl Read, limit: usize) -> Result<Vec<u8>, String
         Ok(result)
     }
 }
+// A surviving descendant may still own a pipe. Never wait on it without a
+// confirmed stop, but keep diagnostics that were already captured.
+fn join_pipe<T>(
+    worker: std::thread::JoinHandle<Result<T, String>>,
+    stream: &str,
+    stopped: bool,
+) -> Result<T, McpRuntimeError> {
+    let code = if stream == "stdin" {
+        "cli_input_failed"
+    } else {
+        "cli_output_failed"
+    };
+    if !stopped && !worker.is_finished() {
+        return Err(McpRuntimeError::new(
+            code,
+            format!("CLI {stream} pipe still open"),
+        ));
+    }
+    worker
+        .join()
+        .unwrap_or_else(|_| Err(format!("CLI {stream} worker failed")))
+        .map_err(|message| McpRuntimeError::new(code, message))
+}
+
 struct CliWorkers {
     input: std::thread::JoinHandle<Result<(), String>>,
     output: std::thread::JoinHandle<Result<Vec<u8>, String>>,
@@ -223,41 +232,39 @@ struct CliWorkers {
 
 struct OwnedCli {
     process: OwnedHostProcess,
-    stopped: bool,
+    cleanup_attempted: bool,
     workers: Option<CliWorkers>,
 }
 impl OwnedCli {
-    fn stop(&mut self) -> std::io::Result<()> {
-        if self.stopped {
-            return Ok(());
-        }
-        terminate_owned_process_tree_checked(&mut self.process)?;
-        self.stopped = true;
-        Ok(())
+    fn stop(&mut self) -> Option<StopFailure> {
+        self.cleanup_attempted = true;
+        terminate_owned_process_tree_checked(&mut self.process)
+            .err()
+            .map(|first| StopFailure {
+                first,
+                retry: terminate_owned_process_tree_checked(&mut self.process).err(),
+            })
     }
 }
 impl Drop for OwnedCli {
     fn drop(&mut self) {
-        if let Err(error) = self.stop() {
-            eprintln!("CLI process cleanup failed: {error}");
+        if self.cleanup_attempted {
             return;
         }
+        if let Some(failure) = self.stop() {
+            eprintln!("CLI {failure}");
+            if failure.retry.is_some() {
+                return;
+            }
+        }
         if let Some(workers) = self.workers.take() {
-            for (stream, result) in [
-                ("stdin", workers.input.join().map(|value| value.map(|_| ()))),
-                (
-                    "stdout",
-                    workers.output.join().map(|value| value.map(|_| ())),
-                ),
-                (
-                    "stderr",
-                    workers.errors.join().map(|value| value.map(|_| ())),
-                ),
+            for result in [
+                join_pipe(workers.input, "stdin", true),
+                join_pipe(workers.output, "stdout", true).map(drop),
+                join_pipe(workers.errors, "stderr", true).map(drop),
             ] {
-                match result {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => eprintln!("CLI {stream} cleanup failed: {error}"),
-                    Err(_) => eprintln!("CLI {stream} worker panicked during cleanup"),
+                if let Err(error) = result {
+                    eprintln!("CLI cleanup failed: {}", error.message);
                 }
             }
         }
