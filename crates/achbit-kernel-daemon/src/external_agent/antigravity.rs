@@ -98,14 +98,24 @@ impl Window {
         step.row["state"] = json!(state);
         if kind == "message" {
             step.row["role"] = json!("assistant");
-            if let Some(delta) = s["text_delta"].as_str() {
-                let mut value = step.row["text"].take().as_str().unwrap_or("").to_owned();
-                if value.len() + delta.len() <= 65536 {
-                    value.push_str(delta);
-                } else {
+            if let Some(delta) = s["text_delta"]
+                .as_str()
+                .filter(|_| step.row["truncated"] != true)
+            {
+                const PREVIEW_BYTES: usize = 65_536;
+                let mut text = match step.row["text"].take() {
+                    Value::String(text) => text,
+                    _ => String::new(),
+                };
+                let mut end = delta.len().min(PREVIEW_BYTES - text.len());
+                while !delta.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.push_str(&delta[..end]);
+                if end < delta.len() {
                     step.row["truncated"] = json!(true);
                 }
-                step.row["text"] = json!(value);
+                step.row["text"] = Value::String(text);
             }
         } else {
             if let Some(entries) = s["subagent_info"]["subagents"].as_array() {
@@ -222,6 +232,38 @@ pub(super) async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_preview_stays_a_contiguous_utf8_prefix_across_stream_frames() {
+        let prefix = "x".repeat(65_533);
+        for (fragment, expected_tail, truncated) in [
+            ("好", "好", false),
+            ("abcd", "abc", true),
+            ("a好", "a", true),
+            ("😀", "", true),
+        ] {
+            let mut window = Window {
+                session: "a".into(),
+                ..Default::default()
+            };
+            let message = |state: &str, text: &str| {
+                json!({"conversation_id":"a","step_index":1,"state":state,
+                    "step_type":"agent_response","text_delta":text})
+            };
+            window.update(&message("ACTIVE", &prefix));
+            window.update(&message("ACTIVE", fragment));
+            window.update(&message("DONE", if truncated { "z" } else { "" }));
+            let row = &window.steps[&1].row;
+            assert_eq!(row["state"], "completed");
+            assert_eq!(row["truncated"] == true, truncated);
+            assert_eq!(
+                row["text"].as_str().unwrap().strip_prefix(&prefix),
+                Some(expected_tail),
+                "{fragment}"
+            );
+        }
+    }
+
     #[test]
     fn late_updates_cannot_reopen_or_relabel_a_completed_step() {
         let mut window = Window {
