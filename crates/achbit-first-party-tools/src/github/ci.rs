@@ -86,13 +86,13 @@ fn excerpt(stream: impl Read, max: usize) -> ToolResult<Value> {
     let mut output = String::new();
     let mut private_block = false;
     for line in text.lines() {
-        if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
+        if !private_block && line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
+            output.push_str("[redacted]\n");
             private_block = true;
         }
         if private_block {
             if line.contains("-----END ") && line.contains("PRIVATE KEY-----") {
                 private_block = false;
-                output.push_str("[redacted]\n");
             }
             continue;
         }
@@ -165,5 +165,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(key["log"], "[redacted]\nnext\n");
+    }
+
+    #[test]
+    fn unfinished_private_key_blocks_are_marked_even_before_the_byte_limit() {
+        let open = "compile\n-----BEGIN PRIVATE KEY-----\nfixture";
+        let long = format!("{open}{}\n-----END PRIVATE KEY-----", "x".repeat(1024));
+        for (input, truncated) in [(open, false), (long.as_str(), true)] {
+            assert_eq!(
+                excerpt(input.as_bytes(), 1024).unwrap(),
+                json!({"log":"compile\n[redacted]\n","truncated":truncated})
+            );
+        }
     }
 }
