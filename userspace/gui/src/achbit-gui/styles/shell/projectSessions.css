@@ -275,8 +275,9 @@
 .achbit-gui-project-archive-group--current > .achbit-gui-project-archive-group__title:has(.achbit-gui-project-archive-group__select[aria-expanded=false]) {
   background: var(--ac-selection);
 }
-.achbit-gui-session-row .local-agent__run-label--completed > svg { color: color-mix(in srgb, var(--ac-success) 62%, var(--ac-muted)); }
-.achbit-gui-session-row :is(.local-agent__run-label--running,.local-agent__run-label--releasing) > svg { color: var(--ac-accent); }
+.achbit-gui-session-row :is(.local-agent__run-label--completed, .local-agent__run-label--running, .local-agent__run-label--releasing) > svg { color: var(--ac-accent); }
+/* Double the painted dot without enlarging the status slot beside the row menu. */
+.achbit-gui-session-row .local-agent__run-label--completed [data-ui-icon='dot'] circle { r: 7px; }
 .achbit-gui-session-row .local-agent__run-label--waiting > svg { width: 16px; height: 16px; flex-basis: 16px; color: var(--ac-warning); }
 
 /* Keep status at the trailing edge when the menu appears beside it. */

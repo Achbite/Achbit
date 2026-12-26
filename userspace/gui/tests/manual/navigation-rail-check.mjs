@@ -61,7 +61,19 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   await until(q(floating) + '.inert && getComputedStyle(' + q(floating + ' .local-agent__viewport') + ').visibility === "hidden"');
   await evaluate("window.echoFixture.finishRun('run:reader')"); await frame();
   assert.equal(await evaluate('window.echoFixture.readMarker()'), 'run:floating:completed', 'minimized chat hides the reply');
+  const completedDot = '.achbit-gui-session-row--active .local-agent__run-label--completed circle';
+  const dot = await evaluate(`(() => {
+    const circle = ${q(completedDot)}, slot = circle.closest('[role=status]');
+    const reference = document.createElement('span');
+    reference.style.color = 'var(--ac-accent)';
+    slot.append(reference);
+    const accent = getComputedStyle(reference).color;
+    reference.remove();
+    return { fill: getComputedStyle(circle).fill, accent, diameter: circle.getBoundingClientRect().width, slot: slot.clientWidth };
+  })()`);
+  await record('sidebar-unread-completion', dot, dot.fill === dot.accent && Math.abs(dot.diameter - 8) < .25 && dot.slot === 16);
   await click('.local-agent__chat-launcher'); await until("window.echoFixture.readMarker() === 'run:reader:completed'");
+  assert.equal(await evaluate(q(completedDot)), null);
   await click(expandReader); await until('!' + q(floating));
   await evaluate("window.echoFixture.finishRun('run:split')");
   await until("window.echoFixture.readMarker() === 'run:split:completed'");
