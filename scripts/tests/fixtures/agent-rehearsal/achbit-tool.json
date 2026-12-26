@@ -1,0 +1,29 @@
+{
+  "id": "rehearsal",
+  "name": "Rehearsal board",
+  "description": "Find local cards by title and set their state by ID.",
+  "command": "/usr/bin/python3",
+  "entry": "cards.py",
+  "tools": [
+    {
+      "name": "search",
+      "description": "Find cards whose titles contain the given text.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "query": { "type": "string" } },
+        "required": ["query"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "setState",
+      "description": "Set one card's state using its exact ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "id": { "type": "string" }, "state": { "enum": ["open", "done"] } },
+        "required": ["id", "state"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
