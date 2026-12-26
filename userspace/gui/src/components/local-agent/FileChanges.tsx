@@ -93,7 +93,7 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
       if (!controller.signal.aborted && frame !== null) { cancelAnimationFrame(frame); frame = null; publish(); }
     })();
     return () => { controller.abort(); if (frame !== null) cancelAnimationFrame(frame); };
-  }, [visible, sessionId, signature, compact, displayed.length, readChange, inlineDiff]);
+  }, [visible, sessionId, signature, compact, statisticsFiles.length, readChange, inlineDiff]);
   const counts = current?.files ?? new Map<string, FileChangeStatistics>();
   const binaryCount = [...counts.values()].filter((value) => value.kind === 'binary').length;
   const partial = counts.size > 0 && counts.size < all.length;
