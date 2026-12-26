@@ -2730,7 +2730,6 @@
     "changes.collapse": "Show fewer files",
     "changes.review": "View changes",
     "changes.selectFile": "File in this turn",
-    "changes.subtotal": "{count} counted",
     "changes.edited": "{count} files edited",
     "changes.round": "Changes in this turn",
     "changes.binaryDescription": "Binary files do not have text line counts or a line-by-line comparison.",

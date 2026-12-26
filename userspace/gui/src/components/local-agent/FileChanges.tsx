@@ -140,7 +140,6 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
           {!compact && <span className="conversation-changes-stats">
             {total && <DiffCounts counts={total} />}
             {binaryCount > 0 && <small>{t(language, 'changes.binaryCount', { count: binaryCount })}</small>}
-            {partial && <small>{t(language, 'changes.subtotal', { count: counts.size })}</small>}
             {!counts.size && <small>{t(language, 'changes.round')}</small>}
           </span>}
         </span>

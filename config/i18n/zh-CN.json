@@ -2730,7 +2730,6 @@
     "changes.collapse": "收起更多文件",
     "changes.review": "查看变更",
     "changes.selectFile": "切换本轮变更文件",
-    "changes.subtotal": "已统计 {count} 项",
     "changes.edited": "已编辑 {count} 个文件",
     "changes.round": "本轮修改",
     "changes.binaryDescription": "二进制文件不提供文本行数和逐行对比。",
