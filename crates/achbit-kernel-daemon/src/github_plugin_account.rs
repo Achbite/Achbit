@@ -38,7 +38,7 @@ fn path(gui: &GuiState) -> PathBuf {
     github_account::binding_path(&gui.paths.directories.config_dir)
 }
 
-fn status(gui: &GuiState) -> Json<ApiResponse> {
+fn status(gui: &GuiState, started: bool) -> Json<ApiResponse> {
     let stored = match crate::read_optional_json_file(&path(gui)) {
         Ok(stored) => stored,
         Err(e) => return ApiResponse::error("github_account_unavailable", &e),
@@ -53,12 +53,12 @@ fn status(gui: &GuiState) -> Json<ApiResponse> {
     let login = &gui.github_login;
     ApiResponse::ok(
         json!({"account":account, "pending":login.task.is_some(), "code":login.code, "error":login.error,
-            "generation":login.generation,"connected":login.verified_generation == Some(login.generation)}),
+            "started":started,"generation":login.generation,"connected":login.verified_generation == Some(login.generation)}),
     )
 }
 
 pub(crate) async fn get(ReadyState(state): ReadyState) -> Json<ApiResponse> {
-    status(&state.gui.lock().expect("gui state lock"))
+    status(&state.gui.lock().expect("gui state lock"), false)
 }
 
 pub(crate) async fn start(ReadyState(state): ReadyState) -> Json<ApiResponse> {
@@ -69,11 +69,18 @@ pub(crate) async fn link(ReadyState(state): ReadyState) -> Json<ApiResponse> {
     connect(state, true).await
 }
 
+fn login_conflict() -> Json<ApiResponse> {
+    ApiResponse::error(
+        "github_login_conflict",
+        "Another GitHub connection action is in progress or has changed. Check the current status and retry.",
+    )
+}
+
 async fn connect(state: AppState, existing: bool) -> Json<ApiResponse> {
     let (revision, requested_generation) = {
         let gui = state.gui.lock().expect("gui state lock");
         if gui.github_login.task.is_some() {
-            return status(&gui);
+            return login_conflict();
         }
         (
             gui.user_settings["agent.environmentRevision"]
@@ -95,37 +102,49 @@ async fn connect(state: AppState, existing: bool) -> Json<ApiResponse> {
         Ok(Err(e)) => return ApiResponse::error("github_cli_unavailable", &e),
         Err(e) => return ApiResponse::error("github_cli_unavailable", &e.to_string()),
     };
-    let mut gui = state.gui.lock().expect("gui state lock");
-    if gui.github_login.generation == requested_generation && gui.github_login.task.is_none() {
-        gui.github_login.cancel();
-        let generation = gui.github_login.generation;
-        let owner = Arc::downgrade(&state.gui);
-        gui.github_login.task = Some(tokio::spawn(async move {
-            let result = tokio::time::timeout(Duration::from_secs(16 * 60), async {
-                let expected = if existing {
-                    None
-                } else {
-                    Some(authenticate(&owner, generation, executable.clone()).await?)
-                };
-                verify(executable, expected.as_ref()).await
-            })
-            .await
-            .map_err(|_| "GitHub authorization expired".to_string())
-            .and_then(|v| v);
-            if let Some(owner) = owner.upgrade() {
-                let mut gui = owner.lock().expect("gui state lock");
-                if gui.github_login.generation == generation {
-                    let result = result
-                        .and_then(|account| crate::atomic_write_json(&path(&gui), &json!(account)));
-                    gui.github_login.verified_generation = result.is_ok().then_some(generation);
-                    gui.github_login.error = result.err();
-                    gui.github_login.task = None;
-                    gui.github_login.code = None;
-                }
-            }
-        }));
+    begin_login(&state.gui, requested_generation, executable, existing)
+}
+
+// Only the POST that installs the task may resume the caller's pending read.
+// Another action may have started or cancelled during executable discovery.
+fn begin_login(
+    state: &Arc<Mutex<GuiState>>,
+    requested_generation: u64,
+    executable: PathBuf,
+    existing: bool,
+) -> Json<ApiResponse> {
+    let mut gui = state.lock().expect("gui state lock");
+    if gui.github_login.generation != requested_generation || gui.github_login.task.is_some() {
+        return login_conflict();
     }
-    status(&gui)
+    gui.github_login.cancel();
+    let generation = gui.github_login.generation;
+    let owner = Arc::downgrade(state);
+    gui.github_login.task = Some(tokio::spawn(async move {
+        let result = tokio::time::timeout(Duration::from_secs(16 * 60), async {
+            let expected = if existing {
+                None
+            } else {
+                Some(authenticate(&owner, generation, executable.clone()).await?)
+            };
+            verify(executable, expected.as_ref()).await
+        })
+        .await
+        .map_err(|_| "GitHub authorization expired".to_string())
+        .and_then(|v| v);
+        if let Some(owner) = owner.upgrade() {
+            let mut gui = owner.lock().expect("gui state lock");
+            if gui.github_login.generation == generation {
+                let result = result
+                    .and_then(|account| crate::atomic_write_json(&path(&gui), &json!(account)));
+                gui.github_login.verified_generation = result.is_ok().then_some(generation);
+                gui.github_login.error = result.err();
+                gui.github_login.task = None;
+                gui.github_login.code = None;
+            }
+        }
+    }));
+    status(&gui, true)
 }
 
 // Probe the current CLI identity only on an explicit user action, never at
@@ -220,13 +239,40 @@ async fn authenticate(
 pub(crate) async fn cancel(ReadyState(state): ReadyState) -> Json<ApiResponse> {
     let mut gui = state.gui.lock().expect("gui state lock");
     gui.github_login.cancel();
-    status(&gui)
+    status(&gui, false)
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn only_the_post_that_installs_a_github_login_owns_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gui = Arc::new(Mutex::new(GuiState::open_at(tmp.path()).unwrap()));
+        let begin = || begin_login(&gui, 0, tmp.path().join("gh"), true).0;
+        let check_conflict = |reply: ApiResponse| {
+            assert!(!reply.ok);
+            assert_eq!(reply.error.as_deref(), Some("github_login_conflict"));
+            assert!(reply.data.is_none());
+        };
+        let current = || status(&gui.lock().unwrap(), false).0.data.unwrap();
+        // Both clients finished discovery from the same generation.
+        let winner = begin().data.unwrap();
+        check_conflict(begin());
+        let other = current();
+        assert_eq!(winner["started"], true);
+        assert_eq!(other["started"], false);
+        assert_eq!(other["generation"], winner["generation"]);
+        assert_eq!(other["pending"], true);
+        gui.lock().unwrap().github_login.cancel();
+        check_conflict(begin());
+        let late = current();
+        assert_eq!(late["started"], false);
+        assert_eq!(late["pending"], false);
+        assert_eq!(late["connected"], false);
+    }
 
     #[tokio::test]
     async fn github_link_checks_active_identity_and_does_not_persist_a_token() {
@@ -252,7 +298,7 @@ pub(crate) async fn disconnect(ReadyState(state): ReadyState) -> Json<ApiRespons
     let mut gui = state.gui.lock().expect("gui state lock");
     gui.github_login.cancel();
     match crate::atomic_write_json(&path(&gui), &Value::Null) {
-        Ok(()) => status(&gui),
+        Ok(()) => status(&gui, false),
         Err(e) => ApiResponse::error("github_account_disconnect_failed", &e),
     }
 }

@@ -981,6 +981,7 @@
     "settings.dataStorage.userMessages": "User messages",
     "settings.dataStorage.workspaces": "Workspaces",
     "settings.gitHubPluginAccount.cancel": "Cancel",
+    "settings.gitHubPluginAccount.conflict": "Another window started or changed the GitHub connection. Check its status and retry if needed.",
     "settings.gitHubPluginAccount.connectGitHub": "Connect GitHub",
     "settings.gitHubPluginAccount.disconnectPlugin": "Disconnect plugin",
     "settings.gitHubPluginAccount.enterThisCodeOnGitHub": "Enter this code on GitHub ",

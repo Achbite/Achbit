@@ -1,20 +1,21 @@
-import { t } from '../../../i18n';
-import { useEffect, useRef, useState } from 'react';
+import { t, type UiLanguage } from '../../../i18n';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Button } from '../../../ui-components';
 import { getHostConnectionHeaders, getKernelApiBase } from '../../../services/hostTarget';
 import { openExternalUrl } from '../../../services/runtimeAdapter';
 
-interface AccountStatus { account: string | null; pending: boolean; code: string | null; error: string | null; generation: number; connected: boolean }
+interface AccountStatus { started: boolean; account: string | null; pending: boolean; code: string | null; error: string | null; generation: number; connected: boolean }
 
-async function request(resource: 'account' | 'login' | 'link', method = 'GET', signal?: AbortSignal): Promise<AccountStatus> {
+async function request(language: UiLanguage, resource: 'account' | 'login' | 'link', method = 'GET', signal?: AbortSignal): Promise<AccountStatus> {
   const response = await fetch(`${getKernelApiBase()}/host/plugins/github/${resource}`, { method, signal, headers: getHostConnectionHeaders() });
   const result = await response.json();
+  if (result.error === 'github_login_conflict') throw new Error(t(language, 'settings.gitHubPluginAccount.conflict'));
   if (!response.ok || !result.ok) throw new Error(result.message ?? `GitHub: ${response.status}`);
   return result.data;
 }
 
-export default function GitHubPluginAccount({ chinese, inline = false, onConnected }: {
-  chinese: boolean; inline?: boolean; onConnected?: () => void;
+export default function GitHubPluginAccount({ chinese, inline = false, deferResume = false, onConnected }: {
+  chinese: boolean; inline?: boolean; deferResume?: boolean; onConnected?: () => void;
 }) {
   const language = chinese ? 'zh-CN' : 'en-US';
   const [status, setStatus] = useState<AccountStatus | null>(null);
@@ -25,53 +26,55 @@ export default function GitHubPluginAccount({ chinese, inline = false, onConnect
   const opened = useRef<string | null>(null);
   // A passive status refresh or a login from another surface must not approve a call.
   const requested = useRef<number | null>(null);
-  const pending = status?.pending ?? false;
+  const isPending = useEffectEvent(() => status?.pending);
   const verifyUrl = 'https://github.com/login/device';
+  // Recheck the generation after another command settles instead of queuing an approval.
+  const pauseRefresh = busy || (deferResume && status?.pending === true);
+  const finishLogin = useEffectEvent((next: AccountStatus) => {
+    if (requested.current === null || deferResume) return;
+    const own = requested.current === next.generation;
+    requested.current = null;
+    if (own && next.connected && next.account && !next.error) onConnected?.();
+  });
 
   useEffect(() => {
-    if (busy) return;
+    if (pauseRefresh) return;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = async () => {
       try {
-        const next = await request('account', 'GET', abort.signal);
+        const next = await request(language, 'account', 'GET', abort.signal);
         if (abort.signal.aborted) return;
         setStatus(next);
         setStatusError('');
         if (next.pending) timer = setTimeout(() => void refresh(), 1000);
+        else finishLogin(next);
       } catch (e) {
         if (!abort.signal.aborted) {
           setStatusError(String(e));
-          if (pending) timer = setTimeout(() => void refresh(), 3000);
+          if (isPending()) timer = setTimeout(() => void refresh(), 3000);
         }
       }
     };
     void refresh();
     return () => { abort.abort(); clearTimeout(timer); };
-  }, [busy, pending, refreshKey]);
+  }, [pauseRefresh, refreshKey, language]);
 
   useEffect(() => {
-    if (!status?.pending || !status.code || opened.current === status.code) return;
+    if (!status?.pending || requested.current !== status.generation || !status.code || opened.current === status.code) return;
     opened.current = status.code;
     void openExternalUrl(verifyUrl).catch(e => setError(String(e)));
-  }, [status?.pending, status?.code]);
-
-  useEffect(() => {
-    if (busy || !status || status.pending || requested.current === null) return;
-    const own = requested.current === status.generation;
-    requested.current = null;
-    if (own && status.connected && status.account && !status.error) onConnected?.();
-  }, [busy, status, onConnected]);
+  }, [status?.pending, status?.generation, status?.code]);
 
   const manage = async (resource: 'account' | 'login' | 'link', method: string) => {
     if (busy) return;
     requested.current = null;
     setBusy(true); setError('');
     try {
-      const next = await request(resource, method);
-      if (method === 'POST' && next.generation > (status?.generation ?? -1)) requested.current = next.generation;
+      const next = await request(language, resource, method);
+      if (next.started === true) requested.current = next.generation;
       setStatus(next);
-    } catch (e) { setError(String(e)); }
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   };
   return <div className={inline ? 'local-agent__github-connection' : 'plugin-manager__service'}>

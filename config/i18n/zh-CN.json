@@ -981,6 +981,7 @@
     "settings.dataStorage.userMessages": "用户消息",
     "settings.dataStorage.workspaces": "工作目录",
     "settings.gitHubPluginAccount.cancel": "取消",
+    "settings.gitHubPluginAccount.conflict": "其他窗口已发起或更改了 GitHub 连接。请查看当前状态，需要时重试。",
     "settings.gitHubPluginAccount.connectGitHub": "连接 GitHub",
     "settings.gitHubPluginAccount.disconnectPlugin": "断开插件连接",
     "settings.gitHubPluginAccount.enterThisCodeOnGitHub": "在 GitHub 输入一次性代码 ",
