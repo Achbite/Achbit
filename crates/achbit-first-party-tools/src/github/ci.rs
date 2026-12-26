@@ -2,6 +2,24 @@ use super::{api::*, *};
 use reqwest::{Method, Url};
 use std::io::Read;
 
+fn actions_job_id(repo: &str, url: &str) -> Option<u64> {
+    let (owner_repo, path) = url
+        .strip_prefix("https://github.com/")?
+        .split_once("/actions/runs/")?;
+    if !owner_repo.eq_ignore_ascii_case(repo) {
+        return None;
+    }
+    let (run, job) = path.split_once("/job/")?;
+    let id = |part: &str| {
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        part.parse::<u64>().ok().filter(|n| *n > 0)
+    };
+    id(run)?;
+    id(job.split(['?', '#', '/']).next()?)
+}
+
 pub(super) fn checks(api: &impl Api, input: &Value) -> ToolResult<Value> {
     let args = input_object(input, &["repository", "sha", "page"])?;
     let repo = repository(input)?;
@@ -20,9 +38,7 @@ pub(super) fn checks(api: &impl Api, input: &Value) -> ToolResult<Value> {
     for run in checks["check_runs"].as_array().ok_or_else(malformed)? {
         let job_id = run["details_url"]
             .as_str()
-            .and_then(|url| url.strip_prefix(&format!("https://github.com/{repo}/actions/runs/")))
-            .and_then(|rest| rest.split_once("/job/"))
-            .and_then(|(_, job)| job.split(['?', '#', '/']).next()?.parse::<u64>().ok());
+            .and_then(|url| actions_job_id(repo, url));
         runs.push(json!({"id":run["id"],"jobId":job_id,"name":run["name"],"status":run["status"],"conclusion":run["conclusion"]}));
     }
     let statuses = status["statuses"]

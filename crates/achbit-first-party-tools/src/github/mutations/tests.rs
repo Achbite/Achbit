@@ -44,6 +44,47 @@ fn checks_carry_job_ids_and_page_through_both_status_sources() {
     assert_eq!(api.writes(), 0);
 }
 
+#[test]
+fn checks_only_ignore_case_in_the_actions_repository_name() {
+    let commit = "a".repeat(40);
+    let input = json!({"repository":"owner/Repo","sha":commit});
+    for (url, job) in [
+        (
+            "https://github.com/Owner/repo/actions/runs/1/job/42#step:2:3",
+            Some(42),
+        ),
+        ("https://github.com/Other/Repo/actions/runs/1/job/42", None),
+        ("https://github.com/owner/Repo2/actions/runs/1/job/42", None),
+        ("https://github.com/owner/Repo/checks/1", None),
+        ("https://example.com/owner/Repo/actions/runs/1/job/42", None),
+        ("http://github.com/owner/Repo/actions/runs/1/job/42", None),
+        ("https://github.com/owner/Repo/Actions/runs/1/job/42", None),
+        (
+            "https://github.com/owner/Repo/actions/runs/1?next=/job/42",
+            None,
+        ),
+        (
+            "https://github.com/owner/Repo/actions/runs/bad/job/42",
+            None,
+        ),
+        ("https://github.com/owner/Repo/actions/runs/1/job/0", None),
+        ("https://github.com/owner/Repo/actions/runs/1/job/+42", None),
+        ("https://github.com/owner/Repo/actions/runs/1/job/42x", None),
+    ] {
+        let api = Fixture::with(vec![
+            json!({"total_count":1,"check_runs":[{"id":8,"details_url":url}]}),
+            json!({"total_count":0,"statuses":[]}),
+        ]);
+        let result = ci::checks(&api, &input).unwrap();
+        assert_eq!(result["checkRuns"][0]["id"], 8);
+        assert_eq!(result["checkRuns"][0]["jobId"], json!(job), "{url}");
+        assert_eq!(
+            api.calls.borrow()[0].1,
+            format!("/repos/owner/Repo/commits/{commit}/check-runs?per_page=30&page=1")
+        );
+    }
+}
+
 fn target() -> Value {
     json!({"repository":"org/repo","account":"tester","number":4,"base":"main","headSha":"a".repeat(40),"method":"merge"})
 }
