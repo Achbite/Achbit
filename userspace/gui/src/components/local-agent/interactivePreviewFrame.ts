@@ -56,6 +56,9 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
   if (inline) {
     addEventListener('focus', () => send({ kind: 'focus', focused: true }));
     addEventListener('blur', () => send({ kind: 'focus', focused: false }));
+    document.addEventListener('focusin', event => {
+      if (event.target instanceof Element) send({ kind: 'focus', focused: true, bottom: event.target.getBoundingClientRect().bottom });
+    });
     // Entering a sandboxed frame directly can leave :hover on the previous host element.
     for (const name of ['pointerover', 'pointerout'] as const) {
       addEventListener(name, event => {

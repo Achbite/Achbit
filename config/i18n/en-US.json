@@ -3589,6 +3589,8 @@
     "preview.title": "Interactive preview",
     "preview.source": "View source",
     "preview.back": "Return to preview",
+    "preview.expandInline": "Show full content",
+    "preview.collapseInline": "Collapse preview",
     "preview.reload": "Reload preview",
     "preview.more": "More preview actions",
     "preview.actions": "Document actions",

@@ -128,6 +128,18 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
   const sessionKey = projection?.sessionId ?? '';
   const referencesIdentity = useUiOwner('conversation.references', undefined, { sessionId: sessionKey });
   const { transcriptRef, messageEndRef, setLatestFollowMode } = viewport;
+  const previewScope = useMemo(() => projection && ({
+    sessionId: projection.sessionId, artifacts: projection.artifacts,
+    anchorPreview(node: HTMLElement, focusOffset?: number) {
+      const body = viewport.bodyRef.current, key = node.dataset.conversationDisclosure;
+      if (!body || !key || !body.contains(node)) return;
+      // A long collapse can clamp native scrollTop to the end before layout observers run.
+      viewport.anchors.invalidate();
+      viewport.scrollToAnchor(key, focusOffset === undefined
+        ? node.getBoundingClientRect().top - body.getBoundingClientRect().top
+        : body.clientHeight * 0.4 - focusOffset);
+    },
+  }), [projection?.sessionId, projection?.artifacts, viewport.bodyRef, viewport.anchors, viewport.scrollToAnchor]);
   const onPlanToggle = (card: HTMLElement, expanded: boolean) => {
     const body = viewport.bodyRef.current;
     if (body && !expanded) {
@@ -456,7 +468,7 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
   };
 
   return (
-    <ConversationBodyLinkScope.Provider value={bodyLinks.open}><PreviewArtifactsScope.Provider value={projection}>
+    <ConversationBodyLinkScope.Provider value={bodyLinks.open}><PreviewArtifactsScope.Provider value={previewScope}>
     {bodyLinks.selection}
     {active && <ConversationNavigation key={sessionKey} sessionId={sessionKey} entries={navigation} viewport={viewport} language={language}
       onNavigate={entry => viewport.scrollToAnchor(entry.key)} />}

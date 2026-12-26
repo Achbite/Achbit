@@ -28,7 +28,9 @@ import { usePreviewSurfaceSize } from './usePreviewSurfaceSize';
 import { RichContentScope } from './RichContentIdentity';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 
-export const PreviewArtifactsScope = createContext<Pick<SessionProjection, 'sessionId' | 'artifacts'> | null>(null);
+export const PreviewArtifactsScope = createContext<(Pick<SessionProjection, 'sessionId' | 'artifacts'> & {
+  anchorPreview?: (node: HTMLElement, focusOffset?: number) => void;
+}) | null>(null);
 
 export function InlineInteractivePreview({ source, pending }: { source: string; pending: boolean }) {
   const scope = useContext(PreviewArtifactsScope);
@@ -75,6 +77,27 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
   const surface = useRef<HTMLDivElement>(null);
   const available = usePreviewSurfaceSize(surface, !page && !showSource && widths.minimum > 0);
   const scale = !page && available.width > 0 && widths.minimum > available.width ? available.width / widths.minimum : 1;
+  const { anchorPreview } = useContext(PreviewArtifactsScope) ?? {};
+  const [expanded, setExpanded] = useConversationRowState(`preview:${artifact.artifactId}:expanded`, false);
+  const limit = useRef<HTMLDivElement>(null);
+  const flow = inline && !page && height !== null;
+  const limitHeight = usePreviewSurfaceSize(limit, flow).height;
+  const long = flow && limitHeight > 0 && height * scale > limitHeight + 1;
+  const showDisclosure = long && !showSource && ready && !error;
+  const clipped = showDisclosure && !expanded;
+  const disclosureKey = `preview:${contentTarget?.rowKey}:${contentTarget?.contentKey}:${contentTarget?.nodeOffset}:${artifact.artifactId}`;
+  const bodyId = useId();
+  const interacted = useRef(false);
+  const focusOffset = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (expanded && focusOffset.current !== null && surface.current) {
+      anchorPreview?.(surface.current, focusOffset.current);
+      focusOffset.current = null;
+    }
+  }, [expanded, anchorPreview]);
+  useEffect(() => {
+    if (expanded && ready && !showSource && limitHeight > 0 && !long) setExpanded(false);
+  }, [expanded, ready, showSource, limitHeight, long, setExpanded]);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [panel, setPanel] = useState<PreviewPanel>(null);
   const selectedSession = useLocalAgentStore(state => state.sessionId);
@@ -121,6 +144,11 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
       if (!frame.current || event.source !== frame.current.contentWindow || event.data?.type !== 'achbit:preview') return;
       const data = event.data;
       if (data.kind === 'resize' && Number.isFinite(data.height) && data.height >= 0) {
+        if (flow && interacted.current && surface.current && frame.current.ownerDocument.activeElement === frame.current
+          && data.height !== data.viewportHeight && !data.viewport && !data.useRoomHeight) {
+          anchorPreview?.(surface.current);
+        }
+        interacted.current = false;
         setPage(data.viewport === true);
         const preferred = Number.isFinite(data.preferredWidth) && data.preferredWidth > 0 ? data.preferredWidth : 0;
         const minimum = Number.isFinite(data.minimumWidth) && data.minimumWidth > 0 ? Math.min(preferred, data.minimumWidth) : 0;
@@ -135,10 +163,17 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
         const report = readPreviewCheck(data);
         if (report) setCheck(report);
       } else if (data.kind === 'focus' && inline) {
-        setFrameFocused(data.focused === true && frame.current.ownerDocument.activeElement === frame.current);
+        const active = data.focused === true && frame.current.ownerDocument.activeElement === frame.current;
+        setFrameFocused(active);
+        if (active && clipped && Number.isFinite(data.bottom) && data.bottom <= frame.current.clientHeight
+          && data.bottom * scale > limitHeight - 60) {
+          focusOffset.current = data.bottom * scale;
+          setExpanded(true);
+        }
       } else if (data.kind === 'hover' && inline) {
         setFrameHovered(data.hovered === true);
       } else if (data.kind === 'interaction') {
+        interacted.current = true;
         retain(); setReloaded(false); setToolsOpen(false); setPanel(null);
       } else if (data.kind === 'error' && typeof data.message === 'string' && data.message.trim()) {
         setError(previous => previous ?? data.message.slice(0, 512));
@@ -146,7 +181,7 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
     };
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
-  }, [inline, retain, setPage, setHeight, setWidths, setPreviouslyLoaded]);
+  }, [inline, retain, setPage, setHeight, setWidths, setPreviouslyLoaded, flow, anchorPreview, clipped, scale, limitHeight, setExpanded]);
   // The outer card spans the conversation/Reader allocation. The surface and
   // iframe *inside* it instead reflect our last fit, so neither is a reset key.
   useLayoutEffect(() => {
@@ -215,12 +250,14 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
         {source && <DocumentDownload blob={source.blob} filename={logicalPath || title} language={language} />}
       </div>
     </header>}
-    <div className="interactive-preview__body">
+    <div id={bodyId} className="interactive-preview__body" data-clipped={clipped || undefined}>
+      {flow && <div className="interactive-preview__limit" aria-hidden="true" ref={limit} />}
       {error && <p className="interactive-preview__status" role="alert">{error}</p>}
       {!error && !ready && <p className="interactive-preview__status" role="status">{t(language, 'preview.loading')}</p>}
       {!error && reloaded && ready && <small className="interactive-preview__status" role="status">{t(language, 'preview.reloaded')}</small>}
       <div className="interactive-preview__source" hidden={!showSource}>{showSource && content !== null && <RichContentScope.Provider value={{ ...target, contentKey: 'preview-source' }}><CodeContent code={content} language="html" /></RichContentScope.Provider>}</div>
       <div ref={surface} className="interactive-preview__surface" hidden={showSource || document === undefined}
+        data-conversation-disclosure={inline ? disclosureKey : undefined}
         data-preview-layout={page ? 'adaptive' : 'flow'}
         style={!page && height !== null ? { '--preview-flow-height': `${height * scale}px` } as React.CSSProperties : undefined}>
         {document !== undefined && <iframe ref={frame} key={revision} className="interactive-preview__frame" aria-label={title} sandbox="allow-scripts"
@@ -228,6 +265,16 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
             height: `${100 / scale}%`, transformOrigin: 'top left', transform: `scale(${scale})` } : undefined} />}
       </div>
     </div>
+    {showDisclosure && <Button {...identity.action('toggle-height', 'click')} className="interactive-preview__expand"
+      aria-controls={bodyId} aria-expanded={expanded} data-conversation-disclosure={`${disclosureKey}:end`}
+      onClick={event => {
+        // Reveal content below the reading position. On collapse keep the button in reach.
+        anchorPreview?.(expanded ? event.currentTarget : surface.current!);
+        setExpanded(!expanded);
+        retain();
+      }}>
+      {t(language, expanded ? 'preview.collapseInline' : 'preview.expandInline')}<UiIcon name="chevronDown" size={14} />
+    </Button>}
     {design && ready && !error && <PreviewDesignDock key={revision} design={design} frame={frame} visible={!showSource}
       language={language} identity={identity} panel={panel} setPanel={setPanel} retain={retain} />}
   </section>;

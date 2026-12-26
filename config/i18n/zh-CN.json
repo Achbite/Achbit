@@ -3589,6 +3589,8 @@
     "preview.title": "交互预览",
     "preview.source": "查看源码",
     "preview.back": "返回预览",
+    "preview.expandInline": "展开完整内容",
+    "preview.collapseInline": "收起长文",
     "preview.reload": "重新载入预览",
     "preview.more": "更多预览操作",
     "preview.actions": "文档操作",

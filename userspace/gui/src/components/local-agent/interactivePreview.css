@@ -5,11 +5,30 @@
   margin-block: 4px 16px; overflow: visible; border: 0; background: transparent;
   --preview-controls-height: var(--ac-control-size, 30px);
   --preview-room: max(160px, calc(82vh - var(--preview-controls-height) - 12px));
+  --preview-height-limit: calc(2.5 * var(--preview-room));
 }
 .interactive-preview--inline > .interactive-preview__body {
-  grid-column: 2; grid-row: 2; min-width: 0; overflow: hidden;
+  grid-column: 2; grid-row: 2; min-width: 0; min-height: 0; position: relative; overflow: clip;
   border-radius: var(--ac-radius-sm, 6px); background: var(--ac-surface);
 }
+/* Limit the visible excerpt, never the document's own viewport. The conversation owns scrolling. */
+.interactive-preview__limit {
+  position: absolute; inset: 0 auto auto 0; width: 0; height: var(--preview-height-limit);
+  visibility: hidden; pointer-events: none;
+}
+.interactive-preview__body[data-clipped] { max-height: var(--preview-height-limit); }
+.interactive-preview__body[data-clipped]::after {
+  content: ''; position: absolute; inset: auto 0 0; height: 60px; pointer-events: none;
+  background: linear-gradient(transparent, var(--ac-surface) 96%);
+}
+.interactive-preview--inline > .interactive-preview__expand.ac-button {
+  grid-column: 2; grid-row: 3; justify-self: center; margin: 9px 0 3px;
+  max-width: 100%; min-height: 34px; padding-inline: 14px; gap: 8px; border-radius: 999px;
+  background: var(--ac-surface-subtle); color: var(--ac-muted); font-size: var(--ac-font-label);
+}
+.interactive-preview--inline > .interactive-preview__expand.ac-button:hover { background: var(--ac-surface-hover); color: var(--ac-foreground); }
+.interactive-preview__expand[aria-expanded=true] svg { transform: rotate(180deg); }
+.interactive-preview__expand + .preview-design { grid-row: 4; }
 
 /* Keep actions in flow. Relative positioning lets them paint beyond the prose column on wide previews. */
 .interactive-preview__controls {
@@ -74,7 +93,7 @@
 }
 .interactive-preview--pending { min-height: 160px; padding: 16px; color: var(--ac-muted); }
 .interactive-preview__surface { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
-.interactive-preview--inline .interactive-preview__surface[data-preview-layout='flow'] { height: min(var(--preview-flow-height, var(--preview-room)), var(--preview-room)); }
+.interactive-preview--inline .interactive-preview__surface[data-preview-layout='flow'] { height: var(--preview-flow-height, var(--preview-room)); }
 .interactive-preview--inline .interactive-preview__surface[data-preview-layout='adaptive'] { height: var(--preview-room); }
 .interactive-preview__frame { display: block; width: 100%; height: 100%; border: 0; background: white; }
 .interactive-preview__surface[hidden], .interactive-preview__source[hidden] { display: none; }

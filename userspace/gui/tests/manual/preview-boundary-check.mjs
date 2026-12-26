@@ -7,10 +7,11 @@ export async function checkPlayingPreview({ navigate, evaluate, cmd, until, fram
   const read = async () => {
     const pane = await evaluate(`(() => {
       const f = document.querySelector('${selector}'), r = f.getBoundingClientRect(), b = f.closest('.local-agent__body');
-      return { x: r.left + r.width / 2, y: (Math.max(r.top, b.getBoundingClientRect().top) + r.bottom) / 2,
-        outer: b.scrollTop, follows: b.dataset.followingTail === 'true' };
+      const end = Math.min(r.bottom, document.querySelector('.local-agent__composer').getBoundingClientRect().top);
+      return { x: r.left + r.width / 2, y: (Math.max(r.top, b.getBoundingClientRect().top) + end) / 2,
+        height: r.height, outer: b.scrollTop, follows: b.dataset.followingTail === 'true' };
     })()`);
-    return { ...pane, ...await child(`({ yInside: scrollY, limit: document.scrollingElement.scrollHeight - innerHeight,
+    return { ...pane, ...await child(`({ yInside: scrollY + document.body.scrollTop, limit: document.body.scrollHeight - innerHeight,
       tick: Number(document.querySelector('output').textContent) })`) };
   };
   const settle = async () => {
@@ -25,8 +26,31 @@ export async function checkPlayingPreview({ navigate, evaluate, cmd, until, fram
     return settle();
   };
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1394, height: 888, deviceScaleFactor: 1, mobile: false });
-  await navigate('reader-workbench', { artifactOpening: 'scroll' });
-  await until("document.querySelector('.interactive-preview--inline[data-preview-ready=true] iframe')");
+  const openPlayer = async viewport => {
+    await navigate('reader-workbench', { artifactOpening: 'scroll' });
+    await until("document.querySelector('.interactive-preview--inline[data-preview-ready=true] iframe')");
+    if (!viewport) return;
+    // The same player hosted in an app shell keeps its own scrollable viewport.
+    await child(`(() => {
+      document.documentElement.style.cssText = 'height:100%;overflow:hidden';
+      document.body.style.cssText = 'height:100%;overflow-y:auto';
+    })()`);
+    await until("document.querySelector('.interactive-preview--inline[data-viewport-page]')");
+  };
+  await openPlayer(false);
+  const flow = await settle(), up = await wheel(-120), still = await settle();
+  // The square canvas follows the width available in the current workbench.
+  const contentHeight = await child("document.querySelector('canvas').getBoundingClientRect().width + 360");
+  await record('preview-playing-in-transcript', { flow, up, still, contentHeight }, Math.abs(flow.height - contentHeight) <= 1 &&
+    flow.limit === 0 && up.yInside === 0 && flow.follows && !up.follows && Math.abs(flow.outer - up.outer - 120) <= 1 &&
+    still.outer === up.outer && still.tick > up.tick && up.tick > flow.tick);
+  await child("document.querySelector('button').click()");
+  const pause = await settle(), down = await wheel(120);
+  await child("document.querySelector('button').click()");
+  const play = await settle();
+  await record('preview-playing-return', { pause, down, play }, pause.tick === down.tick && play.tick > down.tick &&
+    play.yInside === 0 && play.follows && play.outer === flow.outer && play.height === flow.height);
+  await openPlayer(true);
   const start = await settle();
   assert(start.limit > 200 && start.follows && start.outer > 120, JSON.stringify(start));
   const room = await evaluate(`(() => {
@@ -49,14 +73,13 @@ export async function checkPlayingPreview({ navigate, evaluate, cmd, until, fram
   const history = await wheel(-120), idle = await settle();
   await record('preview-scroll-into-history', { top, history, idle }, top.yInside === 0 && top.outer === start.outer &&
     top.follows && !history.follows && history.outer < start.outer - 50 && history.outer === idle.outer && idle.tick > history.tick);
-  await child('window.scrollTo(0, document.scrollingElement.scrollHeight)');
+  await child('document.body.scrollTo(0, document.body.scrollHeight)');
   const bottom = await settle(), latest = await wheel(160);
   await record('preview-scroll-to-tail', { bottom, latest }, bottom.outer === history.outer && bottom.yInside === bottom.limit &&
     latest.yInside === latest.limit && latest.follows && latest.outer === start.outer);
   // Start again without any preceding upward input in the child, so a stale
   // gesture cannot mask a race between native scroll and posted messages.
-  await navigate('reader-workbench', { artifactOpening: 'scroll' });
-  await until("document.querySelector('.interactive-preview--inline[data-preview-ready=true] iframe')");
+  await openPlayer(true);
   const fresh = await settle(), direct = await wheel(-120), released = await settle();
   await record('preview-scroll-from-rest', { fresh, direct, released }, fresh.follows && fresh.yInside === 0 &&
     !direct.follows && direct.outer < fresh.outer - 50 && released.outer === direct.outer && released.tick > direct.tick);
@@ -119,7 +142,49 @@ export async function checkPreviewBoundaries({navigate,evaluate,cmd,until,frame,
     await click(frameSel);await until('window.previewLayout.activations()===1');
     await pane(1000);const big=await converged('wide canvas resize');assert(big.w>p.w*2&&Math.abs(big.w/8-big.h)<2);await record('preview-4k-'+place,{p,big},true);
     await open('wrappable',place,260);const wrap=await converged('long words');const sw=await child('[innerWidth,document.documentElement.scrollWidth]');assert(sw[1]<=sw[0]+1&&wrap.w<=261);await record('preview-wrap-'+place,{wrap,sw},true);
-    await open('tall',place,420);const tall=await converged('long page');const bottom=await child(`(()=>{const s=document.scrollingElement;s.scrollTop=s.scrollHeight;const b=document.querySelector('#tail').getBoundingClientRect();return {scroll:s.scrollTop,visible:b.bottom<=innerHeight+1&&b.top>=0}})()`);assert(tall.h<=800&&bottom.scroll>14000&&bottom.visible,JSON.stringify([tall,bottom]));await record('preview-16k-'+place,{tall,bottom},true);
+    await open('tall', place, 420);
+    const tall = await converged('long page');
+    const bottom = await child(`(() => {
+      const s = document.scrollingElement;
+      s.scrollTop = s.scrollHeight;
+      const b = document.querySelector('#tail').getBoundingClientRect();
+      return { scroll: s.scrollTop, visible: b.bottom <= innerHeight + 1 && b.top >= 0 };
+    })()`);
+    const toggle = card + ' .interactive-preview__expand';
+    if (place === 'reader') {
+      assert(tall.h <= 800 && bottom.scroll > 14000 && bottom.visible, JSON.stringify([tall, bottom]));
+      assert.equal(await evaluate(`!!document.querySelector('${toggle}')`), false);
+    } else {
+      assert(tall.h === 16000 && bottom.scroll === 0 && bottom.visible, JSON.stringify([tall, bottom]));
+      const excerpt = () => evaluate(`(() => {
+        const el = document.querySelector('${card}');
+        const probe = document.createElement('div');
+        probe.style.cssText = 'position:absolute;height:var(--preview-room)';
+        el.append(probe);
+        const room = probe.getBoundingClientRect().height;
+        probe.remove();
+        return { room, shown: el.querySelector('.interactive-preview__body').clientHeight,
+          expanded: el.querySelector('.interactive-preview__expand').ariaExpanded };
+      })()`);
+      const clipped = await excerpt();
+      assert(clipped.room > 0 && clipped.expanded === 'false' && Math.abs(clipped.shown - 2.5 * clipped.room) <= 1, JSON.stringify(clipped));
+      await click(toggle);
+      const full = await excerpt();
+      assert(full.expanded === 'true' && full.shown === tall.h, JSON.stringify(full));
+      await evaluate(`document.querySelector('${toggle}').scrollIntoView({block:'end'})`);
+      await frame();
+      const last = await box();
+      const tail = await child(`(() => {const r = document.querySelector('#tail').getBoundingClientRect(); return [r.left + r.width/2, r.top + r.height/2]})()`);
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await cmd('Input.dispatchMouseEvent', { type, x: last.left + tail[0], y: last.top + tail[1], button: 'left', clickCount: 1 });
+      }
+      await until('window.previewLayout.activations()===1');
+      await click(toggle);
+      assert.deepEqual(await excerpt(), clipped);
+      await converged('collapse without reload');
+      await record('preview-inline-excerpt', { clipped, full }, true);
+    }
+    await record('preview-16k-' + place, { tall, bottom }, true);
     await open('relativeHeight',place,600);const rel=await converged('vh minus 3');assert(rel.h>350,'viewport-derived height collapsed');await record('preview-height-feedback-'+place,rel,true);
   }
   await open('scriptError');await until(`document.querySelector('${card} [role=alert]')?.textContent.includes('fixture preview error')`);assert(await evaluate(`window.previewLayout.reads('scriptError')===1`));await record('preview-error-is-local',{error:await evaluate(`document.querySelector('${card} [role=alert]').textContent`)},true);
