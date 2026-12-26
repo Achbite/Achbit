@@ -65,7 +65,7 @@
   --ac-ease-out: cubic-bezier(.2, .8, .2, 1);
   --ac-titlebar-height: 52px;
   --ac-navigation-inset: 14px;
-  --ac-navigation-controls-height: var(--ac-titlebar-height);
+  --ac-navigation-controls-height: 32px;
   --ac-navigation-control-gap: 2px;
   --ac-navigation-title-gap: 8px;
   --ac-sidebar-footer-row-height: 45px;
@@ -93,10 +93,9 @@
   :root[data-product='achbit-gui'] { --ac-resize-hit-width: 15px; }
 }
 
-/* The native macOS caption occupies the first 32px; custom chrome has no leading window buttons. */
+/* Only the leading inset changes to clear the native window buttons. */
 :root[data-product='achbit-gui'][data-achbit-window-chrome='nativeOverlay'] {
   --ac-navigation-inset: 84px;
-  --ac-navigation-controls-height: 32px;
 }
 
 :root[data-product='achbit-gui'][data-theme='dark'],

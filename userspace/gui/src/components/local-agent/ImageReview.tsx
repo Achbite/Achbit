@@ -25,10 +25,8 @@ type ImageReviewProps = {
 export function ImageReview({ lightbox, renderCaption, source, alt, triggerIdentity, onContextMenu, children, className = '', imageClassName, title, onError, onThumbnailReady, intrinsicSize, triggerRef, hideTrigger, thumbnailPending = false, createImage }: ImageReviewProps) {
   const language = useUiLanguage();
   const [open, setOpen] = useState(false);
-  const frameless = !className && typeof navigator !== 'undefined' && /Win/.test(navigator.platform);
   return <>
     <button {...triggerIdentity} ref={triggerRef} onContextMenu={onContextMenu} hidden={hideTrigger} type="button" className={className || 'conversation-image-review__open'} disabled={!source || thumbnailPending}
-      data-frameless={frameless || undefined}
       aria-label={`${t(language, 'content.image.expand')}${alt ? ` · ${alt}` : ''}`} title={title}
       onClick={() => setOpen(true)}>
       {children ?? <img className={imageClassName} src={source} alt={alt} width={intrinsicSize?.width} height={intrinsicSize?.height} loading="lazy" decoding="async" onLoad={onThumbnailReady ? event => onThumbnailReady(event.currentTarget) : undefined} onError={onError} />}

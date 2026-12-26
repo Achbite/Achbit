@@ -2,7 +2,7 @@
   position: fixed; z-index: 10000; box-sizing: border-box; background: var(--ac-surface);
   color: var(--ac-foreground); border: 1px solid var(--ac-border); border-radius: 14px;
   font: var(--ac-font-body, 14px)/1.5 var(--ac-font-ui);
-  box-shadow: 0 6px 24px color-mix(in srgb, var(--ac-shadow-color) 12%, transparent);
+  box-shadow: var(--ac-shadow-panel);
   max-height: calc(100vh - 16px); max-width: calc(100vw - 16px); overflow: auto;
 }
 .selection-review-menu { display: grid; padding: 5px; min-width: min(154px, calc(100vw - 16px)); }
@@ -43,7 +43,6 @@
   resize: none;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 .selection-review-editor textarea::placeholder { color: var(--ac-muted); }
 .selection-review-editor p {

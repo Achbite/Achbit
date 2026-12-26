@@ -134,13 +134,25 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
     await background('.achbit-gui-session-main .local-agent') === mainFill &&
     frames.every(card => card.fill === mainFill && card.widths.every(width => width === '1px') &&
       card.radii.every(radius => parseFloat(radius) > 0)));
-  const surfaces = await evaluate(`(() => {
-    const style = getComputedStyle(document.querySelector('.local-agent__composer--message'), '::before');
-    return [style, ...Array.from(document.querySelectorAll(${JSON.stringify(cards)}), element => getComputedStyle(element))]
-      .map(s => [s.boxShadow, s.borderTopColor]);
-  })()`);
-  assert.notEqual(surfaces[0][0], 'none');
-  for (const card of surfaces.slice(1)) assert.deepEqual(card, surfaces[0]);
+  // Keep the CSS viewport fixed while sampling edges at common desktop display scales.
+  for (const deviceScaleFactor of [1, 1.25, 1.5, 2]) {
+    await cmd('Emulation.setDeviceMetricsOverride', { width:1420, height:800, deviceScaleFactor, mobile:false });
+    await frame();
+    const surface = await evaluate(`(() => {
+      const composer = getComputedStyle(${q('.local-agent__composer--message')}, '::before');
+      const cards = Array.from(document.querySelectorAll(${JSON.stringify(cards)}), element => getComputedStyle(element));
+      const list = ${q(directory)}, grip = ${q('.achbit-gui-navigation-resize')};
+      return { scale: devicePixelRatio, gutter: list.offsetWidth - list.clientWidth,
+        clear: list.getBoundingClientRect().right <= grip.getBoundingClientRect().left + .5,
+        edges: [composer, ...cards].map(s => [s.boxShadow, s.borderTopColor, s.borderTopWidth]) };
+    })()`);
+    assert.equal(surface.edges.length, 3);
+    assert.notEqual(surface.edges[0][0], 'none');
+    for (const edge of surface.edges.slice(1)) assert.deepEqual(edge, surface.edges[0]);
+    await record('workbench-edges-' + deviceScaleFactor, surface,
+      surface.scale === deviceScaleFactor && surface.clear && surface.gutter === 10 && await hit(toggle));
+  }
+  await metrics(1420);
   const heading = '.achbit-gui-titlebar .local-agent__heading';
   const modes = '.achbit-gui-sidebar-brand .project-collaboration-control [role="radiogroup"]';
   assert.equal(await evaluate(q(heading+' strong')+'.innerText.trim()'),'左侧导航与设置入口');
@@ -323,6 +335,7 @@ function sidebarModeLayout() {
     groupsVisible: [...document.querySelectorAll('.project-collaboration-control [role=radiogroup]')].filter(g => !!bounds(g)?.width).length,
     topbarModes: document.querySelectorAll('.achbit-gui-navigation-controls .project-collaboration-control,.achbit-gui-titlebar .project-collaboration-control').length,
     toolbarHit: hit(toggle) && ['back','forward'].every(action => hit(find('[data-ui-action="navigation.toolbar.' + action + '"]'))),
+    toolbarHeight: toolbar.height, toolbarInset: toolbar.left,
     windowHit: !windowBox?.width || hit(find('.window-control--close')),
     readerHit: !!readerTab && [readerTab, ...['toggle','toggle-tree','toggle-expanded'].map(action => find('[data-ui-action="reader.controls.' + action + '"]'))].every(hit),
     readerTabWidth: bounds(readerTab)?.width ?? 0, titleWidth: titleBox?.width ?? 0,
@@ -367,6 +380,10 @@ export async function checkSidebarMode({ navigate, cmd, evaluate, until, click, 
           else assert.ok(folded.titleWidth>=80 && folded.titleClipped && !folded.titleOverlapsControls,JSON.stringify({width,chrome,folded}));
           await setOpen(true);
           const expanded = await geometry();
+          for (const state of [folded, expanded]) {
+            assert.equal(state.toolbarHeight, 32);
+            assert.equal(state.toolbarInset, chrome === 'nativeOverlay' ? 84 : 14);
+          }
           assert.equal(expanded.groupsVisible,1);
           assert.deepEqual(expanded.labels,labels);
           assert.equal(expanded.brandText, 'Achbit');
