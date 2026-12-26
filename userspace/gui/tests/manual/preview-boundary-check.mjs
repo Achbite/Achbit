@@ -183,6 +183,26 @@ export async function checkPreviewBoundaries({navigate,evaluate,cmd,until,frame,
       assert.deepEqual(await excerpt(), clipped);
       await converged('collapse without reload');
       await record('preview-inline-excerpt', { clipped, full }, true);
+      // A late script failure reports an error but leaves the document interactive.
+      await child(`(() => {
+        const script = document.createElement('script');
+        script.textContent = "setTimeout(() => { throw Error('late preview failure '.repeat(12)); }, 0)";
+        document.head.append(script);
+      })()`);
+      await until(`document.querySelector('${card} [role=alert]')?.textContent.includes('late preview failure')`);
+      assert.deepEqual(await excerpt(), clipped);
+      await click(toggle);
+      assert.equal((await excerpt()).expanded, 'true');
+      await click(toggle);
+      assert.deepEqual(await excerpt(), clipped);
+      // The alert above the frame pushes this control beyond the visible excerpt.
+      await child(`document.querySelector('#tail').style.cssText = 'position:absolute; top:${clipped.shown - 100}px; height:30px'`);
+      await key('Tab', 'Tab', 8);
+      await until(`document.querySelector('${toggle}')?.ariaExpanded === 'true'`);
+      assert.equal(await child('document.activeElement.id'), 'tail');
+      await click(toggle);
+      assert.deepEqual(await excerpt(), clipped);
+      await record('preview-error-keeps-excerpt', await converged('late script failure'), true);
     }
     await record('preview-16k-' + place, { tall, bottom }, true);
     await open('relativeHeight',place,600);const rel=await converged('vh minus 3');assert(rel.h>350,'viewport-derived height collapsed');await record('preview-height-feedback-'+place,rel,true);
