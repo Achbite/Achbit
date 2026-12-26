@@ -2,7 +2,7 @@
 
 .conversation-markdown { min-width: 0; overflow-wrap: anywhere; font-family: var(--ac-font-reading, var(--ac-font-ui)); font-size: var(--ac-font-reading-size, var(--ac-font-body, 14px)); line-height: var(--ac-line-reading, 1.72); }
 .conversation-markdown__pending-source { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; content-visibility: auto; }
-.conversation-markdown :is(h1, h2, h3, h4, h5, h6) { color: var(--ac-foreground-strong); font-weight: 600; line-height: 1.4; margin: 1.4em 0 .6em; }
+.conversation-markdown :is(h1, h2, h3, h4, h5, h6) { color: var(--ac-foreground-strong); font-weight: var(--ac-weight-semibold); line-height: 1.4; margin: 1.4em 0 .6em; }
 .conversation-markdown h1 { font-size: 1.5em; }
 .conversation-markdown h2 { font-size: 1.3em; margin-top: 1.6em; }
 .conversation-markdown h3 { font-size: 1.12em; }
@@ -13,11 +13,24 @@
 .conversation-markdown :is(ul, ol) { padding-left: 1.6em; }
 .conversation-markdown li + li { margin-top: .4em; }
 .conversation-markdown li::marker { color: var(--ac-muted); }
-.conversation-markdown strong { font-weight: 600; }
+:is(.conversation-markdown, .conversation-markdown-inline) strong { font-weight: var(--ac-weight-semibold); }
 .conversation-markdown li > :is(p, ul, ol) { margin-block: 0; }
 .conversation-markdown blockquote { margin-inline: 0; padding-left: 1em; border-left: 2px solid var(--ac-border); color: var(--ac-muted); }
 .conversation-markdown hr { height: 1px; margin: 1.6em 0; border: 0; background: var(--ac-border); }
-.conversation-markdown :not(pre) > code { padding: .12em .35em; border-radius: 4px; background: var(--ac-code-background); font: inherit; font-family: var(--ac-font-code); overflow-wrap: anywhere; }
+/* Inline code inherits emphasis, but the background stays neutral even inside a link. */
+:is(.conversation-markdown, .conversation-markdown-inline) code:not(pre code) {
+  font-family: var(--ac-font-code);
+  font-size: .92em;
+  line-height: 1.45;
+  color: inherit;
+  background: color-mix(in srgb, var(--ac-foreground-strong) 9.5%, transparent);
+  border-radius: .44em;
+  padding: 0 .4em;
+  overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  @media (prefers-contrast: more) { outline: 1px solid var(--ac-muted); }
+}
 /* Share the reading rhythm across conversations, member histories and bus messages.
    Document previews keep the base Markdown styles and their own page geometry. */
 :is(.local-agent__transcript, .agent-tasks__transcript, .project-bus-body) .conversation-markdown {
@@ -25,12 +38,11 @@
   color: var(--ac-foreground-strong); font-kerning: normal;
   -webkit-font-smoothing: auto;
   & :is(h1, h2, h3, h4, h5, h6) {
-    font-weight: var(--ac-weight-semibold); color: inherit; line-height: 1.4;
+    color: inherit;
     margin-block: 1.16em .34em; text-wrap: pretty;
   }
   & h2 { font-size: 1.25em; }
   & h3 { font-size: 1.1em; }
-  & strong { font-weight: var(--ac-weight-semibold); }
   & :is(p, ul, ol, blockquote) { margin-block: .5em; }
   & :is(ul, ol) { padding-inline-start: 1.78em; }
   & li::marker { color: currentColor; }
@@ -44,14 +56,6 @@
         color-mix(in srgb, var(--ac-accent-blue-dark) 40%, var(--ac-foreground-strong))
       );
     }
-  }
-  & :not(pre) > code {
-    font: .92em/1.45 var(--ac-font-code); padding: 0 .4em; border-radius: .44em;
-    background: color-mix(in srgb, currentColor 9.5%, transparent); color: inherit;
-    -webkit-box-decoration-break: clone; box-decoration-break: clone;
-  }
-  @media (prefers-contrast: more) {
-    & :not(pre) > code { outline: 1px solid var(--ac-muted); }
   }
   & > .conversation-table { margin-block: .4em 1em; }
   & > p:has(+ .conversation-table) { margin-bottom: 0; }
@@ -73,12 +77,6 @@
   & blockquote { margin-block: .8em; padding-inline-start: .8em; border-inline-start-width: 3px; }
 }
 :is(.document-preview__markdown, .local-agent__message--assistant) .conversation-markdown {
-  & :not(pre) > code {
-    font: .9em/1.45 var(--ac-font-code); color: inherit;
-    background: color-mix(in srgb, currentColor 6%, transparent);
-    border-radius: 4px; padding: .12em .34em;
-    -webkit-box-decoration-break: clone; box-decoration-break: clone;
-  }
   & .conversation-code {
     background: color-mix(in srgb, var(--ac-foreground) 3.5%, var(--ac-surface));
     border-radius: 7px;
@@ -115,8 +113,8 @@
     & a[href]:not(:hover, :focus-visible) { text-decoration-line: none; }
   }
 }
-/* On Windows inline code can fill almost the entire line box. Tight lists have no paragraph spacing. */
-.local-agent__transcript[data-platform='windows'] .conversation-markdown li > .conversation-code { margin-block: .35em; }
+/* Tight lists lack the paragraph margins that separate inline code from a fence. */
+.conversation-markdown li > .conversation-code { margin-block: .35em; }
 /* Scroll overlong inline math locally. The grid exports the math baseline; compensated
    ink space keeps ordinary italic subscripts and fraction glyphs out of the scrollbars. */
 .conversation-markdown :not(.katex-display) > .katex {
@@ -141,7 +139,7 @@
 .local-agent__message-actions .conversation-copy-hint { top: auto; bottom: calc(100% + 6px); left: 0; right: auto; transform: none; }
 .conversation-copy-error { display: block; padding: 0 10px 6px; color: var(--ac-danger); }
 .conversation-code pre { margin: 0; padding: 8px 16px 16px; overflow: auto; white-space: pre; font: var(--ac-font-code-size, 12px)/var(--ac-line-code, 1.6) var(--ac-font-code); }
-.conversation-code pre code { padding: 0; background: transparent; font-size: inherit; }
+.conversation-code pre code { padding: 0; background: transparent; font: inherit; }
 .conversation-table { min-width: 0; max-width: 100%; }
 /* Let the table's intrinsic minimum borrow space only when it needs it.
    The scroll region owns any overflow beyond the available conversation pane. */
@@ -404,7 +402,7 @@ details:not([open]) > summary > .conversation-disclosure-chevron, .conversation-
 .conversation-changes--inline .conversation-change-row { min-width: 0; margin-bottom: 8px; overflow: hidden; border: 1px solid var(--ac-border); border-radius: 8px; }
 .local-agent .conversation-changes--inline .conversation-change-file { padding: 8px 12px; border-radius: 0; background: var(--ac-surface-subtle); }
 .conversation-changes--inline .conversation-change-file > span:first-child { color: var(--ac-accent); text-decoration: underline; text-underline-offset: 3px; }
-.conversation-inline-code { max-height: min(280px, 36vh); overflow: auto; font-family: var(--ac-font-code); font-size: var(--ac-font-code-size); line-height: 1.6; -webkit-user-select: text; user-select: text; }
+.conversation-inline-code { max-height: min(280px, 36vh); overflow: auto; font-family: var(--ac-font-code); font-size: var(--ac-font-code-size); line-height: var(--ac-line-code); -webkit-user-select: text; user-select: text; }
 .conversation-inline-line { display: flex; min-width: max-content; }
 .local-agent .conversation-inline-line code { padding-right: 12px; font: inherit; white-space: pre; }
 .conversation-inline-number { flex: 0 0 4ch; padding: 0 8px; color: var(--ac-muted); text-align: right; user-select: none; }
@@ -451,7 +449,6 @@ details:not([open]) > summary > .conversation-disclosure-chevron, .conversation-
 .conversation-diff-binary { padding: 24px; color: var(--ac-muted); font-size: var(--ac-font-body); }
 .conversation-diff-binary small { display: block; margin-top: 10px; }
 .conversation-round > [hidden] { display: none; }
-.conversation-code pre, .conversation-code pre code, .conversation-code pre span { font-family: var(--ac-font-code); line-height: 1.6; }
 
 .conversation-process-heading { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; }
 .local-agent .conversation-process-heading .conversation-process-toggle { margin: 0; }

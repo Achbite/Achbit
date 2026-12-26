@@ -26,7 +26,7 @@
   padding: 5px 9px 6px;
   border-radius: 10px;
   background: color-mix(in srgb, var(--ac-foreground) 5.5%, var(--ac-surface-raised, Canvas));
-  border: 1px solid color-mix(in srgb, var(--ac-foreground) 13%, transparent);
+  border: 1px solid var(--ac-border);
   color: var(--shell-ink);
   line-height: 1.5;
   font-size: 13px;
@@ -63,7 +63,7 @@
   min-width: 0;
   margin: 0; padding: 0;
   color: inherit; background: transparent; border: none; border-radius: 0;
-  font: 13px/1.5 var(--ac-font-mono);
+  font: var(--ac-font-code-size)/var(--ac-line-code) var(--ac-font-code);
   user-select: text; -webkit-user-select: text;
   text-align: start;
   tab-size: 4;
@@ -72,13 +72,11 @@
   max-height: 3em;
   overflow: auto;
   white-space: pre-wrap; overflow-wrap: anywhere;
-  scrollbar-width: thin; scrollbar-color: var(--ac-border-strong) transparent;
 }
 .ac-shell-command span { color: var(--ac-faint); user-select: none; -webkit-user-select: none; }
 .ac-shell-panel .ac-shell-log {
   min-width: 0; max-height: min(10.5em,25vh); overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin; scrollbar-color: var(--ac-border-strong) transparent;
   mask-image: linear-gradient(to bottom, var(--fade-start,black), black 14px, black calc(100% - 14px), var(--fade-end,black));
 }
 .ac-shell-log[data-above] { --fade-start: transparent; }

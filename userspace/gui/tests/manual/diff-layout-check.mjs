@@ -82,6 +82,20 @@ export async function checkDiffLayout({ navigate, cmd, evaluate, until, frame, c
   await open('changes','en-US');
   assert.match((await details()).collapsed,/unchanged lines/);
   await record('diff-dark-english',await details(),await evaluate(`document.querySelector('${root} .cm-editor').classList.contains('cm-merge-b') && document.documentElement.dataset.theme==='dark'`));
+  // Change only the code role, independently of the UI label size and system monospace stack.
+  await evaluate(`document.documentElement.style.setProperty('--ac-font-code', 'Courier, monospace');
+    document.documentElement.style.setProperty('--ac-font-code-size', '16px')`);
+  for (const layout of ['inline', 'split']) {
+    await mode(layout);
+    await frame();
+    const fonts = await evaluate(`Array.from(document.querySelectorAll('${root} .cm-scroller'), element => {
+      const { fontFamily, fontSize, lineHeight } = getComputedStyle(element);
+      return { fontFamily, fontSize, lineHeight };
+    })`);
+    await record('diff-code-font-' + layout, fonts, fonts.length === (layout === 'split' ? 2 : 1)
+      && fonts.every(style => style.fontFamily === 'Courier, monospace' && style.fontSize === '16px'
+        && Math.abs(parseFloat(style.lineHeight) - 16 * 1.6) < .01));
+  }
   for(const example of ['add','remove','equal']) {
     await open(example);
     const changed = await evaluate(`!!document.querySelector('${root} .cm-changedLine, ${root} .cm-deletedChunk')`);

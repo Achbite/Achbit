@@ -73,18 +73,29 @@ export async function checkRichFormatBoundaries({ navigate, evaluate, cmd, until
       const md = pane.querySelector('.conversation-markdown'), style = getComputedStyle(md);
       const size = parseFloat(style.fontSize), scroller = md.querySelector('.conversation-table-scroll');
       const read = selector => getComputedStyle(md.querySelector(selector));
+      const code = read('h3 code');
       return { surface: pane.dataset.reply, family: style.fontFamily, size, leading: parseFloat(style.lineHeight)/size,
-        emphasis: parseFloat(read('p strong').fontSize), heading: read('h3').display, code: parseFloat(read('h3 code').fontSize)/size,
+        codeBackground: code.backgroundColor, radius: parseFloat(code.borderRadius)/parseFloat(code.fontSize), weight: code.fontWeight,
+        emphasis: parseFloat(read('p strong').fontSize), heading: read('h3').display, code: parseFloat(code.fontSize)/size,
         gap: parseFloat(read('li + li').marginTop)/size, table: parseFloat(read('table').fontSize)/size,
         fits: pane.scrollWidth <= pane.clientWidth + 1 && md.scrollWidth <= md.clientWidth + 1
           && scroller.scrollWidth > scroller.clientWidth };
     });
-    const doc = getComputedStyle(document.querySelector('.document-preview__markdown .conversation-markdown'));
-    return {views, documentLeading:parseFloat(doc.lineHeight)/parseFloat(doc.fontSize)};
+    const documentBody = document.querySelector('.document-preview__markdown .conversation-markdown');
+    const doc = getComputedStyle(documentBody);
+    const reference = document.createElement('span');
+    reference.style.backgroundColor = 'color-mix(in srgb, var(--ac-foreground-strong) 9.5%, transparent)';
+    documentBody.append(reference);
+    const background = getComputedStyle(reference).backgroundColor;
+    reference.remove();
+    return { views, background, documentLeading:parseFloat(doc.lineHeight)/parseFloat(doc.fontSize),
+      documentCodeBackground: getComputedStyle(documentBody.querySelector('h3 code')).backgroundColor };
   })()`);
   await record('reply-typography', replies, replies.views.length === 4 && replies.views.every(view =>
     view.family === 'serif' && view.size === 17 && Math.abs(view.leading - 1.65) < .01 && view.emphasis === view.size
     && view.heading === 'block' && Math.abs(view.code - 1.1 * .92) < .01 && Math.abs(view.gap - .03) < .01
+    && view.weight === '600' && Math.abs(view.radius - .44) < .01 && view.codeBackground === replies.background
+    && view.codeBackground === replies.documentCodeBackground
     && Math.abs(view.table - .94) < .01 && view.fits) && Math.abs(replies.documentLeading - 1.72) < .01);
 
   await navigate('content-image-export', {replies: 'stress'});
@@ -130,7 +141,7 @@ export async function checkRichFormatBoundaries({ navigate, evaluate, cmd, until
       && v.columns === 48 && v.finalValue === 'Value 48' && v.tableWidth > v.width * 10
       && v.lastColumn && v.lastParagraph && v.firstParagraph));
 
-  // Exercise the platform gate in the real transcript, not native macOS font rendering.
+  // Platform emulation checks layout parity, not native font rasterization.
   const userAgent = await evaluate('navigator.userAgent');
   try {
     for (const platform of ['Win32', 'MacIntel', 'Linux x86_64']) {
@@ -141,12 +152,21 @@ export async function checkRichFormatBoundaries({ navigate, evaluate, cmd, until
         const block = document.querySelector('.local-agent__transcript li > .conversation-code');
         const md = block.closest('.conversation-markdown'), size = parseFloat(getComputedStyle(md).fontSize);
         const style = getComputedStyle(block), topLevel = md.querySelector(':scope > .conversation-code');
+        const [before, after] = block.parentElement.querySelectorAll(':scope > code');
+        const box = block.getBoundingClientRect(), chip = getComputedStyle(before);
         return { above: parseFloat(style.marginTop) / size, below: parseFloat(style.marginBottom) / size,
+          clear: before.getBoundingClientRect().bottom < box.top && after.getBoundingClientRect().top > box.bottom,
+          weight: chip.fontWeight, emphasis: getComputedStyle(md.querySelector('strong')).fontWeight,
+          code: parseFloat(chip.fontSize) / size, radius: parseFloat(chip.borderRadius) / parseFloat(chip.fontSize),
+          padding: parseFloat(chip.paddingLeft) / parseFloat(chip.fontSize), vertical: chip.paddingTop,
+          background: chip.backgroundColor,
           outside: parseFloat(getComputedStyle(topLevel).marginTop) / size };
       })()`);
-      const expected = platform === 'Win32' ? .35 : 0;
-      await record('chat-code-spacing-' + platform.split(' ')[0], layout, Math.abs(layout.above - expected) < .01
-        && Math.abs(layout.below - expected) < .01 && Math.abs(layout.outside - .8) < .01);
+      await record('chat-code-spacing-' + platform.split(' ')[0], layout, Math.abs(layout.above - .35) < .01
+        && Math.abs(layout.below - .35) < .01 && Math.abs(layout.outside - .8) < .01 && layout.clear
+        && layout.weight === '400' && layout.emphasis === '600' && Math.abs(layout.code - .92) < .01
+        && Math.abs(layout.radius - .44) < .01 && Math.abs(layout.padding - .4) < .01
+        && layout.vertical === '0px' && layout.background === replies.background);
     }
   } finally {
     await cmd('Emulation.setUserAgentOverride', { userAgent: '' });

@@ -134,7 +134,6 @@
 .conversation-plan-verification li > .conversation-markdown > :last-child { margin-bottom: 0; }
 .conversation-plan-revision-note { font-size: var(--ac-font-label); color: var(--ac-muted); margin: 14px 22px 0; }
 .conversation-plan-preview-note { display: block; color: var(--ac-muted); padding: 0 22px 18px; }
-.conversation-markdown-inline code { padding: .12em .35em; border-radius: 4px; background: var(--ac-code-background); font: inherit; font-family: var(--ac-font-code); }
 
 .local-agent__plan-manifest {
   margin: 16px 0 0;

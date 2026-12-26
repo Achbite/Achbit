@@ -42,10 +42,6 @@
 }
 
 .conversation-diff-editor {
-  --ac-font-code: var(--ac-font-mono, ui-monospace, monospace);
-  --ac-font-code-size: var(--ac-font-label);
-  --ac-line-code: 1.55;
-
   .cm-mergeView { height: 100%; }
   .cm-mergeViewEditor + .cm-mergeViewEditor { border-inline-start: 1px solid var(--ac-border); }
   .cm-mergeView .cm-mergeViewEditor { min-width: 0; }

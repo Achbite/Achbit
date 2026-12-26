@@ -463,7 +463,6 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     <div
       ref={active ? transcriptRef : undefined}
       className="local-agent__transcript"
-      data-platform={typeof navigator !== 'undefined' && /^Win/.test(navigator.platform) ? 'windows' : undefined}
       onClick={bodyLinks.open}
       onAuxClick={bodyLinks.open}
       onContextMenu={(event) => {
