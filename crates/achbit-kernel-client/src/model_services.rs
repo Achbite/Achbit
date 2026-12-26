@@ -108,6 +108,15 @@ impl HttpKernelClient {
         self.model_service(reqwest::Method::GET, "/api/host/instance", None)
             .await
     }
+    pub async fn github_account(&self, action: &str) -> KernelClientResult<Value> {
+        let (method, route) = match action {
+            "login" => (reqwest::Method::POST, "/api/host/plugins/github/login"),
+            "link" => (reqwest::Method::POST, "/api/host/plugins/github/link"),
+            "cancel" => (reqwest::Method::DELETE, "/api/host/plugins/github/login"),
+            _ => (reqwest::Method::GET, "/api/host/plugins/github/account"),
+        };
+        self.model_service(method, route, None).await
+    }
     pub async fn installed_plugins(&self) -> KernelClientResult<Value> {
         self.model_service(reqwest::Method::GET, "/api/host/plugins", None)
             .await

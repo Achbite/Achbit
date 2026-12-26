@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginCommand {
     List(Option<String>),
+    Github(String),
     Capabilities,
     Guide(String),
     Template(String),
@@ -21,6 +22,7 @@ impl PluginCommand {
         match words {
             [] | ["list"] | ["status"] => Ok(Self::List(None)),
             ["status", target] => Ok(Self::List(Some((*target).into()))),
+            ["github", action @ ("login" | "link" | "cancel")] => Ok(Self::Github((*action).into())),
             ["capabilities"] => Ok(Self::Capabilities),
             ["guide", topic @ ("plugins" | "ui")] => Ok(Self::Guide((*topic).into())),
             ["template", kind @ ("cli" | "service" | "ui" | "guidance")] => Ok(Self::Template((*kind).into())),
@@ -30,7 +32,7 @@ impl PluginCommand {
             ["enable", target] => Ok(Self::Enable((*target).into())),
             ["disable", target] => Ok(Self::Disable((*target).into())),
             ["remove", target] => Ok(Self::Remove((*target).into())),
-            _ => Err("plugins list/status [id|installed-path] | capabilities | guide plugins/ui | template cli/service/ui/guidance | inspect/install <path> | update <id|installed-path> <path> | enable/disable/remove <id|installed-path>".into()),
+            _ => Err("plugins list/status [id|installed-path] | github login/link/cancel | capabilities | guide plugins/ui | template cli/service/ui/guidance | inspect/install <path> | update <id|installed-path> <path> | enable/disable/remove <id|installed-path>".into()),
         }
     }
 }
@@ -46,8 +48,52 @@ fn absolute_path(value: &str) -> Result<String, String> {
     .to_string_lossy()
     .into_owned())
 }
+// The device code belongs only to the user's interactive terminal, never to a
+// tool response, session history or the JSON plugin inventory.
+async fn github(client: &HttpKernelClient, action: &str) -> Result<Outcome, String> {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return Err("Use GitHub account management from an interactive terminal.".into());
+    }
+    let mut state = client
+        .github_account(action)
+        .await
+        .map_err(|e| e.to_string())?;
+    if action == "cancel" {
+        return Ok(Outcome::Done);
+    }
+    let generation = state["generation"].clone();
+    let mut shown = false;
+    while state["pending"] == true {
+        if let Some(code) = state["code"].as_str().filter(|_| !shown) {
+            eprintln!("https://github.com/login/device  {code}");
+            shown = true;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        state = client
+            .github_account("status")
+            .await
+            .map_err(|e| e.to_string())?;
+        if state["generation"] != generation {
+            return Err("GitHub connection cancelled or replaced.".into());
+        }
+    }
+    if state["connected"] != true {
+        return Err(state["error"]
+            .as_str()
+            .unwrap_or("GitHub connection failed")
+            .into());
+    }
+    eprintln!(
+        "GitHub: @{}",
+        state["account"].as_str().ok_or("Missing GitHub login")?
+    );
+    Ok(Outcome::Done)
+}
+
 pub async fn run(client: &HttpKernelClient, command: PluginCommand) -> Result<Outcome, String> {
     let mut value = match command {
+        PluginCommand::Github(action) => return github(client, &action).await,
         PluginCommand::List(target) => {
             let mut inventory = client
                 .installed_plugins()

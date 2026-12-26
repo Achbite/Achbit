@@ -1,4 +1,4 @@
-//! User-facing account management for the bundled GitHub reader.
+//! Host-owned account management for the bundled GitHub plugin.
 use crate::prelude::*;
 use crate::*;
 use achbit_first_party_tools::github_account::{self, Account};
@@ -13,6 +13,7 @@ pub(crate) struct Login {
     task: Option<JoinHandle<()>>,
     code: Option<String>,
     error: Option<String>,
+    verified_generation: Option<u64>,
 }
 
 impl Login {
@@ -21,6 +22,7 @@ impl Login {
         if let Some(task) = self.task.take() {
             task.abort();
         }
+        self.verified_generation = None;
         self.code = None;
         self.error = None;
     }
@@ -50,7 +52,8 @@ fn status(gui: &GuiState) -> Json<ApiResponse> {
     };
     let login = &gui.github_login;
     ApiResponse::ok(
-        json!({"account":account, "pending":login.task.is_some(), "code":login.code, "error":login.error}),
+        json!({"account":account, "pending":login.task.is_some(), "code":login.code, "error":login.error,
+            "generation":login.generation,"connected":login.verified_generation == Some(login.generation)}),
     )
 }
 
@@ -59,6 +62,14 @@ pub(crate) async fn get(ReadyState(state): ReadyState) -> Json<ApiResponse> {
 }
 
 pub(crate) async fn start(ReadyState(state): ReadyState) -> Json<ApiResponse> {
+    connect(state, false).await
+}
+
+pub(crate) async fn link(ReadyState(state): ReadyState) -> Json<ApiResponse> {
+    connect(state, true).await
+}
+
+async fn connect(state: AppState, existing: bool) -> Json<ApiResponse> {
     let (revision, requested_generation) = {
         let gui = state.gui.lock().expect("gui state lock");
         if gui.github_login.task.is_some() {
@@ -90,10 +101,14 @@ pub(crate) async fn start(ReadyState(state): ReadyState) -> Json<ApiResponse> {
         let generation = gui.github_login.generation;
         let owner = Arc::downgrade(&state.gui);
         gui.github_login.task = Some(tokio::spawn(async move {
-            let result = tokio::time::timeout(
-                Duration::from_secs(16 * 60),
-                authenticate(&owner, generation, executable),
-            )
+            let result = tokio::time::timeout(Duration::from_secs(16 * 60), async {
+                let expected = if existing {
+                    None
+                } else {
+                    Some(authenticate(&owner, generation, executable.clone()).await?)
+                };
+                verify(executable, expected.as_ref()).await
+            })
             .await
             .map_err(|_| "GitHub authorization expired".to_string())
             .and_then(|v| v);
@@ -102,6 +117,7 @@ pub(crate) async fn start(ReadyState(state): ReadyState) -> Json<ApiResponse> {
                 if gui.github_login.generation == generation {
                     let result = result
                         .and_then(|account| crate::atomic_write_json(&path(&gui), &json!(account)));
+                    gui.github_login.verified_generation = result.is_ok().then_some(generation);
                     gui.github_login.error = result.err();
                     gui.github_login.task = None;
                     gui.github_login.code = None;
@@ -110,6 +126,34 @@ pub(crate) async fn start(ReadyState(state): ReadyState) -> Json<ApiResponse> {
         }));
     }
     status(&gui)
+}
+
+// Probe the current CLI identity only on an explicit user action, never at
+// startup or on public reads. Persist no token, stderr, or unverified login.
+async fn verify(executable: PathBuf, expected: Option<&Account>) -> Result<Account, String> {
+    let mut base = github_account::command(&executable);
+    base.args(["api", "--hostname", "github.com", "user", "--jq", ".login"])
+        .stderr(std::process::Stdio::null());
+    let output = tokio::time::timeout(
+        Duration::from_secs(25),
+        tokio::process::Command::from(base)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| "GitHub account verification timed out")?
+    .map_err(|e| e.to_string())?;
+    let login = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if !output.status.success() || !github_account::valid_login(&login) {
+        return Err(
+            "No verified GitHub CLI account. Check connectivity or sign in with the browser."
+                .into(),
+        );
+    }
+    if expected.is_some_and(|a| !a.login.eq_ignore_ascii_case(&login)) {
+        return Err("The active GitHub CLI account changed during sign-in. Reconnect.".into());
+    }
+    Ok(Account { executable, login })
 }
 
 async fn authenticate(
@@ -139,7 +183,7 @@ async fn authenticate(
         .ok_or("GitHub CLI did not open its status stream")?;
     let mut lines = BufReader::new(stderr).lines();
     let mut account = None;
-    let mut diagnostic = String::new();
+
     while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
         if let Some((_, code)) = line.split_once("one-time code: ") {
             let code = code.trim();
@@ -161,13 +205,11 @@ async fn authenticate(
             if github_account::valid_login(user.trim()) {
                 account = Some(user.trim().to_owned());
             }
-        } else if !line.trim().is_empty() {
-            diagnostic = line.chars().take(480).collect();
         }
     }
     let exit = child.wait().await.map_err(|e| e.to_string())?;
     if !exit.success() {
-        return Err(format!("GitHub CLI {exit}. {diagnostic}"));
+        return Err(format!("GitHub CLI sign-in failed ({exit})."));
     }
     Ok(Account {
         executable,
@@ -179,6 +221,31 @@ pub(crate) async fn cancel(ReadyState(state): ReadyState) -> Json<ApiResponse> {
     let mut gui = state.gui.lock().expect("gui state lock");
     gui.github_login.cancel();
     status(&gui)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn github_link_checks_active_identity_and_does_not_persist_a_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("gh");
+        std::fs::write(&exe, "#!/bin/sh\n[ \"$*\" = 'api --hostname github.com user --jq .login' ] || exit 1\necho fixture-user\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut account = verify(exe.clone(), None).await.unwrap();
+        assert_eq!(account.login, "fixture-user");
+        assert_eq!(
+            json!(account),
+            json!({"login":"fixture-user","executable":exe})
+        );
+        account.login = "different".into();
+        assert!(verify(exe.clone(), Some(&account)).await.is_err());
+        std::fs::write(&exe, "#!/bin/sh\necho private-diagnostic >&2\nexit 1\n").unwrap();
+        let error = verify(exe, None).await.err().unwrap();
+        assert!(!error.contains("private-diagnostic"));
+    }
 }
 
 pub(crate) async fn disconnect(ReadyState(state): ReadyState) -> Json<ApiResponse> {

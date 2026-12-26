@@ -84,6 +84,10 @@ pub(crate) fn build_app(state: HostState) -> Router {
             get(crate::github_plugin_account::get).delete(crate::github_plugin_account::disconnect),
         )
         .route(
+            "/api/host/plugins/github/link",
+            post(crate::github_plugin_account::link),
+        )
+        .route(
             "/api/host/plugins/github/login",
             post(crate::github_plugin_account::start).delete(crate::github_plugin_account::cancel),
         )
