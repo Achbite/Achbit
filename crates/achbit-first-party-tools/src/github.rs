@@ -3,7 +3,11 @@ use crate::{
     response_text, ToolError, ToolResult,
 };
 use base64::Engine as _;
+mod api;
+mod ci;
+mod mutations;
 mod resources;
+use api::Api;
 use reqwest::header::{HeaderName, HeaderValue, ACCEPT, AUTHORIZATION};
 use serde_json::{json, Value};
 
@@ -12,18 +16,20 @@ const API_VERSION: &str = "2026-03-10";
 const MAX_CONTENTS_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 pub(crate) fn call(name: &str, input: &Value, context: Option<&Value>) -> ToolResult<Value> {
-    let token = crate::github_account::access_token(context)?;
-    let token = token.as_deref();
-    match name {
-        "search" => search(input, token),
-        "read" if input.get("url").is_some() => resources::read(input, token),
-        "read" => read(input, token),
-        _ => Err(ToolError::new(
-            "tool_not_found",
-            format!("GitHub plugin does not provide {name}"),
-        )),
+    let required = api::flag(input.get("requireAuthentication"))?;
+    let token = match crate::github_account::access_token(context) {
+        Err(e) if name == "auth.status" && !required && e.code == "github_auth_required" => {
+            return Ok(json!({"connected":false,"reason":"expired"}))
+        }
+        result => result?,
+    };
+    let mut params = input.clone();
+    if matches!(name, "read" | "search" | "auth.status" | "checks") {
+        if let Some(obj) = params.as_object_mut() {
+            obj.remove("requireAuthentication");
+        }
     }
-    .map_err(|mut e| {
+    dispatch(name, &params, token.as_deref(), required).map_err(|mut e| {
         let (code, advice) = match e.http_status {
             Some(401) => (
                 "github_auth_required",
@@ -49,6 +55,45 @@ pub(crate) fn call(name: &str, input: &Value, context: Option<&Value>) -> ToolRe
         e.message = format!("{} {advice}", e.message);
         e
     })
+}
+
+fn dispatch(name: &str, input: &Value, token: Option<&str>, required: bool) -> ToolResult<Value> {
+    if required && token.is_none() {
+        return Err(api::auth_required());
+    }
+    match name {
+        "search" => search(input, token),
+        "read" if input.get("url").is_some() => resources::read(input, token),
+        "read" => read(input, token),
+        "auth.status" => {
+            input_object(input, &[])?;
+            if token.is_none() {
+                return Ok(json!({"connected":false,"reason":"notConnected"}));
+            }
+            match api::GitHub::new(token)?.login() {
+                Ok(login) => Ok(json!({"connected":true,"login":login})),
+                Err(e) if !required && e.http_status == Some(401) => {
+                    Ok(json!({"connected":false,"reason":"expired"}))
+                }
+                Err(e) => Err(e),
+            }
+        }
+        "checks" => ci::checks(&api::GitHub::new(token)?, input),
+        "actions.logs" | "issue.create" | "issue.update" | "comment" | "pr.create"
+        | "pr.update" | "pr.review" | "pr.merge" => {
+            let token = token.ok_or_else(api::auth_required)?;
+            let client = api::GitHub::new(Some(token))?;
+            if name == "actions.logs" {
+                ci::logs(&client, input)
+            } else {
+                mutations::submit(&client, name, input)
+            }
+        }
+        _ => Err(ToolError::new(
+            "tool_not_found",
+            format!("GitHub plugin does not provide {name}"),
+        )),
+    }
 }
 
 fn search(input: &Value, token: Option<&str>) -> ToolResult<Value> {

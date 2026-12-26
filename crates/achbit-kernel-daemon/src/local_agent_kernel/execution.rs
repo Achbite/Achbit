@@ -222,19 +222,23 @@ impl LocalAgentKernel {
                             &completed_at,
                             result,
                         ),
-                        (None, Some(Err(message))) => tool_record(
-                            &request,
-                            &prepared,
-                            authority,
-                            &started_at,
-                            &completed_at,
-                            "failed",
-                            None,
-                            Some(json!({
-                                "code": "tool_execution_failed",
-                                "message": message,
-                            })),
-                        ),
+                        (None, Some(Err(message))) => {
+                            let (outcome, code) = if prepared.is_github_write() {
+                                ("indeterminate", "github_write_unconfirmed")
+                            } else {
+                                ("failed", "tool_execution_failed")
+                            };
+                            tool_record(
+                                &request,
+                                &prepared,
+                                authority,
+                                &started_at,
+                                &completed_at,
+                                outcome,
+                                None,
+                                Some(json!({"code":code,"message":message})),
+                            )
+                        }
                         (None, None) => Err(LocalAgentKernelError::new(
                             "tool_call_state_lost",
                             "The tool call lost its definitive state before execution.",

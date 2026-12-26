@@ -110,6 +110,11 @@ impl LocalAgentKernel {
         if let Some(decision) = self.admit_call_authority(request, prepared)? {
             return Ok(decision);
         }
+        // A GitHub account or a broad external grant is not approval for publishing
+        // this specific change. A matching per-call grant was checked above.
+        if prepared.is_github_write() {
+            return Ok(Admission::ApprovalRequired);
+        }
         if prepared.binding.is_internal_preview() {
             return Ok(Admission::Allowed(
                 json!({"decision":"allow","source":"internalPreview"}),

@@ -160,6 +160,29 @@ impl McpTool {
     }
 
     pub(crate) fn logical_targets(&self, input: &Value) -> Result<Vec<String>, McpRuntimeError> {
+        if self.plugin_uri == "plugin://github@first-party"
+            && self.effect_scope == McpToolEffectScope::External
+        {
+            // Show the actual destination and reviewed revision, not only api.github.com.
+            let fields = [
+                "account",
+                "repository",
+                "number",
+                "state",
+                "event",
+                "head",
+                "base",
+                "headSha",
+                "method",
+                "allowBranchDeletion",
+                "draft",
+                "title",
+            ];
+            return Ok(fields
+                .into_iter()
+                .filter_map(|key| input.get(key).map(|v| format!("{key}={v}")))
+                .collect());
+        }
         if self.plugin_uri == "plugin://arxiv@first-party"
             && self.remote_name == "read"
             && input["view"] == "fullText"

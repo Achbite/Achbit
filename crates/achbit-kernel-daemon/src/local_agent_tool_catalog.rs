@@ -63,6 +63,11 @@ enum ToolExecutorBinding {
 }
 
 fn supports_background(name: &str, binding: &ToolExecutorBinding) -> bool {
+    // Remote mutations require a foreground, per-operation user decision.
+    if matches!(binding, ToolExecutorBinding::Mcp(tool) if tool.plugin_uri == "plugin://github@first-party" && tool.effect_scope == McpToolEffectScope::External)
+    {
+        return false;
+    }
     matches!(
         binding,
         ToolExecutorBinding::Mcp(_) | ToolExecutorBinding::Container(_)

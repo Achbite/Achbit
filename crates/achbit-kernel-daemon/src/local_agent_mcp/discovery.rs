@@ -191,6 +191,7 @@ pub(super) fn tool_contract(
                 contribution_ref: tool.tool_contribution_ref.clone(),
                 effect_scope: match tool.effect {
                     FirstPartyToolEffect::NetworkRead => McpToolEffectScope::Network,
+                    FirstPartyToolEffect::External => McpToolEffectScope::External,
                     FirstPartyToolEffect::WorkspaceRead => McpToolEffectScope::WorkspaceRead,
                 },
                 logical_target: tool.logical_target.clone(),

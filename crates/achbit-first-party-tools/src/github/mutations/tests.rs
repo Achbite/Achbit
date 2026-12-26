@@ -1,0 +1,211 @@
+use super::*;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+
+#[derive(Default)]
+struct Fixture {
+    replies: RefCell<VecDeque<Value>>,
+    calls: RefCell<Vec<(Method, String, Option<Value>)>>,
+}
+impl Api for Fixture {
+    fn send(&self, method: Method, path: &str, body: Option<Value>) -> ToolResult<Value> {
+        self.calls.borrow_mut().push((method, path.into(), body));
+        if path == "/user" {
+            return Ok(json!({"login":"tester"}));
+        }
+        self.replies.borrow_mut().pop_front().ok_or_else(unknown)
+    }
+}
+impl Fixture {
+    fn with(replies: Vec<Value>) -> Self {
+        Self {
+            replies: RefCell::new(replies.into()),
+            ..Default::default()
+        }
+    }
+    fn writes(&self) -> usize {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|(m, _, _)| m != Method::GET)
+            .count()
+    }
+}
+#[test]
+fn checks_carry_job_ids_and_page_through_both_status_sources() {
+    let api = Fixture::with(vec![
+        json!({"total_count":1,"check_runs":[{"id":8,"name":"compile","conclusion":"failure","details_url":"https://github.com/org/repo/actions/runs/5/job/42?context=check"}]}),
+        json!({"total_count":31,"statuses":[{"context":"build","state":"pending"}],"state":"pending"}),
+    ]);
+    let result = ci::checks(&api, &json!({"repository":"org/repo","sha":"a".repeat(40)})).unwrap();
+    assert_eq!(result["checkRuns"][0]["jobId"], 42);
+    assert_eq!(result["nextPage"], 2);
+    assert_eq!(result["commitState"], "pending");
+    assert_eq!(api.writes(), 0);
+}
+
+fn target() -> Value {
+    json!({"repository":"org/repo","account":"tester","number":4,"base":"main","headSha":"a".repeat(40),"method":"merge"})
+}
+fn live() -> Value {
+    json!({"number":4,"state":"open","draft":false,"merged":false,"head":{"sha":"a".repeat(40)},"base":{"ref":"main"}})
+}
+#[test]
+fn merge_pins_head_and_reads_back_before_reporting_success() {
+    let mut after = live();
+    after["merged"] = json!(true);
+    after["merge_commit_sha"] = json!("b".repeat(40));
+    let api = Fixture::with(vec![
+        json!({"delete_branch_on_merge":false}),
+        live(),
+        json!({"sha":"b".repeat(40)}),
+        after,
+    ]);
+    assert_eq!(
+        submit(&api, "pr.merge", &target()).unwrap()["state"],
+        "merged"
+    );
+    assert_eq!(api.writes(), 1);
+    assert_eq!(
+        api.calls.borrow()[3],
+        (
+            Method::PUT,
+            "/repos/org/repo/pulls/4/merge".into(),
+            Some(json!({"sha":"a".repeat(40),"merge_method":"merge"}))
+        )
+    );
+    assert_eq!(api.calls.borrow()[4].0, Method::GET);
+}
+#[test]
+fn queued_or_unconfirmed_is_not_merged_and_never_replayed() {
+    for queued in [true, false] {
+        let mut replies = vec![
+            json!({"delete_branch_on_merge":false}),
+            live(),
+            json!({"httpStatus":202}),
+        ];
+        if queued {
+            replies.push(live());
+        }
+        let api = Fixture::with(replies);
+        let result = submit(&api, "pr.merge", &target());
+        if queued {
+            assert_eq!(result.unwrap()["state"], "queued");
+        } else {
+            assert_eq!(result.unwrap_err().code, "github_write_unconfirmed");
+        }
+        assert_eq!(api.writes(), 1);
+    }
+}
+#[test]
+fn rejects_retargeting_and_unsafe_merges_before_write() {
+    for (key, bad) in [
+        ("repository", json!("org/..")),
+        ("account", json!("other")),
+        ("number", json!(0)),
+        ("base", json!("dev")),
+        ("headSha", json!("c".repeat(40))),
+        ("method", json!("force")),
+        ("url", json!("anything")),
+    ] {
+        let mut input = target();
+        input[key] = bad;
+        let api = Fixture::with(vec![json!({"delete_branch_on_merge":false}), live()]);
+        assert!(submit(&api, "pr.merge", &input).is_err(), "{key}");
+        assert_eq!(api.writes(), 0);
+    }
+    let api = Fixture::with(vec![json!({"delete_branch_on_merge":true})]);
+    assert_eq!(
+        submit(&api, "pr.merge", &target()).unwrap_err().code,
+        "github_branch_policy"
+    );
+    assert_eq!(api.writes(), 0);
+}
+#[test]
+fn edits_require_the_current_resource_and_only_send_changed_fields() {
+    let input = json!({"repository":"org/repo","account":"tester","number":4,"state":"closed","expectedUpdatedAt":"now"});
+    for old in [
+        json!({"number":4,"updated_at":"old"}),
+        json!({"number":4,"updated_at":"now","pull_request":{}}),
+    ] {
+        let api = Fixture::with(vec![old]);
+        assert_eq!(
+            submit(&api, "issue.update", &input).unwrap_err().code,
+            "github_target_changed"
+        );
+        assert_eq!(api.writes(), 0);
+    }
+    for kind in ["issue.update", "pr.update"] {
+        let api = Fixture::with(vec![
+            json!({"number":4,"updated_at":"now"}),
+            json!({"id":1,"html_url":"url","number":4,"user":{"login":"author"},"state":"closed"}),
+        ]);
+        submit(&api, kind, &input).unwrap();
+        assert_eq!(api.calls.borrow()[2].2, Some(json!({"state":"closed"})));
+    }
+}
+#[test]
+fn creates_and_review_use_exact_paths_and_no_account_in_body() {
+    for (kind, path, extra) in [
+        ("issue.create", "issues", json!({"title":"issue"})),
+        (
+            "pr.create",
+            "pulls",
+            json!({"title":"PR","head":"topic","base":"main"}),
+        ),
+        ("comment", "issues/4/comments", json!({"number":4})),
+        (
+            "pr.review",
+            "pulls/4/reviews",
+            json!({"number":4,"headSha":"a".repeat(40),"event":"COMMENT"}),
+        ),
+    ] {
+        let mut input = json!({"repository":"org/repo","account":"tester","body":"a\nb"});
+        input
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let mut replies = Vec::new();
+        if kind == "pr.review" {
+            replies.push(live());
+        }
+        replies.push(json!({"id":1,"number":4,"html_url":"url","user":{"login":"tester"},"title":input["title"],"body":"a\nb","draft":true,"head":{"ref":"topic"},"base":{"ref":"main"},"commit_id":input["headSha"],"state":"COMMENTED"}));
+        let api = Fixture::with(replies);
+        submit(&api, kind, &input).unwrap();
+        assert_eq!(api.writes(), 1);
+        let (method, endpoint, payload) = api.calls.borrow().last().unwrap().clone();
+        assert_eq!(endpoint, format!("/repos/org/repo/{path}"));
+        assert_eq!(method, Method::POST);
+        let payload = payload.unwrap();
+        assert_eq!(payload["body"], "a\nb");
+        assert!(payload.get("account").is_none());
+        if kind == "pr.create" {
+            assert_eq!(payload["draft"], true);
+        }
+    }
+}
+#[test]
+fn explicit_auth_and_status_are_distinct_from_anonymous_access() {
+    assert_eq!(
+        dispatch("auth.status", &json!({}), None, false).unwrap()["connected"],
+        false
+    );
+    for name in ["auth.status", "read", "search", "checks"] {
+        assert_eq!(
+            dispatch(name, &json!({}), None, true).unwrap_err().code,
+            "github_auth_required"
+        );
+    }
+    assert_eq!(
+        dispatch("search", &json!({"kind":"code","query":"foo"}), None, false)
+            .unwrap_err()
+            .code,
+        "github_code_search_auth_required"
+    );
+    assert_eq!(
+        dispatch("comment", &json!({}), None, false)
+            .unwrap_err()
+            .code,
+        "github_auth_required"
+    );
+}

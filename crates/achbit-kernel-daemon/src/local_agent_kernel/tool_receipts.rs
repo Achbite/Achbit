@@ -95,7 +95,11 @@ pub(super) fn tool_record_from_execution_result(
                 authority,
                 started_at,
                 completed_at,
-                "failed",
+                if prepared.is_github_write() && error.code == "github_write_unconfirmed" {
+                    "indeterminate"
+                } else {
+                    "failed"
+                },
                 Some(result.output),
                 Some(json!({
                     "code": error.code,

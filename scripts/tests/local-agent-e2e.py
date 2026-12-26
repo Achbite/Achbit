@@ -34,6 +34,10 @@ REQUIRED_CORE_TOOLS = {"fs.read", "web.search", "web.fetch"}
 FIRST_PARTY_TOOL_OWNERS = {
     "github.search": "plugin://github@first-party",
     "github.read": "plugin://github@first-party",
+    **{f"github.{name}": "plugin://github@first-party" for name in (
+        "auth.status", "checks", "actions.logs", "issue.create", "issue.update", "comment",
+        "pr.create", "pr.update", "pr.review", "pr.merge",
+    )},
     "arxiv.search": "plugin://arxiv@first-party",
     "arxiv.read": "plugin://arxiv@first-party",
     "pdf.read": "plugin://pdf@first-party",
@@ -702,6 +706,12 @@ def assert_received_tool_guidance(body: dict[str, Any], receipt: dict[str, Any],
         fixture.require(wire_name in definitions, f"当前 Provider 请求缺少对应工具定义：{name}")
         definition = definitions[wire_name]
         fixture.require(definition.get("description", "").strip(), f"工具缺少可见描述：{name}")
+        if name in ("github.issue.create", "github.pr.create"):
+            description = definition["description"]
+            template = definition["parameters"]["properties"]["body"]["description"]
+            fixture.require("workspace rules first" in description and "AGENTS.md" in description
+                            and "CONTRIBUTING.md" in description and template.startswith("Fallback only"),
+                            f"{name} 必须优先使用目标工作区规范，内置模板只作缺省参考")
         if name in ("fs.read", "bash"):
             parameter, expected = ("startByte", "nextByte") if name == "fs.read" else ("command", "exit status")
             fixture.require(expected in definition["parameters"]["properties"][parameter]["description"],

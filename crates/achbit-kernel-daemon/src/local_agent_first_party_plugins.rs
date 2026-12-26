@@ -13,6 +13,7 @@ const PDF_MANIFEST: &str = include_str!("../../achbit-first-party-tools/manifest
 pub(crate) enum FirstPartyToolEffect {
     NetworkRead,
     WorkspaceRead,
+    External,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -127,7 +128,11 @@ fn decode_manifest(encoded: &str) -> Result<FirstPartyPluginDescriptor, String> 
             ));
         }
         match (&tool.effect, &tool.binding, tool.logical_target.as_deref()) {
-            (FirstPartyToolEffect::NetworkRead, FirstPartyToolBinding::None, Some(_)) => {}
+            (
+                FirstPartyToolEffect::NetworkRead | FirstPartyToolEffect::External,
+                FirstPartyToolBinding::None,
+                Some(_),
+            ) => {}
             (
                 FirstPartyToolEffect::WorkspaceRead,
                 FirstPartyToolBinding::WorkspacePath { argument },
@@ -158,6 +163,43 @@ fn decode_manifest(encoded: &str) -> Result<FirstPartyPluginDescriptor, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_writes_cannot_inherit_read_authority() {
+        let github = decode_manifest(GITHUB_MANIFEST).unwrap();
+        let writes = [
+            "issue.create",
+            "issue.update",
+            "comment",
+            "pr.create",
+            "pr.update",
+            "pr.review",
+            "pr.merge",
+        ];
+        assert_eq!(github.tools.len(), writes.len() + 5);
+        for name in writes {
+            let tool = github.tools.iter().find(|t| t.remote_name == name).unwrap();
+            assert_eq!(tool.effect, FirstPartyToolEffect::External);
+            assert_eq!(tool.input_schema["additionalProperties"], false);
+            assert!(tool.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from("account")));
+            if name.ends_with(".create") {
+                let template = tool.input_schema["properties"]["body"]["description"]
+                    .as_str()
+                    .unwrap();
+                for heading in [
+                    "Problem and impact",
+                    "Reproduction or change",
+                    "Verification and results",
+                    "Maintainer decision (if needed)",
+                ] {
+                    assert!(template.contains(&format!("### {heading}\n")));
+                }
+            }
+        }
+    }
 
     #[test]
     fn manifests_define_three_independent_logical_plugins() {

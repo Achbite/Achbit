@@ -2538,7 +2538,7 @@
     "plugins.builtin.skillCreator.description": "Create or update a Skill on request with experience, design and workflow templates.",
     "plugins.builtin.mountedSkill.description": "Guidance and reference material for a task.",
     "plugins.builtin.github.name": "GitHub",
-    "plugins.builtin.github.description": "Read GitHub repositories, issues and pull requests.",
+    "plugins.builtin.github.description": "Search code, inspect CI and logs, manage issues, PRs, reviews and merges. Target workspace rules and templates take precedence over built-in templates.",
     "plugins.builtin.pdf.name": "PDF Reader",
     "plugins.builtin.pdf.description": "Read PDF documents by page and extract text from attachments or files saved in the workspace.",
     "plugins.builtin.arxiv.name": "arXiv",

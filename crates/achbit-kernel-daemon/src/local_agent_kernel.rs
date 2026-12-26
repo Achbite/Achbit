@@ -935,8 +935,14 @@ impl PreparedEffect {
         }
     }
 
+    fn is_github_write(&self) -> bool {
+        self.scope == PreparedEffectScope::External
+            && self.binding.provider_ref() == "tool-provider:first-party:github"
+    }
+
     fn agent_can_review(&self) -> bool {
-        self.file_requests.git_metadata_write.is_empty()
+        !self.is_github_write()
+            && self.file_requests.git_metadata_write.is_empty()
             && self.review_policy().1 == "review"
             && self.command_rule().is_none_or(|rule| rule == "allow")
     }
