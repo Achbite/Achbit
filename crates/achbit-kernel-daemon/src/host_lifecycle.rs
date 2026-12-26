@@ -1,4 +1,4 @@
-//! Physical Host lifetime. Session remains the sole owner of active work.
+//! Physical Host lifetime for Session work and independent direct conversations.
 use crate::prelude::*;
 use crate::{finish_host_shutdown, wait_for_host_shutdown, HostState};
 use achbit_host_connection::HostStartGuard;
@@ -203,7 +203,7 @@ async fn observe_host_lifetime(state: &HostState, data_root: &Path) -> Result<()
         } else {
             false
         };
-        if active {
+        if active || state.execution.direct_chats.active() {
             continue;
         }
         // A shell holds this same lock through discovery, health and its client
@@ -220,7 +220,7 @@ async fn observe_host_lifetime(state: &HostState, data_root: &Path) -> Result<()
                 .expect("Host lifetime configured")
                 .lock()
                 .expect("Host lifetime lock");
-            if lifetime.stop_if_idle(revision, active) {
+            if lifetime.stop_if_idle(revision, active || state.execution.direct_chats.active()) {
                 lifetime._shutdown_start_guard = Some(start_guard);
                 true
             } else {

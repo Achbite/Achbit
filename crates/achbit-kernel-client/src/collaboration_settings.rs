@@ -4,6 +4,10 @@ use serde_json::Map;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CollaborationSetting {
+    DirectCreate,
+    DirectSend,
+    DirectRead,
+    DirectStop,
     ListTemplates,
     SaveTemplate,
     DeleteTemplate,
@@ -108,7 +112,8 @@ fn check_fields(v: &Value, required: &[&str], optional: &[&str]) -> KernelClient
                 }
                 true
             }
-            "name" | "title" => value.as_str().is_some_and(|s| !s.trim().is_empty()),
+            "name" | "title" | "text" => value.as_str().is_some_and(|s| !s.trim().is_empty()),
+            "nativeSandbox" => value == "none",
             "dependsOn" => value.as_array().is_some_and(|a| a.iter().all(identifier)),
             _ => identifier(value),
         };
@@ -123,6 +128,15 @@ impl CollaborationSetting {
     fn prepare(self, mut input: Value) -> KernelClientResult<Value> {
         use CollaborationSetting::*;
         let (action, required, optional): (&str, &[&str], &[&str]) = match self {
+            DirectCreate => (
+                "direct.create",
+                &["projectId", "registrationId", "requestId", "nativeSandbox"],
+                &["title"],
+            ),
+            DirectSend => ("direct.send", &["sessionId", "requestId", "text"], &[]),
+            DirectRead if input.get("projectId").is_some() => ("direct.read", &["projectId"], &[]),
+            DirectRead => ("direct.read", &["sessionId"], &["beforeTurnId"]),
+            DirectStop => ("direct.stop", &["sessionId", "requestId", "turnId"], &[]),
             ListTemplates => ("template.list", &[], &[]),
             SaveTemplate => ("template.save", &["expectedRevision", "entity"], &[]),
             DeleteTemplate => (
@@ -329,6 +343,93 @@ impl HttpKernelClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_chat_preserves_explicit_targets_and_rejects_extra_authority() {
+        use CollaborationSetting::*;
+        let create = json!({"projectId":"p","registrationId":"local","requestId":"new",
+            "nativeSandbox":"none"});
+        for (operation, action, input) in [
+            (DirectCreate, "direct.create", create.clone()),
+            (
+                DirectSend,
+                "direct.send",
+                json!({"sessionId":"s","requestId":"send","text":"  raw\n正文  "}),
+            ),
+            (DirectRead, "direct.read", json!({"projectId":"p"})),
+            (DirectRead, "direct.read", json!({"sessionId":"s"})),
+            (
+                DirectStop,
+                "direct.stop",
+                json!({"sessionId":"s","requestId":"stop","turnId":"t"}),
+            ),
+        ] {
+            let mut expected = input.clone();
+            expected["action"] = json!(action);
+            assert_eq!(operation.prepare(input.clone()).unwrap(), expected);
+            for key in input.as_object().unwrap().keys() {
+                let mut missing = input.clone();
+                missing.as_object_mut().unwrap().remove(key);
+                assert!(operation.prepare(missing).is_err(), "{action} needs {key}");
+                let mut blank = input.clone();
+                blank[key] = json!("  ");
+                assert!(operation.prepare(blank).is_err());
+            }
+            for (key, value) in [
+                ("action", json!("task.create")),
+                ("scopeSessionId", json!("other")),
+                ("permissions", json!({"network":true})),
+                ("networkAccess", json!(true)),
+                ("from", json!("member")),
+            ] {
+                let mut injected = input.clone();
+                injected[key] = value;
+                assert!(
+                    operation.prepare(injected).is_err(),
+                    "{action} accepted {key}"
+                );
+            }
+        }
+        let mut titled = create;
+        titled["title"] = json!("Review");
+        assert_eq!(
+            DirectCreate.prepare(titled.clone()).unwrap()["title"],
+            "Review"
+        );
+        for value in [
+            json!("unknown"),
+            json!("managed"),
+            json!(false),
+            Value::Null,
+        ] {
+            titled["nativeSandbox"] = value;
+            assert!(DirectCreate.prepare(titled.clone()).is_err());
+        }
+        assert!(DirectRead
+            .prepare(json!({"sessionId":"s","projectId":"p"}))
+            .is_err());
+        assert_eq!(
+            DirectRead
+                .prepare(json!({"sessionId":"s","beforeTurnId":"earliest"}))
+                .unwrap(),
+            json!({"action":"direct.read","sessionId":"s","beforeTurnId":"earliest"})
+        );
+        for invalid in [
+            json!({"sessionId":"s","beforeTurnId":""}),
+            json!({"projectId":"p","beforeTurnId":"earliest"}),
+            json!({"beforeTurnId":"earliest"}),
+        ] {
+            assert!(DirectRead.prepare(invalid).is_err());
+        }
+        assert!(DirectRead
+            .prepare(json!({"sessionId":"s","requestId":"write"}))
+            .is_err());
+        assert!(DirectSend
+            .prepare(
+                json!({"sessionId":"s","requestId":"send","text":"hi","registrationId":"other"})
+            )
+            .is_err());
+    }
 
     #[test]
     fn direct_dispatch_requires_a_scope_and_rejects_sender_spoofing() {

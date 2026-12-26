@@ -113,6 +113,9 @@ impl ConversationCatalog {
             .map_err(|error| format!("Failed to configure catalog store: {error}"))?;
         schema::initialize(&mut connection, path)?;
         connection
+            .execute_batch(crate::collaboration::direct_chat::SCHEMA)
+            .map_err(|e| e.to_string())?;
+        connection
             .execute_batch(include_str!(
                 "../../../contracts/agent-runtime/history-catalog.sql"
             ))
@@ -247,13 +250,17 @@ impl ConversationCatalog {
             }
             let bindings = serde_json::to_string(&session.workspace_bindings)
                 .map_err(|error| error.to_string())?;
-            transaction.execute(
+            let written = transaction.execute(
                 "INSERT INTO session_catalog(session_id, title, project_id, workspace_bindings_json, profile_id, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(session_id) DO UPDATE SET title=excluded.title, project_id=excluded.project_id,
-                 workspace_bindings_json=excluded.workspace_bindings_json, profile_id=excluded.profile_id, updated_at=excluded.updated_at",
+                 workspace_bindings_json=excluded.workspace_bindings_json, profile_id=excluded.profile_id, updated_at=excluded.updated_at
+                 WHERE NOT EXISTS (SELECT 1 FROM direct_chat_sessions d WHERE d.session_id=excluded.session_id)",
                 params![session.id, session.title, session.project_id, bindings, session.profile_id, session.created_at, session.updated_at],
             ).map_err(|error| format!("Write session catalog: {error}"))?;
+            if written == 0 {
+                return Err("Conversation already exists.".into());
+            }
             if let Some(origin) = branch {
                 origin.record_lineage(&transaction, &session.id)?;
             }
@@ -485,6 +492,20 @@ impl ConversationCatalog {
             .find(|session| session.id == session_id)
     }
 
+    /// Direct chats share the durable ID namespace but never enter the native session list.
+    pub(crate) fn session_id_taken(&self, path: &FsPath, id: &str) -> Result<bool, String> {
+        if self.session(id).is_some() {
+            return Ok(true);
+        }
+        catalog_connection(path)?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_catalog WHERE session_id=?)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())
+    }
+
     pub(crate) fn workspace_by_root(
         &self,
         canonical_root: &str,
@@ -637,7 +658,8 @@ impl ConversationCatalog {
                 .prepare(
                     "SELECT s.session_id, s.title, s.project_id,
                             s.workspace_bindings_json, s.profile_id, s.created_at, s.updated_at, t.source
-                     FROM session_catalog s LEFT JOIN conversation_titles t ON t.session_id=s.session_id",
+                     FROM session_catalog s LEFT JOIN conversation_titles t ON t.session_id=s.session_id
+                     WHERE NOT EXISTS(SELECT 1 FROM direct_chat_sessions d WHERE d.session_id=s.session_id)",
                 )
                 .map_err(|error| format!("Failed to read session catalog: {error}"))?;
             let rows = statement
@@ -846,7 +868,7 @@ pub(crate) fn catalog_connection(path: &FsPath) -> Result<Connection, String> {
     Ok(connection)
 }
 
-fn validate_title(value: &str) -> Result<(), String> {
+pub(crate) fn validate_title(value: &str) -> Result<(), String> {
     if value.is_empty()
         || value.chars().count() > TITLE_LIMIT
         || value.chars().any(char::is_control)

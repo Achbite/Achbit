@@ -118,6 +118,7 @@ pub(crate) async fn shutdown_owned_host_resources(host: &HostState) -> bool {
 }
 
 async fn cleanup_owned_resources(host: &HostState, cancel_active_runs: bool) -> bool {
+    let direct_cleanup_ok = host.execution.direct_chats.shutdown().await;
     let gui = host.gui.clone();
     let service_cleanup_ok = match tokio::task::spawn_blocking(move || {
         gui.lock()
@@ -144,7 +145,8 @@ async fn cleanup_owned_resources(host: &HostState, cancel_active_runs: bool) -> 
                 ),
                 Err(_) => true,
             };
-            return service_cleanup_ok
+            return direct_cleanup_ok
+                && service_cleanup_ok
                 && reader_ok
                 && host.execution.initialization_cleanup_complete();
         }
@@ -184,7 +186,7 @@ async fn cleanup_owned_resources(host: &HostState, cancel_active_runs: bool) -> 
                 false
             }
         };
-    service_cleanup_ok && session_cleanup_ok && plugin_cleanup_ok
+    direct_cleanup_ok && service_cleanup_ok && session_cleanup_ok && plugin_cleanup_ok
 }
 
 fn host_shutdown_signal() -> &'static watch::Sender<Option<bool>> {

@@ -132,7 +132,7 @@ async fn quit_status(host: &HostState) -> Result<HostQuitStatus, String> {
         .has_active_work()
         .map_err(|error| format!("{}: {}", error.code, error.message))?;
     Ok(HostQuitStatus::Ready {
-        active: active || executing,
+        active: active || executing || host.execution.direct_chats.active(),
     })
 }
 

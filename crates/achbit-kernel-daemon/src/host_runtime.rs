@@ -13,6 +13,7 @@ pub(crate) struct ExecutionServices {
 
 #[derive(Clone, Default)]
 pub(crate) struct HostRuntime {
+    pub(crate) direct_chats: crate::collaboration::direct_chat::DirectChats,
     result: Arc<OnceLock<Result<ExecutionServices, SessionServiceError>>>,
     completed: Arc<tokio::sync::Notify>,
     stopping: Arc<AtomicBool>,

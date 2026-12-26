@@ -1,5 +1,19 @@
 use super::*;
 
+fn check_new_session(gui: &crate::GuiState, id: &str) -> Result<(), SessionServiceError> {
+    let taken = gui
+        .conversation_catalog
+        .session_id_taken(&gui.paths.catalog_store_path, id)
+        .map_err(|e| SessionServiceError::new("conversation_catalog_unavailable", e))?;
+    if taken {
+        return Err(SessionServiceError::new(
+            "conversation_session_exists",
+            "Conversation already exists.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn conversation_session_create(
     ReadyState(state): ReadyState,
     Json(mut body): Json<CreateConversationSessionRequest>,
@@ -55,11 +69,8 @@ pub(crate) async fn conversation_session_create(
         if let Some(error) = gui.conversation_catalog_error.as_deref() {
             return ApiResponse::error("conversation_catalog_unavailable", error);
         }
-        if gui.conversation_catalog.session(&session_id).is_some() {
-            return ApiResponse::error(
-                "conversation_session_exists",
-                "Conversation already exists.",
-            );
+        if let Err(error) = check_new_session(&gui, &session_id) {
+            return session_service_error(error);
         }
         if let Err(error) = check_session_write(&gui, &session_id) {
             return session_service_error(error);
@@ -312,11 +323,8 @@ pub(crate) async fn create_agent_session(
                 return session_service_error(error);
             }
         }
-        if gui.conversation_catalog.session(&body.session_id).is_some() {
-            return ApiResponse::error(
-                "conversation_session_exists",
-                "Conversation already exists.",
-            );
+        if let Err(error) = check_new_session(&gui, &body.session_id) {
+            return session_service_error(error);
         }
         if gui.conversation_catalog.session(parent_id).is_none() {
             return ApiResponse::error(

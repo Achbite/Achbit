@@ -13,6 +13,7 @@ mod catalog_writer;
 pub(crate) mod checkpoint_context;
 mod classic;
 mod direct;
+pub(crate) mod direct_chat;
 mod entities;
 mod external_inbox;
 mod retirement;
@@ -308,7 +309,8 @@ fn enabled_member(db: &Connection, p: &str, m: &str) -> R<Value> {
 }
 fn verify_session(db: &Connection, p: &str, s: &str) -> R<()> {
     if !db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM collab_session_identity WHERE project_id=? AND session_id=?)",
+        "SELECT EXISTS(SELECT 1 FROM collab_session_identity WHERE project_id=?1 AND session_id=?2
+            AND NOT EXISTS (SELECT 1 FROM direct_chat_sessions WHERE session_id=?2))",
         params![p, s],
         |r| r.get::<_, bool>(0),
     )? {
@@ -340,6 +342,7 @@ fn attach_journal(conn: &Connection, s: &FsPath) -> R<()> {
     Ok(())
 }
 pub(crate) fn install_schema(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(direct_chat::SCHEMA)?;
     conn.execute_batch(vendor_routes::SCHEMA)?;
     conn.execute_batch(scope_domain::SCHEMA)?;
     conn.execute_batch(include_str!(
@@ -454,6 +457,18 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
         Err(_) => return ApiResponse::error("collaboration_store", "Host catalog lock failed"),
     };
     let action = opt(&v, "action").unwrap_or("").to_owned();
+    if action.starts_with("direct.") {
+        if internal {
+            return ApiResponse::error(
+                "collaboration_command_rejected",
+                "Direct conversations require the user endpoint",
+            );
+        }
+        if let Err(e) = state.execution.admit_read() {
+            return ApiResponse::error("host_stopping", e.message);
+        }
+        return direct_chat::handle(state.execution.direct_chats.clone(), paths, v).await;
+    }
     if matches!(
         action.as_str(),
         "task.create" | "task.retry" | "team.activate" | "coordinator.bind"
@@ -655,6 +670,7 @@ async fn transport(state: HostState, v: Value, internal: bool) -> Json<ApiRespon
                 }
                 if matches!(action.as_str(), "registry.list" | "registry.resolve") {
                     let expose = |entry: &mut Value| {
+                        entry["directChatAvailable"] = json!(direct_chat::available(entry));
                         entry["vendorExecutionAvailable"] = json!(cfg!(target_os="macos") && matches!(entry["kind"].as_str(),Some("pi"|"dsh"|"codex")));
                         if entry["executionMode"] == "vendor" { return; }
                         if entry["kind"] != "native" {

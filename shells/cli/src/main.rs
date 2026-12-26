@@ -85,7 +85,12 @@ fn print_help() {
         language().text("cli.collaborationUsage"),
         language().text("terminal.launchHelp")
     );
-    for key in ["cli.manageUsage", "cli.configUsage", "cli.chatManagement"] {
+    for key in [
+        "cli.directUsage",
+        "cli.manageUsage",
+        "cli.configUsage",
+        "cli.chatManagement",
+    ] {
         println!("{}", language().text(key));
     }
 }
@@ -93,6 +98,7 @@ fn print_help() {
 fn command_help(topic: &str) {
     let key = match topic.trim_start_matches('/') {
         "auth" => "cli.authUsage",
+        "direct" => "cli.directUsage",
         "config" | "settings" => "cli.configUsage",
         "session" | "sessions" | "list" | "new" | "resume" | "fork" | "rename" | "delete"
         | "move" | "status" => "cli.manageUsage",
@@ -736,13 +742,10 @@ impl Args {
             || !plugins.is_empty()
             || plain)
         {
-            let usage = if matches!(
-                command,
-                Command::Configure(model_services::ConfigCommand::Collaboration { .. })
-            ) {
-                "cli.collaborationUsage"
-            } else {
-                "cli.executorUsage"
+            let usage = match verb {
+                Some("direct") => "cli.directUsage",
+                Some("executors") => "cli.executorUsage",
+                _ => "cli.collaborationUsage",
             };
             return Err(language().text(usage).into());
         }

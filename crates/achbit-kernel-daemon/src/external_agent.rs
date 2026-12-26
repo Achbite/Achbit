@@ -281,6 +281,58 @@ struct Run<'a> {
     cancel: watch::Receiver<bool>,
 }
 
+#[cfg(not(target_os = "linux"))]
+pub(crate) async fn direct_once(
+    _: &ExternalJob,
+    _: &Path,
+    _: &Path,
+    _: watch::Receiver<bool>,
+    _: &mut bool,
+) -> Result<String, String> {
+    Err("direct_program_unsupported".into())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn direct_once(
+    job: &ExternalJob,
+    catalog: &Path,
+    session: &Path,
+    cancel: watch::Receiver<bool>,
+    released: &mut bool,
+) -> Result<String, String> {
+    if job.kind != "custom"
+        || job.transport != "oneshot-stdio"
+        || job.vendor_execution
+        || job.network_access
+    {
+        return Err("direct_program_unsupported".into());
+    }
+    let home = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let settings = home.path().join("settings.json");
+    let run = Run {
+        job,
+        home: home.path().into(),
+        catalog,
+        session,
+        settings: &settings,
+        cancel,
+    };
+    let program = executable(Kind::Custom, &job.executable)?;
+    let result = launch_unix(
+        Kind::Custom,
+        &program,
+        &job.workspace,
+        Some(run),
+        released,
+        LaunchMode::Direct,
+    )
+    .await?;
+    result
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "direct_program_invalid_output".into())
+}
+
 pub(crate) fn probe_oneshot(installation: &str) -> Result<Value, String> {
     let path = Path::new(installation);
     if !path.is_absolute() || !path.is_file() {
@@ -377,7 +429,15 @@ pub(crate) async fn probe(kind: &str, installation: &str, vendor: bool) -> Resul
     }
     let workspace = tempfile::tempdir().map_err(|e| e.to_string())?;
     #[cfg(unix)]
-    let mut result = launch_unix(kind, &program, workspace.path(), None, &mut true, vendor).await?;
+    let mut result = launch_unix(
+        kind,
+        &program,
+        workspace.path(),
+        None,
+        &mut true,
+        LaunchMode::registered(vendor),
+    )
+    .await?;
     #[cfg(not(unix))]
     let mut result = {
         let _ = vendor;
@@ -521,7 +581,34 @@ async fn launch(
     released: &mut bool,
 ) -> Result<Value, String> {
     let vendor = run.as_ref().is_some_and(|r| r.job.vendor_execution);
-    launch_unix(kind, program, workspace, run, released, vendor).await
+    launch_unix(
+        kind,
+        program,
+        workspace,
+        run,
+        released,
+        LaunchMode::registered(vendor),
+    )
+    .await
+}
+
+#[cfg(unix)]
+enum LaunchMode {
+    Managed,
+    Vendor,
+    #[cfg(target_os = "linux")]
+    Direct,
+}
+
+#[cfg(unix)]
+impl LaunchMode {
+    fn registered(vendor: bool) -> Self {
+        if vendor {
+            Self::Vendor
+        } else {
+            Self::Managed
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -531,8 +618,9 @@ async fn launch_unix(
     workspace: &Path,
     mut run: Option<Run<'_>>,
     released: &mut bool,
-    vendor: bool,
+    mode: LaunchMode,
 ) -> Result<Value, String> {
+    let vendor = matches!(mode, LaunchMode::Vendor);
     use achbit_kernel_runtime::{
         executors::{workspace_agent_command, WorkspaceWriteTarget},
         file_access::FileAccessScope,
@@ -549,6 +637,10 @@ async fn launch_unix(
         .map(|root| (scratch, root))?;
     let temp = &scratch.1;
     let root = checked_workspace(workspace, run.as_ref())?;
+    #[cfg(target_os = "linux")]
+    if matches!(mode, LaunchMode::Direct) && root != workspace {
+        return Err("direct_workspace_changed".into());
+    }
     let helper = std::env::current_exe()
         .and_then(|p| p.canonicalize())
         .map_err(|e| e.to_string())?;
@@ -1310,6 +1402,8 @@ read -r more
                 assert!(result.unwrap_err().contains(expect));
             }
         }
+        #[cfg(target_os = "linux")]
+        crate::collaboration::direct_chat::tests::native_round_trip().await;
     }
     #[tokio::test]
     async fn private_member_fifo_round_trip() {

@@ -10,10 +10,34 @@ First read the installed [operations guide](operations.md) using the built-in fi
 | --- | --- |
 | Add temporary members here | Use the coordinator's `projectMembers`, `projectCreateMember` and contact controls when enabled. A conversation-private executor cannot be used in a shared template. |
 | Settings → Agent management → Executors | `executors list`, `executors register --input -`, `executors verify ID`. Find existing programs first. Follow the registration steps below. |
+| Talk directly to a registered program | Use [direct chat](#direct-chat-on-a-linux-host) on a supported Linux Host. Select an external registration separately from Achbit model profiles. |
 | Settings → Agent management → Templates | `templates list`, then `templates save --input -` once per reusable template. For three independent role templates save three single-member definitions. |
 | Collaboration settings for one conversation | `collaboration show --input -` with `{"projectId":"PROJECT","scopeSessionId":"SESSION"}`. Use the actual parent conversation and project. For independent chats use the session ID for both. |
 
 For a request limited to Settings, stop after readback. Do not apply a template, change the default team, dispatch work, sign in or enable autonomous configuration without a separate request. Existing conversation members retain their bindings.
+
+### Direct chat on a Linux Host
+
+Direct chat runs the selected external program without an Achbit model, coordinator, team assignment or acceptance task. The initial release supports an enabled, verified, managed `custom` registration using `oneshot-stdio` with networking disabled. Check `executors list` for the registration ID and current probe result. Choose a project with a workspace directory. For an existing project conversation, `sessions --json` shows its `projectId`.
+
+Before creating the chat, confirm that the program has no native sandbox. This describes the program's own isolation. Achbit enforces Bubblewrap. If native isolation is present, unknown or failed to start, stop here.
+
+In the sidebar, open the project's **…** menu and choose **External chat**. Choose **New chat…** if a chat is already open. Select an eligible program, check the displayed workspace, confirm the sandbox setting and choose **Create chat**. Press Enter to send the current message or Shift+Enter for a new line. **Stop** targets the current turn. Closing the window leaves the program running. Reopen the same project and choose the chat to check its progress or read earlier messages. Drafts are separate for each chat in this window.
+
+In the CLI, supply `"nativeSandbox":"none"` explicitly only after that confirmation. Use the same Host for every command. Replace the example IDs with the actual values. Pass one UTF-8 JSON object on stdin with `--input -` or use `--input FILE`. The command selects the action. Keep credentials and permission settings out of these objects.
+
+| Operation | CLI command | JSON input |
+| --- | --- | --- |
+| Create a chat with an optional title | `direct create --input -` | `{"projectId":"PROJECT","registrationId":"PROGRAM","requestId":"new-1","nativeSandbox":"none","title":"Review"}` |
+| List a project's direct chats | `direct read --input -` | `{"projectId":"PROJECT"}` |
+| Send a message | `direct send --input -` | `{"sessionId":"SESSION","requestId":"send-1","text":"Review the README."}` |
+| Read one chat | `direct read --input -` | `{"sessionId":"SESSION"}` |
+| Read earlier turns | `direct read --input -` | `{"sessionId":"SESSION","beforeTurnId":"EARLIEST_TURN"}` |
+| Stop a specific turn | `direct stop --input -` | `{"sessionId":"SESSION","turnId":"TURN","requestId":"stop-1"}` |
+
+Use a fresh request ID for each create, send or stop. Reuse it only for an identical retry. Creation returns a `sessionId` and the registration ID and revision. A project read returns these details in `sessions`. Each turn runs the program once in the first project directory and sends only that turn's text. Achbit retains the history for reading. Create a new chat if the registration or workspace binding changes.
+
+Sending is asynchronous. Send and stop return `sessionId`, `turnId` and `status`. A stop request targets only the specified turn. Read the session to check the outcome. Each entry in `turns` includes the original text, status, answer, error and release state. The latest 20 turns appear in chronological order. When `hasEarlier` is true, pass the first turn's ID as `beforeTurnId` to read the previous page. If the status is `unknown`, check the same turn before sending anything again.
 
 ### Create and check a reusable template
 

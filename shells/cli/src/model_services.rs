@@ -355,9 +355,18 @@ impl ConfigCommand {
                 Some(Self::Plugins(crate::plugins::PluginCommand::parse(rest)?))
             }
             ["instance"] => Some(Self::Instance),
-            ["templates" | "collaboration", ..] => {
+            ["templates" | "collaboration" | "direct", ..] => {
                 use CollaborationSetting::*;
+                let usage = if words[0] == "direct" {
+                    "cli.directUsage"
+                } else {
+                    "cli.collaborationUsage"
+                };
                 let operation = match words.as_slice() {
+                    ["direct", "create"] => DirectCreate,
+                    ["direct", "send"] => DirectSend,
+                    ["direct", "read"] => DirectRead,
+                    ["direct", "stop"] => DirectStop,
                     ["templates", "list"] => ListTemplates,
                     ["templates", "save"] => SaveTemplate,
                     ["templates", "delete"] => DeleteTemplate,
@@ -369,10 +378,10 @@ impl ConfigCommand {
                     ["collaboration", "set-customization"] => SetCustomization,
                     ["collaboration", "set-reviewer"] => SetReviewer,
                     ["collaboration", "set-classic"] => SetClassic,
-                    _ => return Err(crate::language().text("cli.collaborationUsage").into()),
+                    _ => return Err(crate::language().text(usage).into()),
                 };
                 if (operation == ListTemplates) == input.is_some() {
-                    return Err(crate::language().text("cli.collaborationUsage").into());
+                    return Err(crate::language().text(usage).into());
                 }
                 Some(Self::Collaboration {
                     operation,
@@ -627,6 +636,38 @@ mod config_tests {
         }
         assert!(!storage_matches(Ephemeral, &json!("systemKeyring")));
         assert!(!storage_matches(File, &json!("ephemeral")));
+    }
+
+    #[test]
+    fn direct_chat_commands_take_only_explicit_json_input_on_the_selected_host() {
+        let parse = |words: &[&str]| Args::parse(words.iter().map(|s| (*s).into()).collect());
+        let mut operations = Vec::new();
+        for (verb, path, expected) in [
+            ("create", "-", CollaborationSetting::DirectCreate),
+            ("send", "message.json", CollaborationSetting::DirectSend),
+            ("read", "-", CollaborationSetting::DirectRead),
+            ("stop", "turn.json", CollaborationSetting::DirectStop),
+        ] {
+            let args =
+                parse(&["--host-data-dir", "host", "direct", verb, "--input", path]).unwrap();
+            assert_eq!(args.host_data_dir, Some(PathBuf::from("host")));
+            let Command::Configure(ConfigCommand::Collaboration { operation, input }) =
+                args.command
+            else {
+                panic!("direct {verb} must use the selected Host's collaboration service");
+            };
+            assert_eq!(input.as_deref(), Some(path));
+            assert_eq!(operation, expected);
+            assert_ne!(operation, CollaborationSetting::Dispatch);
+            assert!(!operations.contains(&operation));
+            operations.push(operation);
+            assert!(parse(&["direct", verb]).is_err());
+            for option in ["--session", "--model", "--workspace", "--api-key-file"] {
+                assert!(parse(&["direct", verb, "--input", "-", option, "other"]).is_err());
+            }
+        }
+        assert!(parse(&["direct", "call", "--input", "-"]).is_err());
+        assert!(parse(&["direct", "send", "extra", "--input", "-"]).is_err());
     }
 
     #[test]

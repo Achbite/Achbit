@@ -14,7 +14,8 @@ fn table(db: &Connection, name: &str) -> R<bool> {
 }
 pub(super) fn placement(db: &Connection, s: &str) -> R<Option<String>> {
     db.query_row(
-        "SELECT project_id FROM session_catalog WHERE session_id=?",
+        "SELECT project_id FROM session_catalog WHERE session_id=?1
+            AND NOT EXISTS (SELECT 1 FROM direct_chat_sessions WHERE session_id=?1)",
         [s],
         |r| r.get(0),
     )
