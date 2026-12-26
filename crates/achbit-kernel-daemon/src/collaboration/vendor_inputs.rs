@@ -110,10 +110,20 @@ pub(crate) fn answers(
     let run = || -> R<Option<Vec<String>>> {
         let db = Connection::open_with_flags(c, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(Duration::from_secs(5))?;
+        // A cancellation may arrive after the UI answer but before the vendor write.
+        let mut answered = db.prepare(
+            "SELECT i.data->>'$.response' FROM collab_vendor_inputs i
+             JOIN collab_attempts a ON a.project=i.project AND a.id=i.attempt
+             JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
+             WHERE i.project=? AND i.attempt=? AND i.id=? AND i.state='answered'
+               AND a.status='running' AND t.status='running'
+               AND coalesce(t.data->>'$.cancelRequested',0)=0",
+        )?;
         let mut answers = Vec::new();
         for id in ids {
-            let value:Option<String> = db.query_row("SELECT data->>'$.response' FROM collab_vendor_inputs WHERE project=? AND attempt=? AND id=? AND state='answered'",
-                params![p,attempt,id],|r|r.get(0)).optional()?;
+            let value: Option<String> = answered
+                .query_row(params![p, attempt, id], |r| r.get(0))
+                .optional()?;
             let Some(value) = value else { return Ok(None) };
             answers.push(value);
         }

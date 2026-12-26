@@ -51,6 +51,20 @@ fn title(v: &Value) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+fn codex_list<'a>(request: &'a Value, key: &str) -> Result<Option<&'a [Value]>, String> {
+    match &request[key] {
+        Value::Null => Ok(None),
+        Value::Array(items) => Ok(Some(items)),
+        _ => Err(format!("Invalid Codex {key} list")),
+    }
+}
+fn codex_flag(question: &Value, key: &str) -> Result<bool, String> {
+    match question.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        _ => Err(format!("Invalid Codex {key} flag")),
+    }
+}
 impl Input {
     fn decode(
         kind: Kind,
@@ -126,12 +140,10 @@ impl Input {
                         lines.push(format!("{key}: {value}"));
                     }
                 }
+                let allowed = codex_list(p, "availableDecisions")?;
                 let mut options = Vec::new();
                 for (id, label) in [("accept", "Allow once"), ("decline", "Decline")] {
-                    if p["availableDecisions"]
-                        .as_array()
-                        .is_none_or(|allowed| allowed.iter().any(|d| d == id))
-                    {
+                    if allowed.is_none_or(|items| items.iter().any(|d| d == id)) {
                         options.push(option(id, label));
                     }
                 }
@@ -141,7 +153,7 @@ impl Input {
                 if p["threadId"] == session && p["turnId"] == turn =>
             {
                 for q in p["questions"].as_array().ok_or("Missing Codex questions")? {
-                    if q["isSecret"] == true {
+                    if codex_flag(q, "isSecret")? {
                         return Err("Private input requires the vendor interface".into());
                     }
                     let key = text(&q["id"])?.to_owned();
@@ -150,7 +162,7 @@ impl Input {
                     }
                     keys.push(key);
                     let mut options = Vec::new();
-                    for row in q["options"].as_array().into_iter().flatten() {
+                    for row in codex_list(q, "options")?.unwrap_or_default() {
                         let label = text(&row["label"])?;
                         let mut choice = option(label, label);
                         if let Some(description) = row["description"].as_str() {
@@ -158,7 +170,7 @@ impl Input {
                         }
                         options.push(choice);
                     }
-                    let free = options.is_empty() || q["isOther"] == true;
+                    let free = codex_flag(q, "isOther")? || options.is_empty();
                     questions.push(card(
                         text(&q["question"])?.to_owned(),
                         options,
@@ -362,6 +374,118 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_malformed_decisions_cannot_offer_an_approval() {
+        let mut request = json!({"method":"item/commandExecution/requestApproval","id":9,
+            "params":{"threadId":"s","turnId":"t","command":"pwd"}});
+        let decode = |v: &Value| Input::decode(Kind::Codex, v, "s", "t", true);
+        let (_, cards) = decode(&request).unwrap();
+        assert_eq!(cards[0]["options"][0]["id"], "accept");
+        assert_eq!(cards[0]["options"][1]["id"], "decline");
+        request["params"]["availableDecisions"] = Value::Null;
+        assert_eq!(decode(&request).unwrap().1, cards);
+        for decisions in [json!("decline"), json!({"id":"decline"}), json!([])] {
+            request["params"]["availableDecisions"] = decisions;
+            assert!(decode(&request).is_err());
+        }
+    }
+
+    #[test]
+    fn codex_malformed_question_does_not_enable_free_text_or_reveal_private_input() {
+        let request = json!({"method":"item/tool/requestUserInput","id":9,
+        "params":{"threadId":"s","turnId":"t","questions":[
+            {"id":"one","question":"First"},
+            {"id":"two","question":"Second","options":[{"label":"A"}],"isSecret":false,"isOther":true}
+        ]}});
+        let decode = |v: &Value| Input::decode(Kind::Codex, v, "s", "t", true);
+        let (_, cards) = decode(&request).unwrap();
+        assert_eq!(cards[0]["allowFreeform"], true);
+        assert_eq!(cards[1]["allowFreeform"], true);
+        assert_eq!(cards[1]["options"][0]["id"], "A");
+        for (key, value) in [
+            ("isSecret", json!("true")),
+            ("isSecret", Value::Null),
+            ("isOther", json!(1)),
+            ("options", json!({"label":"A"})),
+        ] {
+            let mut invalid = request.clone();
+            invalid["params"]["questions"][1][key] = value;
+            assert!(decode(&invalid).is_err(), "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_stops_an_accepted_approval_before_vendor_delivery() {
+        use crate::collaboration;
+        use crate::external_agent::{protocol_inbox_tests::codex_member, Run};
+
+        let (st, job) = codex_member(Path::new("codex"));
+        let root = st.c.parent().unwrap();
+        let mut wire = Wire::new(Kind::Codex, tokio::io::empty(), Vec::new());
+        wire.inbox = Some(inbox::Inbox::new(&Run {
+            job: &job,
+            home: root.into(),
+            catalog: &st.c,
+            session: &st.s,
+            settings: root,
+            cancel: tokio::sync::watch::channel(false).1,
+        }));
+        wire.vendor_execution = true;
+        wire.session = "vendor".into();
+        wire.turn = "turn".into();
+        wire.bind(json!({"driver":"codex","turnId":"turn"}))
+            .await
+            .unwrap();
+        for id in ["sent", "cancelled"] {
+            let request = json!({"id":id,"method":"item/commandExecution/requestApproval",
+                "params":{"threadId":"vendor","turnId":"turn","itemId":id,"command":"pwd"}});
+            assert!(wire.service_input(&request).await.unwrap());
+            let snapshot = st.run_command(
+                json!({"action":"project.snapshot","projectId":"p","scopeSessionId":"a"}),
+                false,
+            );
+            let mut answer = snapshot["pendingVendorInputs"][0].clone();
+            assert_eq!(answer["vendorRequestId"], id);
+            answer["action"] = json!("vendor.input.respond");
+            answer["projectId"] = json!("p");
+            answer["requestId"] = json!(format!("answer-{id}"));
+            answer["response"] = json!("accept");
+            let receipt = st.run_command(answer.clone(), false);
+            if id == "cancelled" {
+                let cancel = json!({"action":"task.cancel","requestId":"stop","projectId":"p",
+                    "taskId":job.task_id,"scopeSessionId":"a"});
+                let stopped = st.run_command(cancel.clone(), false);
+                assert_eq!(stopped["cancelRequested"], true);
+                assert_eq!(stopped, st.run_command(cancel, false));
+            }
+            assert_eq!(receipt, st.run_command(answer.clone(), false));
+            answer["requestId"] = json!(format!("retry-{id}"));
+            assert!(st.rejected(answer));
+            wire.flush_inputs().await.unwrap();
+            wire.flush_inputs().await.unwrap();
+            let mut replies =
+                serde_json::Deserializer::from_slice(&wire.output).into_iter::<Value>();
+            assert_eq!(
+                replies.next().unwrap().unwrap(),
+                json!({"jsonrpc":"2.0","id":"sent","result":{"decision":"accept"}})
+            );
+            assert!(replies.next().is_none(), "approval sent after {id}");
+        }
+        collaboration::finish_external(&st.c, &st.s, &job, "cancelled", "Stopped").unwrap();
+        let db = rusqlite::Connection::open(&st.c).unwrap();
+        for (id, expected) in [("sent", "returned"), ("cancelled", "closed")] {
+            let state: String = db
+                .query_row(
+                    "SELECT state FROM collab_vendor_inputs WHERE attempt=? AND data->>'$.vendorRequestId'=?",
+                    [&job.attempt_id, id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(state, expected);
+        }
+    }
+
     #[test]
     fn codex_multi_question_preserves_each_field_and_approvals_use_offered_decisions() {
         let r = json!({"method":"item/tool/requestUserInput","id":9,"params":{"threadId":"s","turnId":"t","questions":[
