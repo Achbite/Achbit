@@ -4,6 +4,7 @@ import { setImmediate as nextTick } from 'node:timers/promises';
 import { DebugObservations } from '../dist/debug/observations.js';
 import { SessionService } from '../dist/index.js';
 import { isPublicResult } from '../dist/local-agent/observation.js';
+import { observationMail } from '../dist/local-agent/observationDelivery.js';
 import { providerTextStreamId } from '../dist/local-agent/streamIdentity.js';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
 import { createSession, emptyKernel, fakeRunPreparation, messageCommand, providerEvent } from './local-agent-fixtures.mjs';
@@ -107,6 +108,38 @@ test('a committed public answer with no draft is split into recoverable text ins
     assert.deepEqual(item.range, { unit: 'utf16', start, end: start + item.text.length });
     start = item.range.end;
   }
+});
+
+test('bound results fit the minimum receiver budget after JSON escaping', async t => {
+  const frames = [], hub = new DebugObservations(async frame => frames.push(frame));
+  t.after(() => hub.dispose());
+  const subscriptionId = 'subscription-' + 'a'.repeat(32), sourceId = 'observation-' + 'b'.repeat(32);
+  hub.subscribe({ subscriptionId, sessionId, runId, publicResultsOnly: true, inputBudgetTokens: 256 });
+  const content = '"'.repeat(512) + '\\'.repeat(512) + '\0'.repeat(256) + '🪴甲\n\t"\\'.repeat(120);
+  hub.accept(event(1, 'message.committed', { role: 'assistant', messageId: 'msg', providerRequestId: 'request', content }),
+    () => true);
+  hub.accept(event(2, 'run.settled', { outcome: 'completed' }));
+  await nextTick();
+  assert.ok(frames.length > 1);
+  assert.equal(frames.at(-1).status, 'settled');
+  let restored = '';
+  for (const [index, frame] of frames.entries()) {
+    assert.equal(frame.sequence, index + 1);
+    assert.equal(frame.subscriptionId, subscriptionId);
+    if (!frame.items.length) continue;
+    const text = JSON.stringify({ sourceInstanceId: 'acinstance_' + 'c'.repeat(32), sourceSessionId: frame.sessionId,
+      sourceRunId: frame.runId, subscriptionId, sequence: frame.sequence, items: frame.items });
+    const deliveryId = sourceId + ':' + frame.sequence;
+    const { payload, tokens } = observationMail({ sourceId, deliveryId, text, budgetTokens: 512 });
+    assert.equal(payload.deliveryId, deliveryId);
+    assert.ok(tokens <= 512);
+    for (const item of JSON.parse(payload.text).items) {
+      assert.ok(item.text.isWellFormed());
+      assert.deepEqual(item.range, { unit: 'utf16', start: restored.length, end: restored.length + item.text.length });
+      restored += item.text;
+    }
+  }
+  assert.equal(restored, content);
 });
 
 test('first text, subsequent tools and next text are pushed as groups without duplicated draft bodies', async t => {

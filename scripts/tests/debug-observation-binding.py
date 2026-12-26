@@ -294,6 +294,17 @@ def check(root, stack):
     assert source.completed(sid) == run
     print(f'PASS {count} queued Unicode deliveries, exact UTF-16 ranges and no reverse wake', flush=True)
 
+    receiver = fixture.create_session(target.daemon, target.workspace)['sessionId']
+    source.server.answer = expected = '"\\' * 50 + '\x00' * 20
+    with source.paused_turn() as (sid, run):
+        route = bind(sid, run, receiver=receiver, budget=512)
+    receipt = settled(route, 'settled')
+    assert receipt['inputBudgetTokens'] == 512
+    assert target.completed(receiver) == receipt['lastRunId']
+    count = check_fragments(target, receipt, expected)
+    assert source.completed(sid) == run
+    print(f'PASS {count} escaped fragments at the minimum binding budget', flush=True)
+
     # A live route must not widen when the project's directories are edited.
     previous = len(target.provider.requests)
     moved, change_source = project_session(source)

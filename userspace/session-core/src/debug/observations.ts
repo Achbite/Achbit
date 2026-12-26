@@ -17,14 +17,21 @@ type Subscription = {
 type TaskRoute = { taskId: string; agentSessionId: string; parentRunId: string; childRunId?: string };
 const MAX_QUEUE_BYTES = 4 * 1024 * 1024;
 
-// A bound batch can wake a model. Fill its text allowance without splitting
-// surrogate pairs. Reserve six bytes for control escapes and lone surrogates.
+// The receiving Session embeds the bus envelope as a JSON string in model
+// input. Charge bound items for that second escaping pass, including IDs.
+function itemBytes(s: Subscription, item: Item): number {
+  const encoded = JSON.stringify(item);
+  return Buffer.byteLength(s.publicResultsOnly ? JSON.stringify(encoded) : encoded);
+}
+
+// Preserve surrogate pairs. A six-byte control escape needs another backslash
+// in the outer JSON string. Quotation marks and backslashes each escape twice.
 function boundTextEnd(text: string, start: number, available: number): number {
   let end = start;
   while (end < text.length) {
     const point = text.codePointAt(end)!;
-    const bytes = point < 0x20 || (point >= 0xd800 && point <= 0xdfff) ? 6
-      : point === 0x22 || point === 0x5c ? 2
+    const bytes = point < 0x20 || (point >= 0xd800 && point <= 0xdfff) ? 7
+      : point === 0x22 || point === 0x5c ? 4
       : point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
     if (bytes > available && end > start) break;
     available -= bytes;
@@ -249,15 +256,15 @@ export class DebugObservations implements SessionObservationSink {
     // The binding transports allowlisted results only. Never turn a large
     // public response into a private journal reference on the receiving Host.
     if (s.publicResultsOnly && item.kind !== 'text' && item.kind !== 'toolOutput') return;
-    let bytes = Buffer.byteLength(JSON.stringify(item));
+    let bytes = itemBytes(s, item);
     if (bytes > s.budget * 3 && (item.kind === 'text' || item.kind === 'toolOutput')) {
       const range = item.range as { unit: string; start: number; end: number };
       const content = item.kind === 'text' ? String(item.text) : item.bytes as number[];
-      // Use the largest offset for both endpoints. An escaped UTF-16 unit takes
-      // at most six JSON bytes, a byte in an output array at most four.
+      // Use the largest offset for both endpoints. Ordinary subscriptions
+      // need at most six bytes per UTF-16 unit or four per byte of tool output.
       const empty = { ...item, range: { ...range, start: range.end },
         ...(item.kind === 'text' ? { text: '' } : { bytes: [] }) };
-      const available = s.budget * 3 - Buffer.byteLength(JSON.stringify(empty));
+      const available = s.budget * 3 - itemBytes(s, empty);
       const chunkSize = Math.max(1, Math.floor(available / (item.kind === 'text' ? 6 : 4)));
       for (let offset = 0; offset < content.length;) {
         let end = s.publicResultsOnly && typeof content === 'string'
@@ -266,7 +273,7 @@ export class DebugObservations implements SessionObservationSink {
         const part = content.slice(offset, end);
         const fragment = { ...item, range: { unit: range.unit, start: range.start + offset, end: range.start + end },
           ...(item.kind === 'text' ? { text: part } : { bytes: part }) };
-        this.enqueue(s, fragment, Buffer.byteLength(JSON.stringify(fragment)));
+        this.enqueue(s, fragment, itemBytes(s, fragment));
         if (s.phase !== 'active') return;
         offset = end;
       }
