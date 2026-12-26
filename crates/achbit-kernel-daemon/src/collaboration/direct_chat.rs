@@ -189,8 +189,10 @@ pub(super) fn available(entry: &Value) -> bool {
         && probe["details"]["executable"] == entry["executable"]
 }
 
-const SUMMARY:&str="SELECT json_object('sessionId',d.session_id,'projectId',d.project,'registrationId',d.registration,
-    'registrationRevision',d.revision,'memberId',d.member,'name',d.name,'title',s.title)
+// The original project ID is provenance. Only the current catalog placement authorizes new input.
+const SUMMARY: &str = "SELECT json_object('sessionId',d.session_id,'projectId',d.project,'registrationId',d.registration,
+    'registrationRevision',d.revision,'memberId',d.member,'name',d.name,'title',s.title,
+    'detached',json(CASE WHEN s.project_id IS NULL THEN 'true' ELSE 'false' END))
     FROM direct_chat_sessions d JOIN session_catalog s ON s.session_id=d.session_id";
 
 fn summary(db: &Connection, session: &str) -> R<Value> {
@@ -247,11 +249,31 @@ fn prepare(db: &Connection, chats: &DirectChats, cmd: &Value) -> R<Receipt> {
         receipt.value = create(db, cmd)?;
         return Ok(receipt);
     }
-    if action == "direct.read" && cmd.get("projectId").is_some() {
-        fields(cmd, &["projectId"])?;
-        let rows=json_rows(db,&format!("{SUMMARY} WHERE s.project_id=?1 AND d.project=?1 ORDER BY s.updated_at DESC,d.session_id"),[id(cmd,"projectId")?])?;
-        receipt.value = json!({"sessions":rows});
-        return Ok(receipt);
+    if action == "direct.read" {
+        if cmd.get("sessionId").is_some() {
+            fields(cmd, &["sessionId", "beforeTurnId"])?;
+        } else {
+            let rows = if cmd.get("detached").is_some() {
+                fields(cmd, &["detached"])?;
+                if cmd["detached"] != true {
+                    return fail("Detached history requires detached=true");
+                }
+                json_rows(
+                    db,
+                    &format!("{SUMMARY} WHERE s.project_id IS NULL ORDER BY s.updated_at DESC,d.session_id"),
+                    [],
+                )?
+            } else {
+                fields(cmd, &["projectId"])?;
+                json_rows(
+                    db,
+                    &format!("{SUMMARY} WHERE s.project_id=?1 AND d.project=?1 ORDER BY s.updated_at DESC,d.session_id"),
+                    [id(cmd, "projectId")?],
+                )?
+            };
+            receipt.value = json!({"sessions":rows});
+            return Ok(receipt);
+        }
     }
     let session = id(cmd, "sessionId")?;
     let mut data = summary(db, session)?;
@@ -263,7 +285,6 @@ fn prepare(db: &Connection, chats: &DirectChats, cmd: &Value) -> R<Receipt> {
         }
     }
     if action == "direct.read" {
-        fields(cmd, &["sessionId", "beforeTurnId"])?;
         let before = if cmd.get("beforeTurnId").is_some() {
             db.query_row(
                 "SELECT sequence FROM direct_chat_turns WHERE session_id=? AND turn_id=?",
@@ -338,6 +359,9 @@ fn prepare(db: &Connection, chats: &DirectChats, cmd: &Value) -> R<Receipt> {
 }
 
 fn start(db: &Connection, chats: &DirectChats, data: &Value, request: &str, text: &str) -> R<Work> {
+    if data["detached"] != false {
+        return fail("The project was removed. This direct conversation is read-only.");
+    }
     let session = id(data, "sessionId")?;
     let project = id(data, "projectId")?;
     let key = id(data, "registrationId")?;

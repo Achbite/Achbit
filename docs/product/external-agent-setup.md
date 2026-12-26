@@ -30,6 +30,7 @@ In the CLI, supply `"nativeSandbox":"none"` explicitly only after that confirmat
 | --- | --- | --- |
 | Create a chat with an optional title | `direct create --input -` | `{"projectId":"PROJECT","registrationId":"PROGRAM","requestId":"new-1","nativeSandbox":"none","title":"Review"}` |
 | List a project's direct chats | `direct read --input -` | `{"projectId":"PROJECT"}` |
+| List chats from deleted projects | `direct read --input -` | `{"detached":true}` |
 | Send a message | `direct send --input -` | `{"sessionId":"SESSION","requestId":"send-1","text":"Review the README."}` |
 | Read one chat | `direct read --input -` | `{"sessionId":"SESSION"}` |
 | Read earlier turns | `direct read --input -` | `{"sessionId":"SESSION","beforeTurnId":"EARLIEST_TURN"}` |
@@ -38,6 +39,12 @@ In the CLI, supply `"nativeSandbox":"none"` explicitly only after that confirmat
 Use a fresh request ID for each create, send or stop. Reuse it only for an identical retry. Creation returns a `sessionId` and the registration ID and revision. A project read returns these details in `sessions`. Each turn runs the program once in the first project directory and sends only that turn's text. Achbit retains the history for reading. Create a new chat if the registration or workspace binding changes.
 
 Sending is asynchronous. Send and stop return `sessionId`, `turnId` and `status`. A stop request targets only the specified turn. Read the session to check the outcome. Each entry in `turns` includes the original text, status, answer, error and release state. The latest 20 turns appear in chronological order. When `hasEarlier` is true, pass the first turn's ID as `beforeTurnId` to read the previous page. If the status is `unknown`, check the same turn before sending anything again.
+
+#### After deleting a project
+
+Use **External chats from deleted projects** beside the **Projects** heading in the sidebar, even when the project list is empty. Open a chat to read earlier turns, refresh its status or stop its running turn. You cannot create chats here or send new messages. Recreating the project leaves these chats read-only.
+
+For the CLI, pass `{"detached":true}` alone. The original `projectId` in each result identifies where the chat came from. Use its `sessionId` to read the chat and the matching `turnId` to stop a running turn. Retrying an identical request can return its previous receipt without starting work again.
 
 ### Create and check a reusable template
 

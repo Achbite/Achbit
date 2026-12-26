@@ -264,4 +264,5 @@ async fn direct_chat_rejects_a_redirected_project_before_launch() {
     assert!(released);
 }
 
+mod detached;
 mod isolation;

@@ -114,6 +114,7 @@ fn check_fields(v: &Value, required: &[&str], optional: &[&str]) -> KernelClient
             }
             "name" | "title" | "text" => value.as_str().is_some_and(|s| !s.trim().is_empty()),
             "nativeSandbox" => value == "none",
+            "detached" => value.as_bool() == Some(true),
             "dependsOn" => value.as_array().is_some_and(|a| a.iter().all(identifier)),
             _ => identifier(value),
         };
@@ -134,6 +135,7 @@ impl CollaborationSetting {
                 &["title"],
             ),
             DirectSend => ("direct.send", &["sessionId", "requestId", "text"], &[]),
+            DirectRead if input.get("detached").is_some() => ("direct.read", &["detached"], &[]),
             DirectRead if input.get("projectId").is_some() => ("direct.read", &["projectId"], &[]),
             DirectRead => ("direct.read", &["sessionId"], &["beforeTurnId"]),
             DirectStop => ("direct.stop", &["sessionId", "requestId", "turnId"], &[]),
@@ -358,6 +360,7 @@ mod tests {
             ),
             (DirectRead, "direct.read", json!({"projectId":"p"})),
             (DirectRead, "direct.read", json!({"sessionId":"s"})),
+            (DirectRead, "direct.read", json!({"detached":true})),
             (
                 DirectStop,
                 "direct.stop",
@@ -418,6 +421,13 @@ mod tests {
             json!({"sessionId":"s","beforeTurnId":""}),
             json!({"projectId":"p","beforeTurnId":"earliest"}),
             json!({"beforeTurnId":"earliest"}),
+            json!({"detached":false}),
+            json!({"detached":null}),
+            json!({"detached":"true"}),
+            json!({"detached":1}),
+            json!({"detached":true,"sessionId":"s"}),
+            json!({"detached":true,"projectId":"p"}),
+            json!({"detached":true,"beforeTurnId":"earliest"}),
         ] {
             assert!(DirectRead.prepare(invalid).is_err());
         }
