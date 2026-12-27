@@ -78,6 +78,22 @@ test('the shipped frame bridge measures flow but does not mistake a viewport she
   const stable = messages.length; measured(); scheduled(); assert.equal(messages.length, stable);
   height = 75; measured(); scheduled(); assert.equal(messages.at(-1).useRoomHeight, false, 'a real content-height change is not pinned to the room');
   assert.equal(messages.at(-1).height, 75);
+
+  // A classic scrollbar wraps the last line. Fitting that line removes the gutter.
+  context.innerHeight = 500; root.clientWidth = 690; height = 524; measured(); scheduled();
+  assert.equal(messages.at(-1).height, 524);
+  const fitted = messages.length;
+  context.innerHeight = 524; root.clientWidth = 700; height = 500;
+  measured(); scheduled(); measured(); scheduled();
+  assert.equal(messages.length, fitted, 'do not alternate between the clipped and fitted sizes');
+  root.getBoundingClientRect = () => ({ width: 320 });
+  measured(); scheduled();
+  assert.deepEqual([messages.at(-1).preferredWidth, messages.at(-1).height], [320, 524], 'width changes still reach the host');
+  height = 548; measured(); scheduled();
+  assert.equal(messages.at(-1).height, 548);
+  assert.equal(messages.at(-1).useRoomHeight, false, 'growth after fitting is a content change, not a viewport echo');
+  height = 430; measured(); scheduled();
+  assert.equal(messages.at(-1).height, 430, 'shorter content can shrink the frame again');
 });
 
 test('inline geometry distinguishes natural, wrappable and viewport-relative widths without a resize loop', async t => {

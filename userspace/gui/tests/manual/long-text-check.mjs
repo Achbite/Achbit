@@ -5,6 +5,33 @@ export async function checkLongText(driver) {
   for (const language of ['zh-CN', 'en-US']) await checkReply(driver, language);
 }
 
+// Run in the archived document. A scrollbar can wrap one more line, resize the
+// frame and disappear again, so one complete-looking frame is insufficient.
+async function scoreLayouts() {
+  await document.fonts.ready;
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const root = document.documentElement;
+  const meter = document.querySelector('#states meter'), label = meter.closest('label');
+  const measure = el => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    const visible = el.checkVisibility({ checkOpacity: true }) && width > 0 && height > 0 && x >= -1 && y >= -1 &&
+      x + width <= root.clientWidth + 1 && y + height <= root.clientHeight + 1 &&
+      el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    return { x, y, width, height, visible };
+  };
+  const layouts = new Map();
+  for (let i = 0; i < 25; i++) {
+    await new Promise(requestAnimationFrame);
+    const layout = {
+      width: innerWidth, height: innerHeight, contentWidth: root.clientWidth,
+      overflowY: root.scrollHeight - root.clientHeight, scrollY,
+      label: measure(label), meter: measure(meter),
+    };
+    layouts.set(JSON.stringify(layout), layout);
+  }
+  return { layouts: [...layouts.values()], text: label.innerText, score: meter.value };
+}
+
 async function checkReply({ navigate, evaluate, until, frame, cmd, click, key, frameContent, record: snapshot }, language) {
   const record = (name, actual, pass) => snapshot(name + '-' + language, actual, pass);
   const answer = '[data-message-id="answer"] .conversation-markdown';
@@ -127,10 +154,37 @@ async function checkReply({ navigate, evaluate, until, frame, cmd, click, key, f
 
   await reveal('.interactive-preview--inline');
   const inside = (root, expression) => frameContent(root + ' iframe', expression);
+  const checkScore = async (root, state) => {
+    const scoreRow = await inside(root, `(${scoreLayouts})()`);
+    const { layouts, text, score } = scoreRow;
+    const { width, height, overflowY, scrollY, label, meter } = layouts[0];
+    if (state === 'expanded') {
+      // Expansion anchors the header. Scroll the transcript to read the score
+      // above the jump button without scrolling inside the preview.
+      const before = await inspect(md => md.closest('.local-agent__body').scrollTop);
+      await cmd('Input.dispatchMouseEvent', { type: 'mouseWheel', x: body.left + 12, y: body.top + 120,
+        deltaX: 0, deltaY: Math.round(height / 3) });
+      await until(`document.querySelector('.local-agent__body').scrollTop > ${before}`);
+      await frame();
+    }
+    // Check the host clip as well as the sandbox's own viewport.
+    const exposed = await evaluate(`(() => {
+      const iframe = document.querySelector('${root} iframe'), rect = iframe.getBoundingClientRect();
+      const row = ${JSON.stringify(label)};
+      const y = rect.top + (row.y + row.height - 1) * rect.height / ${height};
+      return iframe.clientWidth === ${width} && iframe.clientHeight === ${height} &&
+        [row.x + 1, row.x + row.width / 2, row.x + row.width - 1].every(x =>
+          document.elementFromPoint(rect.left + x * rect.width / ${width}, y) === iframe);
+    })()`);
+    await record('long-text-score-' + state, { ...scoreRow, exposed },
+      layouts.length === 1 && overflowY <= 1 && scrollY === 0 && label.visible && meter.visible && exposed &&
+      score === 86 && text.includes('评分') && text.includes('86 分'));
+  };
   const disclosure = root => inside(root, `[document.querySelector('#checklist').open, document.querySelector('#states').open]`);
   const headings = root => inside(root, `['checklist','states'].map(id => document.querySelector('#' + id + ' summary').innerText)`);
   assert.deepEqual(await disclosure(inline), [false, true]);
   assert.equal(await evaluate(`document.querySelector('${inline} iframe').sandbox.value`), 'allow-scripts');
+  await checkScore(inline, 'default');
   const summary = await inside(inline, `(() => {
     const r = document.querySelector('#checklist summary').getBoundingClientRect();
     return { x: (r.left + r.width / 2) / innerWidth, y: (r.top + r.height / 2) / innerHeight };
@@ -155,6 +209,7 @@ async function checkReply({ navigate, evaluate, until, frame, cmd, click, key, f
   await until(`document.querySelector('${inline} iframe').getBoundingClientRect().height > ${rect.height}`);
   assert.deepEqual(await disclosure(inline), [true, true]);
   await record('long-text-inline', { opened: true, reads: await evaluate('window.artifactOpening.reads') }, true);
+  await checkScore(inline, 'expanded');
   await evaluate(`document.querySelector('${expand}').focus()`);
   await key('Enter');
   await until(`document.querySelector('${reader}[data-preview-ready=true] iframe')`);
@@ -168,6 +223,7 @@ async function checkReply({ navigate, evaluate, until, frame, cmd, click, key, f
   await reveal('.interactive-preview--inline');
   const dark = await colors(inline), side = await colors(reader);
   await record('long-text-reader', { dark, side }, readable(dark) && readable(side) && dark.text !== light.text);
+  await checkScore(reader, 'sidebar');
   const table = '.conversation-table-scroll:has(th:nth-child(9))';
   // The preview retains its reading anchor until the next reader gesture.
   const previous = await inspect(md => md.closest('.local-agent__body').scrollTop);
