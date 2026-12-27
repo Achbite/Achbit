@@ -310,6 +310,55 @@ pub(crate) fn legacy_mcp_plugin_uri(server_id: &str) -> String {
     )
 }
 
+/// Change only the observed connection, preserving unknown fields and list order.
+pub(crate) fn change_server(settings: &Value, change: &Value) -> Result<String, McpRuntimeError> {
+    let invalid = || McpRuntimeError::new("invalid_user_settings", "Invalid MCP server change.");
+    // Both fields must be explicit. Null means create (expected) or remove (replacement).
+    let expected = change.get("expected").ok_or_else(invalid)?;
+    let replacement = change.get("replacement").ok_or_else(invalid)?;
+    let target = if expected.is_null() {
+        replacement
+    } else {
+        expected
+    };
+    let id = target["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(invalid)?;
+    if !replacement.is_null() {
+        let server = McpServerSetting::deserialize(replacement).map_err(|_| invalid())?;
+        if server.id != id {
+            return Err(invalid());
+        }
+    }
+    let mut servers: Vec<Value> = match settings.get("mcp.servers") {
+        Some(value) => serde_json::from_str(value.as_str().ok_or_else(invalid)?)
+            .map_err(|e| McpRuntimeError::new("mcp_config_invalid", e.to_string()))?,
+        None => vec![],
+    };
+    let mut matches = servers
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry["id"] == id);
+    match (matches.next(), matches.next()) {
+        (None, None) if expected.is_null() => servers.push(replacement.clone()),
+        (Some((index, current)), None) if current == expected => {
+            if replacement.is_null() {
+                servers.remove(index);
+            } else {
+                servers[index] = replacement.clone();
+            }
+        }
+        _ => {
+            return Err(McpRuntimeError::new(
+                "mcp_server_changed",
+                "The MCP connection changed.",
+            ))
+        }
+    }
+    Ok(Value::Array(servers).to_string())
+}
+
 fn configured_servers(settings: &Value) -> Result<Vec<McpServerSetting>, McpRuntimeError> {
     let encoded = settings
         .get("mcp.servers")

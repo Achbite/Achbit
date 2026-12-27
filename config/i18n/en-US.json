@@ -2700,6 +2700,7 @@
     "settings.plugins.update": "Updates",
     "settings.plugins.location": "Local location",
     "settings.plugins.copy": "Copy",
+    "settings.plugins.connectionChanged": "The MCP connection changed. Reopen it and review the current settings before retrying.",
     "settings.plugins.reload": "Reload",
     "settings.plugins.remove": "Remove",
     "settings.plugins.showcase": "Show component",

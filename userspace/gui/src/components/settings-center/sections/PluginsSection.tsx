@@ -2,6 +2,7 @@ import { useRemoteConnectionId } from '../../../state/appStatusStore';
 import { ConfirmRemoval } from '../ConfirmRemoval';
 import PluginMarketplace from './PluginMarketplace';
 import GitHubPluginAccount from './GitHubPluginAccount';
+import { patchMcpServer } from '../../../services/apiClient';
 import { manageLocalPlugin } from '../../../services/pluginManagement';
 import type { InstalledPluginIdentity } from '../../../services/pluginMarketplace';
 import { watchServicePlugins, type ServicePluginStatus } from '../../../services/servicePlugins';
@@ -82,7 +83,7 @@ export default function PluginsSection({ active = true, view, setView }: { activ
   const [busy, setBusy] = useState(false),
     [revision, setRevision] = useState(0);
   const [manageTarget, setManageTarget] = useState<InstalledPluginIdentity | null>(null);
-  const [expanded, setExpanded] = useState<string | null>(null),
+  const [expanded, setExpandedId] = useState<string | null>(null),
     [choosing, setChoosing] = useState(false);
   const [candidate, setCandidate] = useState<LocalPluginInspection | null>(null);
   const connectionId = useRemoteConnectionId();
@@ -101,6 +102,18 @@ export default function PluginsSection({ active = true, view, setView }: { activ
   }, [candidate, busy]);
   const [manualPath, setManualPath] = useState('');
   const [connection, setConnection] = useState<Source | null>(null);
+  const [edit, setEdit] = useState<{ item: Item; draft: Source } | null>(null);
+  const clearItemError = (id: string) => setItemErrors(old => {
+    if (!old[id]) return old;
+    const next = { ...old };
+    delete next[id];
+    return next;
+  });
+  const setExpanded = (id: string | null) => {
+    if (edit) clearItemError(edit.item.id);
+    setEdit(null);
+    setExpandedId(id);
+  };
   const config = useMemo(() => {
     try {
       return { ui: sourceList(settings['workbench.uiPlugins']), error: null };
@@ -185,6 +198,12 @@ export default function PluginsSection({ active = true, view, setView }: { activ
         source,
       };
     });
+  // A settings event can change or remove the connection while its draft is open.
+  if (edit) {
+    const index = items.findIndex(item => item.id === edit.item.id);
+    if (index < 0) items.push(edit.item);
+    else items[index] = edit.item;
+  }
   for (const source of config.ui) {
     const path = source.path ?? '',
       entry = ui.entries.find((item) => item.path === path),
@@ -264,20 +283,34 @@ export default function PluginsSection({ active = true, view, setView }: { activ
     setRevision(value => value + 1);
     void useLocalAgentStore.getState().refreshPluginCatalog();
   };
+  const changeConnection = async (expected: Source | null, replacement: Source | null) => {
+    const result = await patchMcpServer(expected, replacement);
+    if (result.error === 'mcp_server_changed') {
+      await refreshInstallation();
+      throw new Error(t(language, 'settings.plugins.connectionChanged'));
+    }
+    if (!result.ok) throw new Error(result.message ?? t(language, 'settings.plugins.notSaved'));
+  };
   const save = async (item: Item, enabled: boolean, remove = false, replacement?: Source) => {
     setBusy(true);
-    setItemErrors((old) => {
-      const next = { ...old };
-      delete next[item.id];
-      return next;
-    });
+    clearItemError(item.id);
     try {
-      if (item.managementTarget && !replacement) {
-        await manageLocalPlugin(remove ? 'remove' : enabled ? 'enable' : 'disable', item.managementTarget);
-        await useSettingsStore.getState().loadUserSettings();
-        if (remove) setExpanded(null);
-        setRevision(value => value + 1);
-        void useLocalAgentStore.getState().refreshPluginCatalog();
+      if (item.key === 'mcp.servers' || item.managementTarget) {
+        if (item.managementTarget) {
+          await manageLocalPlugin(remove ? 'remove' : enabled ? 'enable' : 'disable', item.managementTarget);
+        } else {
+          if (!item.source) throw new Error(t(language, 'settings.plugins.connectionChanged'));
+          const next = remove ? null : replacement ?? { ...item.source, enabled };
+          await changeConnection(item.source, next);
+          setEdit(current => {
+            if (current?.item !== item) return current;
+            if (replacement || !next) return null;
+            // A successful toggle updates only the switch, leaving typed fields unsaved.
+            return { item: { ...item, source: next, enabled }, draft: { ...current.draft, enabled } };
+          });
+        }
+        if (remove) setExpandedId(current => current === item.id ? null : current);
+        await refreshInstallation();
         return;
       }
       const current = useSettingsStore.getState().effectiveSettings[item.key];
@@ -296,7 +329,7 @@ export default function PluginsSection({ active = true, view, setView }: { activ
         value = remove
           ? list.filter((source) => !matches(source))
           : list.map((source) =>
-              matches(source) ? { ...(replacement ?? source), enabled } : source,
+              matches(source) ? { ...source, enabled } : source,
             );
       }
       if (!(await patch(item.key, JSON.stringify(value))))
@@ -346,13 +379,10 @@ export default function PluginsSection({ active = true, view, setView }: { activ
     setBusy(true);
     setError(null);
     try {
-      const list = sourceList(useSettingsStore.getState().effectiveSettings['mcp.servers']);
       const entry = { ...source, id: crypto.randomUUID(), transport: 'stdio', enabled: true };
-      if (!(await patch('mcp.servers', JSON.stringify([...list, entry]))))
-        throw new Error(useSettingsStore.getState().errorMessage ?? t(language, 'settings.plugins.notSaved'));
+      await changeConnection(null, entry);
       setConnection(null);
-      setRevision((value) => value + 1);
-      void useLocalAgentStore.getState().refreshPluginCatalog();
+      await refreshInstallation();
     } catch (reason) {
       setError(errorText(reason));
     } finally {
@@ -514,6 +544,8 @@ export default function PluginsSection({ active = true, view, setView }: { activ
                 {item.key === 'mcp.servers' && item.source && (
                   <PluginConnectionForm
                     source={item.source}
+                    draft={edit?.draft ?? item.source}
+                    setDraft={draft => setEdit(JSON.stringify(draft) === JSON.stringify(item.source) ? null : { item, draft })}
                     busy={busy}
                     save={(source) => void save(item, item.enabled, false, source)}
                   />
@@ -535,7 +567,8 @@ export default function PluginsSection({ active = true, view, setView }: { activ
                     </button>
                   )}
                   {item.key !== 'plugins.disabled' && (
-                    <ConfirmRemoval language={language} label={t(language,'settings.plugins.remove')} name={item.name}
+                    <ConfirmRemoval key={item.key === 'mcp.servers' ? JSON.stringify(item.source) : undefined}
+                      language={language} label={t(language,'settings.plugins.remove')} name={item.name}
                       disabled={busy} remove={()=>save(item,false,true)}/>
                   )}
                 </div>
@@ -579,10 +612,10 @@ export default function PluginsSection({ active = true, view, setView }: { activ
         {connection ? (
           <>
             <PluginConnectionForm
-              source={connection}
+              draft={connection}
+              setDraft={setConnection}
               busy={busy}
               save={(source) => void addConnection(source)}
-              adding
             />
             <button className="settings-button" disabled={busy} onClick={() => setConnection(null)}>
               {t(language, 'settings.plugins.cancel')}
@@ -647,18 +680,20 @@ export default function PluginsSection({ active = true, view, setView }: { activ
 }
 function PluginConnectionForm({
   source,
+  draft,
+  setDraft,
   busy,
   save,
-  adding = false,
 }: {
-  source: Source;
+  source?: Source;
+  draft: Source;
+  setDraft(source: Source): void;
   busy: boolean;
   save(source: Source): void;
-  adding?: boolean;
 }) {
   const language = useUiLanguage();
-  const [draft, setDraft] = useState(source);
-  useInterfaceReloadGuard(JSON.stringify(draft) !== JSON.stringify(source), draft.name?.trim() || t(language, 'settings.plugins.addConnection'), busy);
+  const dirty = source ? draft !== source : Object.values(draft).some(Boolean);
+  useInterfaceReloadGuard(dirty, draft.name?.trim() || t(language, 'settings.plugins.addConnection'), busy);
   return (
     <form
       className="plugin-connection"
@@ -671,6 +706,7 @@ function PluginConnectionForm({
         <label key={key}>
           {key === 'name' ? t(language, 'settings.plugins.name') : key === 'command' ? t(language, 'settings.plugins.command') : t(language, 'settings.plugins.args')}
           <input
+            readOnly={busy}
             required={key !== 'args'}
             value={draft[key] ?? ''}
             onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
@@ -680,6 +716,7 @@ function PluginConnectionForm({
       <label>
         {t(language, 'settings.plugins.capabilities')}
         <textarea
+          readOnly={busy}
           value={draft.description ?? ''}
           placeholder={t(language, 'settings.plugins.capabilitiesPlaceholder')}
           onChange={(event) => setDraft({ ...draft, description: event.target.value })}
@@ -691,10 +728,10 @@ function PluginConnectionForm({
           busy ||
           !draft.name?.trim() ||
           !draft.command?.trim() ||
-          (!adding && JSON.stringify(source) === JSON.stringify(draft))
+          !dirty
         }
       >
-        {adding ? t(language, 'settings.plugins.connect') : t(language, 'settings.plugins.save')}
+        {t(language, source ? 'settings.plugins.save' : 'settings.plugins.connect')}
       </button>
     </form>
   );

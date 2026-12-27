@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 pub(crate) use sources::quoted_path_arg;
 use sources::validate_server;
 pub(crate) use sources::{
-    available_server_sources, legacy_mcp_plugin_uri, mcp_plugin_uri, McpServerSource,
+    available_server_sources, change_server, legacy_mcp_plugin_uri, mcp_plugin_uri, McpServerSource,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

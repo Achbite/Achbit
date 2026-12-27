@@ -175,6 +175,13 @@ export function patchUserSettings(
   return sendJson(`${API_BASE}/user-settings`, 'PATCH', { patches, expectedProjectEnvironments });
 }
 
+export function patchMcpServer(
+  expected: Record<string, unknown> | null,
+  replacement: Record<string, unknown> | null,
+): Promise<ApiResponse<PatchUserSettingsResult>> {
+  return sendJson(`${API_BASE}/user-settings`, 'PATCH', { mcpServerChange: { expected, replacement } });
+}
+
 export function getLlmProfiles(): Promise<ApiResponse<LlmProfilesResult>> {
   return getJson(`${API_BASE}/llm/profiles`);
 }
