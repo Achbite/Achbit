@@ -183,10 +183,11 @@ label.local-agent__permission-row:is(:hover, :focus-within) { background: var(--
 /* Textarea and decision cards have a 15px inset and a 1px border. Share
    their text edge with the transcript, or their outer edge in narrow panes. */
 .local-agent--workbench:not(.local-agent--reading) {
-  --reading-column: min(748px, 100% - 64px);
+  --reading-inset: 32px;
+  --reading-column: min(748px, 100% - 2 * var(--reading-inset));
   --composer-outset: 16px;
   @container reader-row (max-width: 672px) {
-    --reading-column: calc(100% - 28px);
+    --reading-inset: 14px;
     --composer-outset: 0px;
   }
   & .local-agent__transcript { width: var(--reading-column); }
@@ -207,8 +208,7 @@ label.local-agent__permission-row:is(:hover, :focus-within) { background: var(--
   position: absolute;
   z-index: 4;
   bottom: 10px;
-  left: 50%;
-  transform: translateX(-50%);
+  right: 3px;
   display: grid;
   width: 34px;
   height: 34px;
@@ -224,7 +224,26 @@ label.local-agent__permission-row:is(:hover, :focus-within) { background: var(--
 }
 
 /* The same viewport action joins the available editor accessories without adding an editor row. */
-.conversation-change-dock > .local-agent__jump-latest { position: static; transform: none; flex: none; order: -1; }
+.conversation-change-dock:has(> .local-agent__jump-latest)::before {
+  content: '';
+  order: -1;
+  flex: 0 1 34px;
+  margin-right: auto;
+}
+.conversation-change-dock > .local-agent__jump-latest {
+  position: relative;
+  right: calc(3px - (var(--accessory-pane-width, 100%) - 100%) / 2);
+  bottom: auto;
+  flex: none;
+  order: 1;
+  margin-left: auto;
+}
+
+/* Keep a moving pet clear of the button without moving the draft or its other actions. */
+.local-agent__chat-surface .composer-pet {
+  width: min(100%, (var(--accessory-pane-width, 200%) + 100%) / 2 - 41px);
+  margin-left: 0;
+}
 
 .local-agent__jump-latest:hover {
   background: var(--ac-surface-hover) !important;

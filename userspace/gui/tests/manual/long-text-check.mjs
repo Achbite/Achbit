@@ -158,17 +158,8 @@ async function checkReply({ navigate, evaluate, until, frame, cmd, click, key, f
     const scoreRow = await inside(root, `(${scoreLayouts})()`);
     const { layouts, text, score } = scoreRow;
     const { width, height, overflowY, scrollY, label, meter } = layouts[0];
-    if (state === 'expanded') {
-      // Expansion anchors the header. Scroll the transcript to read the score
-      // above the jump button without scrolling inside the preview.
-      const before = await inspect(md => md.closest('.local-agent__body').scrollTop);
-      await cmd('Input.dispatchMouseEvent', { type: 'mouseWheel', x: body.left + 12, y: body.top + 120,
-        deltaX: 0, deltaY: Math.round(height / 3) });
-      await until(`document.querySelector('.local-agent__body').scrollTop > ${before}`);
-      await frame();
-    }
     // Check the host clip as well as the sandbox's own viewport.
-    const exposed = await evaluate(`(() => {
+    const exposed = () => evaluate(`(() => {
       const iframe = document.querySelector('${root} iframe'), rect = iframe.getBoundingClientRect();
       const row = ${JSON.stringify(label)};
       const y = rect.top + (row.y + row.height - 1) * rect.height / ${height};
@@ -176,8 +167,30 @@ async function checkReply({ navigate, evaluate, until, frame, cmd, click, key, f
         [row.x + 1, row.x + row.width / 2, row.x + row.width - 1].every(x =>
           document.elementFromPoint(rect.left + x * rect.width / ${width}, y) === iframe);
     })()`);
-    await record('long-text-score-' + state, { ...scoreRow, exposed },
-      layouts.length === 1 && overflowY <= 1 && scrollY === 0 && label.visible && meter.visible && exposed &&
+    if (state !== 'default') {
+      // Inspect the original position, before a wheel gesture can hide a covered score.
+      const jump = await inspect(md => {
+        const button = document.querySelector('.local-agent__jump-latest');
+        const box = button.getBoundingClientRect(), pane = md.closest('.local-agent__body').getBoundingClientRect();
+        return { left: box.left, right: box.right, edge: pane.right, text: md.getBoundingClientRect().right,
+          preview: md.querySelector('iframe').getBoundingClientRect().right,
+          hit: button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)) };
+      });
+      const scoreVisible = await exposed();
+      await record('long-text-jump-' + state, { jump, scoreVisible },
+        scoreVisible && jump.hit && jump.right <= jump.edge && jump.left >= Math.max(jump.text, jump.preview));
+    }
+    if (state === 'expanded') {
+      // The transcript still scrolls independently of the preview.
+      const before = await inspect(md => md.closest('.local-agent__body').scrollTop);
+      await cmd('Input.dispatchMouseEvent', { type: 'mouseWheel', x: body.left + 12, y: body.top + 120,
+        deltaX: 0, deltaY: Math.round(height / 3) });
+      await until(`document.querySelector('.local-agent__body').scrollTop > ${before}`);
+      await frame();
+    }
+    const visible = await exposed();
+    await record('long-text-score-' + state, { ...scoreRow, exposed: visible },
+      layouts.length === 1 && overflowY <= 1 && scrollY === 0 && label.visible && meter.visible && visible &&
       score === 86 && text.includes('评分') && text.includes('86 分'));
   };
   const disclosure = root => inside(root, `[document.querySelector('#checklist').open, document.querySelector('#states').open]`);

@@ -82,6 +82,14 @@ export async function checkAnsweredMemberReading({navigate,evaluate,cmd,until,cl
   await cmd('Input.dispatchMouseEvent',{type:'mouseWheel',x:scrollPoint.x,y:scrollPoint.y+100,deltaY:-420,deltaX:0});
   await until(exists('.project-member-page .local-agent__jump-latest'));
   await frame();
+  const jump=await evaluate(`(() => {
+    const button=document.querySelector('.project-member-page .local-agent__jump-latest');
+    const box=button.getBoundingClientRect(), pane=${body};
+    return {left:box.left,right:box.right,edge:pane.getBoundingClientRect().right,
+      content:pane.querySelector('.agent-tasks__transcript').getBoundingClientRect().right,
+      hit:button.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2))};
+  })()`);
+  await record('member-jump-clearance',jump,jump.hit && jump.left>=jump.content && jump.right<=jump.edge);
   const readingTop=await evaluate(body+'.scrollTop');
   await evaluate('window.echoFixture.advanceMember()');await until(exists('[data-source-item="comment-1"]'));await frame();
   assert.ok(Math.abs(await evaluate(body+'.scrollTop')-readingTop)<=2,'new output preserves the reading position');

@@ -4,6 +4,7 @@ export function observeComposerAccessories(dock: HTMLElement, attach?: (dock: HT
   const shell = dock.parentElement!;
   let attached = false, lift = 0;
   let observed = new Set<Element>();
+  let viewport: Element | null = null;
   const put = (key: string, px: number) => {
     const value = `${Math.max(0, Math.ceil(px))}px`;
     if (dock.style.getPropertyValue(key) !== value) dock.style.setProperty(key, value);
@@ -15,6 +16,12 @@ export function observeComposerAccessories(dock: HTMLElement, attach?: (dock: HT
     if (live !== attached) { attached = live; attach?.(live ? dock : null); }
     if (!live || !bounds.width) return;
     const scale = shell.offsetWidth ? shell.getBoundingClientRect().width / shell.offsetWidth : 1;
+    // The centered dock can be narrower than its pane. Use the pane's right
+    // gutter for the jump, including when only the Reader divider moves.
+    if (viewport) {
+      const width = viewport.clientWidth + 'px';
+      if (shell.style.getPropertyValue('--accessory-pane-width') !== width) shell.style.setProperty('--accessory-pane-width', width);
+    }
     const controls = [...dock.children].map(el => el.getBoundingClientRect()).filter(r => r.width && r.height);
     const obstacles = [...shell.querySelectorAll('.composer-pet[data-positioned] :is(.composer-pet__view,.composer-pet__zzz,.composer-pet__ball:not([hidden]))')]
       .map(el => el.getBoundingClientRect()).filter(r => r.width && r.height);
@@ -55,7 +62,7 @@ export function observeComposerAccessories(dock: HTMLElement, attach?: (dock: HT
       pet.disconnect(); rail = nextRail;
       if (rail) pet.observe(rail, { subtree: true, attributes: true, attributeFilter: ['style','hidden','data-positioned'], childList: true });
     }
-    const viewport = shell.closest('.local-agent')?.querySelector('.local-agent__viewport');
+    viewport = shell.closest('.local-agent')?.querySelector('.local-agent__viewport') ?? null;
     const next = new Set<Element>([shell, dock, ...dock.children, ...(viewport ? [viewport] : [])]);
     for (const node of observed) if (!next.has(node)) resize.unobserve(node);
     for (const node of next) if (!observed.has(node)) resize.observe(node);

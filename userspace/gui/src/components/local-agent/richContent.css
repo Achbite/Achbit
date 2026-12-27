@@ -123,7 +123,7 @@
     width: max-content;
     &.conversation-table { width: min-content; }
     min-width: 100%;
-    max-width: min(1080px, calc(100cqi - 48px));
+    max-width: min(1080px, calc(100cqi - 2 * var(--conversation-gutter, 24px)));
     position: relative;
     left: 50%;
     transform: translateX(-50%);

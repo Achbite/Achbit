@@ -144,6 +144,7 @@
 }
 
 .local-agent__viewport {
+  --conversation-gutter: 40px;
   position: relative;
   min-width: 0;
   min-height: 0;

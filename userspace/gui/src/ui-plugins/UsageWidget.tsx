@@ -14,12 +14,19 @@ export function usageRevision(history: ReadonlyArray<{ providerCallCount: number
 }
 
 // The summary needs 182px plus the 16px inset and an 8px gap to the input.
-export function usageWidgetLayout(pane: Pick<DOMRect, 'right' | 'height'>, composer?: Pick<DOMRect, 'right' | 'height'>) {
+export function usageWidgetLayout(
+  pane: Pick<DOMRect, 'right' | 'height'>,
+  composer?: Pick<DOMRect, 'right' | 'height' | 'top'>,
+  accessories?: Pick<DOMRect, 'top' | 'height'>,
+) {
   const room = composer?.height ? pane.right - composer.right - 24 : Infinity;
   const compact = room < 182;
+  // The jump button normally floats above the editor. Decision cards already
+  // include the accessory row in the editor's height.
+  const overhang = composer && accessories?.height ? Math.max(0, composer.top - accessories.top) : 0;
   return {
     compact,
-    height: compact && composer ? Math.max(0, pane.height - composer.height - 8) : pane.height,
+    height: compact && composer ? Math.max(0, pane.height - composer.height - overhang - 8) : pane.height,
     summaryWidth: compact ? 320 : Math.min(320, Math.floor(room)),
   };
 }
@@ -52,11 +59,13 @@ export function UsageWidget({ readerLayout, hidden, onSettings }: {
     if (!element || !page) return;
     const target = readerLayout.visible ? readerLayout.conversationBounds : page;
     if (!target) return;
-    const composer = page.querySelector<HTMLElement>('.local-agent--workbench .local-agent__composer-shell');
+    const surface = readerLayout.conversationBounds?.parentElement ?? page;
+    const composer = surface.querySelector<HTMLElement>('.local-agent--workbench .local-agent__composer-shell');
+    const dock = composer?.querySelector('.conversation-change-dock');
     const align = () => {
       const pageRect = page.getBoundingClientRect();
       const rect = target.getBoundingClientRect();
-      const fit = usageWidgetLayout(rect, composer?.getBoundingClientRect());
+      const fit = usageWidgetLayout(rect, composer?.getBoundingClientRect(), dock?.getBoundingClientRect());
       setCompact(fit.compact);
       element.style.setProperty('--ac-usage-summary-room', fit.summaryWidth + 'px');
       Object.assign(element.style, {
@@ -68,8 +77,14 @@ export function UsageWidget({ readerLayout, hidden, onSettings }: {
     const observer = new ResizeObserver(align);
     observer.observe(page);
     if (composer) observer.observe(composer);
+    // A moving pet can translate the dock without resizing it.
+    const movement = new MutationObserver(align);
+    if (dock) {
+      observer.observe(dock);
+      movement.observe(dock, { attributes: true, attributeFilter: ['style'] });
+    }
     if (target !== page) observer.observe(target);
-    return () => observer.disconnect();
+    return () => { observer.disconnect(); movement.disconnect(); };
   }, [enabled, hidden, readerLayout.visible, readerLayout.conversationBounds]);
   const temporaryDock = readerLayout.visible || compact;
   const concealed = hidden || (readerLayout.visible && readerLayout.expanded);

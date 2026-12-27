@@ -20,6 +20,13 @@ test('usage disclosure fits beside the composer or temporarily docks above it', 
   assert.equal(tight.compact, true);
   assert.ok(tight.height <= 839 - 156);
   assert.equal(usageWidgetLayout(pane, { right: 724, height: 321 }).height, tight.height - 165);
+  const composer = { right: 724, top: 683, height: 156 };
+  const floating = usageWidgetLayout(pane, composer, { top: 637, height: 46 });
+  assert.equal(floating.height, tight.height - 46, 'keep the usage handle above the floating jump button');
+  assert.equal(usageWidgetLayout(pane, composer, { top: 595, height: 46 }).height, floating.height - 42,
+    'a pet can lift the dock without changing its height');
+  assert.equal(usageWidgetLayout(pane, composer, { top: 688, height: 46 }).height, tight.height,
+    'accessories already inside the editor need no extra clearance');
   const roomy = usageWidgetLayout(pane, { right: 460, height: 156 });
   assert.equal(roomy.compact, false);
   assert.equal(roomy.height, pane.height);

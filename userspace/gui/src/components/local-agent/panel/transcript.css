@@ -11,6 +11,15 @@
   margin-inline: auto;
 }
 
+/* A stable 40px gutter fits the 34px jump button without rewrapping history
+   when it appears. Keep the normal centered column wherever it already fits. */
+@container conversation (width < 828px) {
+  .local-agent__viewport .local-agent__body > .local-agent__transcript {
+    max-width: min(748px, 100% - var(--reading-inset, 20px) - var(--conversation-gutter));
+    margin-right: var(--conversation-gutter);
+  }
+}
+
 .local-agent__empty {
   display: grid;
   min-height: 120px;

@@ -16,4 +16,4 @@
   overflow: auto;
 }
 .registration-removal-reader { display: grid; background: var(--ac-surface); border-radius: var(--ac-radius-outer); }
-.registration-removal-reader .project-member-page { position: static; min-height: 12rem; max-height: 78vh; }
+.registration-removal-reader .project-member-page { min-height: 12rem; max-height: 78vh; }
