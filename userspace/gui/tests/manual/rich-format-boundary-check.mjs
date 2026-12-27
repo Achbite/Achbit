@@ -1,6 +1,30 @@
 // Real built-in renderer inside a narrow pane of a desktop viewport, not a CSS rule check.
 export async function checkRichFormatBoundaries({ navigate, evaluate, cmd, until, frame, record }) {
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1200, height: 820, deviceScaleFactor: 1, mobile: false });
+  await navigate('content-image-export', { readingTables: '1' });
+  await until(`document.querySelectorAll('#reading-tables table').length===2`);
+  for (const width of [820, 390]) {
+    await evaluate(`document.querySelector('#reading-tables').style.width='${width}px'`);
+    await frame();
+    const data = await evaluate(`(() => {
+      const pane=document.querySelector('#reading-tables'), [short,wide]=pane.querySelectorAll('.conversation-table-scroll');
+      const lines=cell=>{const range=document.createRange();range.selectNodeContents(cell);return range.getClientRects().length};
+      const flat=[...pane.querySelectorAll('table,th,td')].every(el=>{
+        const s=getComputedStyle(el);
+        return s.borderTopWidth==='0px' && s.borderLeftWidth==='0px' && s.borderRightWidth==='0px'
+          && s.borderBottomWidth===(el.matches('th,tbody tr:not(:last-child) td')?'1px':'0px');
+      });
+      return { width:pane.clientWidth, overflow:pane.scrollWidth-pane.clientWidth,
+        short:short.scrollWidth-short.clientWidth, wide:wide.scrollWidth-wide.clientWidth,
+        header:wide.querySelector('th').textContent, headings:[...pane.querySelectorAll('th')].map(lines),
+        result:lines(short.querySelector('td:last-child')), alignment:getComputedStyle(wide.querySelector('td:nth-child(3)')).textAlign,
+        trailing:wide.querySelector('tbody tr:last-child td:last-child').innerText, flat };
+    })()`);
+    await record('reading-tables-'+width,data,data.width===width && !data.overflow && data.flat && data.short===0
+      && data.headings.length===7 && data.headings.every(n=>n===1) && data.header==='退房原因分类'
+      && data.alignment==='right' && data.trailing==='需要进一步确认。'
+      && (width===820 ? data.wide===0 && data.result===1 : data.wide>0));
+  }
   await navigate('content-image-export', { boundaries: '1' });
   await until('document.querySelector("#rich-boundary .katex annotation") && document.querySelector("#rich-boundary tbody td")');
   await evaluate('document.fonts.ready.then(() => true)'); await frame();
@@ -164,7 +188,7 @@ export async function checkRichFormatBoundaries({ navigate, evaluate, cmd, until
       })()`);
       await record('chat-code-spacing-' + platform.split(' ')[0], layout, Math.abs(layout.above - .35) < .01
         && Math.abs(layout.below - .35) < .01 && Math.abs(layout.outside - .8) < .01 && layout.clear
-        && layout.weight === '400' && layout.emphasis === '600' && Math.abs(layout.code - .92) < .01
+        && layout.weight === '400' && layout.emphasis === '500' && Math.abs(layout.code - .92) < .01
         && Math.abs(layout.radius - .44) < .01 && Math.abs(layout.padding - .4) < .01
         && layout.vertical === '0px' && layout.background === replies.background);
     }

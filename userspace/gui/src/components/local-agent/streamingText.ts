@@ -1,4 +1,6 @@
 const REVEAL_WINDOW_MS = 120;
+const FRAME_INTERVAL_MS = 30;
+const PHRASE_LENGTH = 12;
 const graphemes = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
 
 /** Keep the visible frontier on whole graphemes and nearby word boundaries.
@@ -22,6 +24,7 @@ export class StreamingTextBuffer {
   private source: string;
   private length: number;
   private deadline = 0;
+  private pacing = false;
   private lastFrame = 0;
 
   constructor(text = '') {
@@ -41,6 +44,7 @@ export class StreamingTextBuffer {
       return;
     }
     if (this.complete) {
+      this.pacing = false;
       this.deadline = now + REVEAL_WINDOW_MS;
       this.lastFrame = now;
     }
@@ -49,17 +53,19 @@ export class StreamingTextBuffer {
 
   advance(now: number): string {
     if (this.complete || now <= this.lastFrame) return this.text;
-    // Publish small deltas together. Do not turn an already received phrase
-    // into a sequence of single-character frames. Never move the deadline.
     const remaining = this.source.length - this.length;
-    if (remaining <= 120) {
-      if (remaining < 8 && now < Math.min(this.lastFrame + 48, this.deadline)
-        && !/[。！？.!?\n]$/u.test(this.source)) return this.text;
+    // Short phrases appear together. Once a burst starts, keep its last few
+    // words on the same clock instead of dumping the tail in one frame.
+    if (remaining > PHRASE_LENGTH) this.pacing = true;
+    if (!this.pacing) {
+      if (remaining < 8 && now - this.lastFrame < 48 && !/[。！？.!?\n]$/u.test(this.source)) return this.text;
       this.length = this.source.length;
       return this.text;
     }
-    const fraction = now >= this.deadline ? 1 : (now - this.lastFrame) / (this.deadline - this.lastFrame);
-    const wanted = this.length + Math.max(8, Math.ceil(remaining * fraction));
+    const elapsed = now - this.lastFrame;
+    if (now < this.deadline && remaining <= 120 && elapsed < FRAME_INTERVAL_MS) return this.text;
+    const fraction = now >= this.deadline ? 1 : elapsed / (this.deadline - this.lastFrame);
+    const wanted = this.length + Math.max(2, Math.ceil(remaining * fraction));
     this.length = readableBoundary(this.source, this.length, wanted);
     // Keep UTF-16 surrogate pairs intact while revealing Unicode text.
     const previous = this.source.charCodeAt(this.length - 1);

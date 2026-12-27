@@ -62,6 +62,20 @@ function Fixture() {
       </RichContentScope.Provider>
     </main></>;
 }
+function ReadingTableFixture() {
+  const sample = [
+    '| 检查项目 | 实际结果 |', '|---|---|', '| 文件预览 | 显示完整路径并保留当前阅读位置 |', '| 键盘导航 | 首次移动即可看到焦点 |', '',
+    '| 退房原因分类 | 编号 | 占比 | 状态 | 原因说明 |', '|---|---|---:|---|---|',
+    '| 行程变更 | `R-103` | 52% | 已确认 | 出发时间调整后无法按原计划到店，用户希望更换入住日期。 |',
+    '| 其他 | `R-204` | 48% | 待处理 | 需要进一步确认。 |',
+  ].join('\n');
+  return <main id="reading-tables" className="local-agent--workbench">
+    <div className="local-agent__transcript"><article className="local-agent__message local-agent__message--assistant">
+      <MarkdownContent>{sample}</MarkdownContent>
+    </article></div>
+  </main>;
+}
+
 function BoundaryFixture() {
   const source = ['Before $\\mathrm{' + 'Q'.repeat(460) + '}$ **END**.', '',
     '| 1 | 2 | 3 | 4 | 5 | 6 |', '|---|---|---|---|---|---|', '| ' + 'Z'.repeat(1024) + ' | B | C | D | E | LAST |'].join('\n');
@@ -114,6 +128,7 @@ function ReplyFixture({stress}: {stress: boolean}) {
 }
 const params = new URLSearchParams(location.search);
 createRoot(document.getElementById('root')!).render(params.has('wide') ? <section id="table"><MarkdownContent>{wideTable()}</MarkdownContent></section>
+  : params.has('readingTables') ? <ReadingTableFixture />
   : params.has('boundaries') ? <BoundaryFixture />
   : params.has('replies') ? <ReplyFixture stress={params.get('replies') === 'stress'}/> : <Fixture />);
 

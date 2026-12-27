@@ -267,6 +267,23 @@ test('small deltas coalesce without simulating keystrokes or delaying a whole ph
   assert.equal(buffer.complete, true);
 });
 
+test('medium bursts advance evenly across frames without dumping their tail or extending the window', async t => {
+  const { StreamingTextBuffer } = await loadGuiModule(t, '/src/components/local-agent/streamingText.ts');
+  const buffer = new StreamingTextBuffer('已收到');
+  const text = buffer.text + '均匀展示接下来的一段文字'.repeat(5);
+  buffer.update(text, 0);
+  const lengths = [30, 60, 90, 120].map(now => buffer.advance(now).length - 3);
+  assert.deepEqual(lengths, [15, 30, 45, 60]);
+  assert.equal(buffer.text, text);
+
+  buffer.update(text + '新'.repeat(48), 140);
+  assert.equal(buffer.advance(170), text + '新'.repeat(12));
+  buffer.update(text + '新'.repeat(60), 180);
+  assert.equal(buffer.advance(200), text + '新'.repeat(28));
+  assert.equal(buffer.advance(260), text + '新'.repeat(60));
+  assert.ok(buffer.complete);
+});
+
 test('streamed text advances between snapshots and catches up without a character-rate backlog', async (t) => {
   const { StreamingTextBuffer } = await loadGuiModule(t, '/src/components/local-agent/streamingText.ts');
   const buffer = new StreamingTextBuffer();

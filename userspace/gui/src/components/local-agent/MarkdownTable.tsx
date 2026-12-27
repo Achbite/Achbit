@@ -12,7 +12,7 @@ import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { bindViewerZoom, captureZoomAnchor, restoreZoomAnchor, type ZoomPoint } from './viewerZoom';
 import './viewerDialog.css';
 
-type ContentElement = React.ReactElement<{ children?: React.ReactNode; 'data-column'?: string }>;
+type ContentElement = React.ReactElement<{ children?: React.ReactNode; 'data-column'?: string; 'data-keep-together'?: boolean }>;
 const isElement = (node: React.ReactNode): node is ContentElement => React.isValidElement(node);
 
 function textContent(node: React.ReactNode): string {
@@ -65,10 +65,20 @@ export const MarkdownTable = memo(function MarkdownTable({ children }: { childre
   const table = useMemo(() => {
     const sections = React.Children.toArray(children).filter(isElement);
     const rows = sections.flatMap((section) => React.Children.toArray(section.props.children).filter(isElement));
+    // A compact Chinese header can be twice as wide as an ASCII label of the
+    // same length. Classify once; the browser still measures the actual font.
     const widths: number[] = [];
+    const keepTogether = new Set<ContentElement>();
     for (const row of rows) {
-      React.Children.toArray(row.props.children).filter(isElement).forEach((cell, column) => {
-        widths[column] = Math.max(widths[column] ?? 0, textContent(cell.props.children).length);
+      let column = 0;
+      // forEach preserves the same cell identities that Children.map will receive below.
+      React.Children.forEach(row.props.children, cell => {
+        if (!isElement(cell)) return;
+        const text = textContent(cell.props.children).trim();
+        const units = text.replace(/[^\x00-\x7f]/gu, 'xx').length;
+        widths[column] = Math.max(widths[column] ?? 0, units);
+        column++;
+        if (units <= (cell.type === 'th' ? 24 : 14)) keepTogether.add(cell);
       });
     }
     const content = sections.map((section) => React.cloneElement(section, {},
@@ -78,7 +88,10 @@ export const MarkdownTable = memo(function MarkdownTable({ children }: { childre
         return React.cloneElement(row, {}, React.Children.map(row.props.children, (cell) => {
           if (!isElement(cell)) return cell;
           const length = widths[column++];
-          return React.cloneElement(cell, { 'data-column': length <= 20 ? 'compact' : length <= 60 ? 'label' : 'prose' }, readableCode(cell.props.children));
+          return React.cloneElement(cell, {
+            'data-column': length <= 20 ? 'compact' : length <= 60 ? 'label' : 'prose',
+            'data-keep-together': keepTogether.has(cell) || undefined,
+          }, readableCode(cell.props.children));
         }));
       })));
     return { content, columns: widths.length, rows: Math.max(0, rows.length - 1) };

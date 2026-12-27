@@ -13,7 +13,9 @@
 .conversation-markdown :is(ul, ol) { padding-left: 1.6em; }
 .conversation-markdown li + li { margin-top: .4em; }
 .conversation-markdown li::marker { color: var(--ac-muted); }
-:is(.conversation-markdown, .conversation-markdown-inline) strong { font-weight: var(--ac-weight-semibold); }
+:is(.conversation-markdown, .conversation-markdown-inline) strong { font-weight: var(--ac-weight-medium, 500); }
+.conversation-markdown :is(h1, h2, h3, h4, h5, h6) strong { font-weight: inherit; }
+.conversation-markdown :is(p, li) { text-wrap: pretty; }
 .conversation-markdown li > :is(p, ul, ol) { margin-block: 0; }
 .conversation-markdown blockquote { margin-inline: 0; padding-left: 1em; border-left: 2px solid var(--ac-border); color: var(--ac-muted); }
 .conversation-markdown hr { height: 1px; margin: 1.6em 0; border: 0; background: var(--ac-border); }
@@ -49,23 +51,12 @@
   & li > :is(p, ul, ol) { margin-block: .2em; }
   & li + li { margin-top: .03em; }
   & li:has(> :is(p, pre, ul, ol, .conversation-code)) + li { margin-top: .35em; }
-  @media (forced-colors: none) {
-    & a[href]:link {
-      color: light-dark(
-        color-mix(in srgb, var(--ac-accent-blue-light) 85%, var(--ac-foreground-strong)),
-        color-mix(in srgb, var(--ac-accent-blue-dark) 40%, var(--ac-foreground-strong))
-      );
-    }
-  }
   & > .conversation-table { margin-block: .4em 1em; }
   & > p:has(+ .conversation-table) { margin-bottom: 0; }
   & > p + .conversation-table { margin-top: 0; }
   & .conversation-table-scroll table { font-size: .94em; }
   & .conversation-table :is(th, td) { line-height: 1.65; }
-  & .conversation-table td { padding-block: .69em; }
   & .conversation-table :is(th, td) p { margin: 0; }
-  & .conversation-table [data-column='label'] { min-width: min(10em, 26cqi); }
-  & .conversation-table [data-column='prose'] { min-width: min(16em, 45cqi); }
   & > :first-child { margin-top: 0; }
   & > :last-child { margin-bottom: 0; }
 }
@@ -82,20 +73,7 @@
     border-radius: 7px;
   }
   & .conversation-code header { padding-block: 5px; }
-  & .conversation-table-scroll {
-    --table-paper: var(--reader-paper, var(--conversation-paper, var(--ac-surface)));
-    --table-rule: 1px solid color-mix(in srgb, var(--ac-foreground) 7%, transparent);
-    border: 1px solid color-mix(in srgb, var(--ac-foreground) 11%, transparent);
-    border-radius: 6px;
-  }
-  & .conversation-table-scroll table { font-size: .92em; }
-  & .conversation-table-scroll :is(td, th) {
-    line-height: 1.5; padding: .54em .95em;
-    background: var(--table-paper);
-    border-bottom: var(--table-rule);
-  }
-  & .conversation-table-scroll :is(td, th) + :is(td, th) { border-inline-start: var(--table-rule); }
-  & .conversation-table-scroll tbody tr:last-child td { border-bottom: 0; }
+  & .conversation-table-scroll { --table-paper: var(--reader-paper, var(--conversation-paper, var(--ac-surface))); }
 }
 .conversation-markdown ul[data-file-links] {
   padding-inline-start: 0; list-style: none;
@@ -108,9 +86,6 @@
   & a[href] > svg {
     position: absolute; inset-inline-start: 0; top: .25em;
     width: 1.15em; height: 1.15em;
-  }
-  @media (forced-colors: none) and (prefers-contrast: no-preference) {
-    & a[href]:not(:hover, :focus-visible) { text-decoration-line: none; }
   }
 }
 /* Tight lists lack the paragraph margins that separate inline code from a fence. */
@@ -204,30 +179,34 @@
 }
 .conversation-table-expand svg { width: 14px; height: 14px; }
 .conversation-table .conversation-table-expand:hover, .conversation-table .conversation-table-close:hover { color: var(--ac-foreground); background: var(--ac-surface-hover); }
-.conversation-table-scroll { position: relative; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
+.conversation-table-scroll { position: relative; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; container-type: inline-size; }
 .conversation-table table {
   width: 100%; margin: 0; border-collapse: separate; border-spacing: 0; font: inherit;
   font-variant-numeric: tabular-nums; line-height: 1.55; overflow-wrap: normal; word-break: normal;
 }
-.conversation-table-scroll [data-column='compact'] { min-width: 5em; }
+/* Let the native table algorithm share spare width. Protect short labels as
+   units and leave the larger share of a narrow pane to actual sentences. */
 .conversation-table :is(th, td) {
-  min-width: 7.5em; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--ac-foreground) 9%, transparent);
-  padding: .78em 12px; text-align: left; vertical-align: top; background: var(--ac-surface);
+  min-width: 5em;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--ac-foreground) 7%, transparent);
+  padding: .66em .8em;
+  text-align: start;
+  vertical-align: top;
+  text-wrap: pretty;
+  background: var(--table-paper, var(--conversation-paper, var(--ac-surface)));
 }
 .conversation-table :is(th, td):first-child { padding-inline-start: 0; }
 .conversation-table :is(th, td):last-child { padding-inline-end: 0; }
 .conversation-table th {
-  padding-block: .42em;
-  font-weight: inherit;
+  padding-block: .46em .62em;
+  font-weight: var(--ac-weight-medium, 500);
+  border-bottom-color: color-mix(in srgb, var(--ac-foreground) 16%, transparent);
+  text-wrap: balance;
 }
-/* Opaque cells also cover scrolled text under the pinned first column. */
-.local-agent__transcript .conversation-table :is(th, td) {
-  background: var(--conversation-paper, var(--ac-surface));
-  color: inherit;
-  border-bottom-color: color-mix(in srgb, currentColor 5%, transparent);
-}
-.conversation-table [data-column='label'] { min-width: 12em; }
-.conversation-table [data-column='prose'] { min-width: 19em; }
+.conversation-table [data-column='label'] { min-width: clamp(9em, 22cqi, 12em); }
+.conversation-table [data-column='prose'] { min-width: clamp(12em, 36cqi, 19em); }
+.conversation-table [data-keep-together] { white-space: nowrap; }
 .conversation-table-scroll tr[data-pin-leading] > :is(th, td):first-child { position: sticky; left: 0; z-index: 1; }
 .conversation-table-scroll[data-scrolled] tr[data-pin-leading] > :is(th, td):first-child { box-shadow: 5px 0 7px -6px color-mix(in srgb, var(--ac-shadow-color) 26.67%, transparent); }
 .conversation-table-scroll:focus-visible, .agent-tasks__child-body:focus-visible {
@@ -401,7 +380,7 @@ details:not([open]) > summary > .conversation-disclosure-chevron, .conversation-
 .conversation-changes--inline .conversation-change-list { padding: 0; }
 .conversation-changes--inline .conversation-change-row { min-width: 0; margin-bottom: 8px; overflow: hidden; border: 1px solid var(--ac-border); border-radius: 8px; }
 .local-agent .conversation-changes--inline .conversation-change-file { padding: 8px 12px; border-radius: 0; background: var(--ac-surface-subtle); }
-.conversation-changes--inline .conversation-change-file > span:first-child { color: var(--ac-accent); text-decoration: underline; text-underline-offset: 3px; }
+.conversation-changes--inline .conversation-change-file > span:first-child { color: var(--ac-accent); }
 .conversation-inline-code { max-height: min(280px, 36vh); overflow: auto; font-family: var(--ac-font-code); font-size: var(--ac-font-code-size); line-height: var(--ac-line-code); -webkit-user-select: text; user-select: text; }
 .conversation-inline-line { display: flex; min-width: max-content; }
 .local-agent .conversation-inline-line code { padding-right: 12px; font: inherit; white-space: pre; }
@@ -412,7 +391,7 @@ details:not([open]) > summary > .conversation-disclosure-chevron, .conversation-
 .conversation-inline-notice { margin: 0; padding: 8px 12px; color: var(--ac-muted); font-size: 12px; overflow-wrap: anywhere; }
 .local-agent__tool-file-heading { display: flex; align-items: center; min-width: 0; }
 .local-agent .local-agent__tool-file-heading > .local-agent__tool-file-link { flex: 0 1 auto; min-width: 0; }
-.local-agent__tool-file-link strong > span { color: var(--ac-foreground); text-decoration: underline; text-underline-offset: 3px; }
+.local-agent__tool-file-link strong > span { color: var(--ac-accent); }
 .local-agent .local-agent__tool-file-heading > button[aria-expanded] { flex: none; }
 .conversation-diff-editor { flex: 1; min-height: 0; }
 
@@ -456,5 +435,3 @@ details:not([open]) > summary > .conversation-disclosure-chevron, .conversation-
 .conversation-process-heading { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; }
 .local-agent .conversation-process-heading .conversation-process-toggle { margin: 0; }
 .conversation-run-timing { color: var(--ac-muted); font-size: var(--ac-font-label); white-space: nowrap; font-variant-numeric: tabular-nums; }
-
-.conversation-markdown a[data-artifact-link] { cursor: pointer; text-decoration: underline; }
