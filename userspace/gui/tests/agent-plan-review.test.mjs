@@ -504,3 +504,141 @@ test('deferred child decisions reopen from the main view without reviving a stal
     assert.match(renderToStaticMarkup(open), /Pending decisions/);
   }
 });
+
+test('a restarted Host exposes run controls without answering, granting or logging in on the old approval', async t => {
+  const [{ ComposerDecisionPanels }, { isRun }, { createDecisionActions }, { pendingChildApproval }] = await loadGuiModules(t, [
+    '/src/components/local-agent/ComposerDecisionPanels.tsx', '/src/services/local-agent/run.ts',
+    '/src/state/local-agent/decisionActions.ts', '/src/components/local-agent/useAgentChildConversation.ts',
+  ]);
+  const { target, projection: { sessionId } } = childApprovalFixture();
+  const pendingApproval = { ...target, preview: { ...target.preview, reviewPolicy: { githubConnection: true },
+    effects: ['network'], operation: { toolName: 'github.actions.logs', arguments: { jobId: 1 } } } };
+  const run = { runId: target.runId, status: 'waiting', waitingReason: 'approval', workspaceBindings: [], profileId: 'model', approvalRecovery: 'reassess' };
+  const projection = { sessionId, run, pendingApproval };
+  const sent = [];
+  const store = createDecisionActions({ freshRun: async () => projection, getState: () => ({ sessionId }) },
+    { submitDecision: async (_, send) => { sent.push(send()); } });
+  const current = [sessionId, run.runId];
+  const composer = { pendingApproval, projection, submitting: false, cancelRun: () => store.cancelRun(...current),
+    reassessRun: () => store.reassessRun(...current), respondApproval: () => assert.fail('stale approval') };
+  const render = () => viewOf(() => ComposerDecisionPanels({ language: 'zh-CN', composer }));
+  const action = name => findReactElement(render(), element => element.props['data-ui-action'] === 'composer.decision.' + name);
+  const stale = /composer\.decision\.(allow|deny|save-rule)|local-agent__github-connection/;
+  assert.ok(isRun(run));
+  assert.ok(!isRun({ ...run, approvalRecovery: 'allow' }));
+  assert.equal(pendingChildApproval(projection, target), null);
+  const markup = renderToStaticMarkup(render());
+  assert.match(markup, /github.actions.logs/);
+  assert.match(markup, /重新检查并继续/);
+  assert.doesNotMatch(markup, stale);
+  const card = findReactElement(render(), e => e.type === 'section' && e.props['aria-labelledby']);
+  pressEscape(card);
+  card.props.onKeyDown({ key: 'Enter', target: null, nativeEvent: {}, preventDefault() {}, stopPropagation() {} });
+  assert.equal(sent.length, 0);
+  await assert.rejects(store.respondApproval('allow', undefined, { sessionId, ...target }), /approval_response_missing/);
+  action('reassess').props.onClick();
+  await Promise.resolve();
+  run.approvalRecovery = 'stop';
+  assert.doesNotMatch(renderToStaticMarkup(render()), /composer\.decision\.reassess/);
+  action('stop-run').props.onClick();
+  await assert.rejects(store.reassessRun(...current), /run_not_current/);
+  assert.deepEqual(sent.map(({ type, sessionId, runId }) => [type, sessionId, runId]), [['run.reassess', ...current], ['run.cancel', ...current]]);
+  delete composer.cancelRun;
+  delete composer.reassessRun;
+  const child = renderToStaticMarkup(render());
+  assert.doesNotMatch(child, stale);
+  assert.doesNotMatch(child, /composer\.decision\.(reassess|stop-run)/);
+  assert.match(child, /composer\.decision\.scope/);
+});
+
+test('lost approvals leave the editor in draft mode until the prior run has stopped', async t => {
+  const previous = globalThis.sessionStorage;
+  let draft = '';
+  globalThis.sessionStorage = { getItem: key => key.startsWith('achbit:composer:')
+    ? JSON.stringify({ draft, pastedTexts: [], pastedImages: [], filesystemPaths: [], pluginSelections: [] }) : null, removeItem() {} };
+  t.after(() => { if (previous === undefined) delete globalThis.sessionStorage; else globalThis.sessionStorage = previous; });
+  const [{ useAgentComposer }, { useLocalAgentStore: store }, { ConversationComposer }] = await loadGuiModules(t, [
+    '/src/components/local-agent/useAgentComposer.ts', '/src/state/localAgentStore.ts', '/src/components/local-agent/ConversationComposer.tsx',
+  ]);
+  const { target, projection } = childApprovalFixture();
+  function editor(approvalRecovery) {
+    const retry = approvalRecovery === 'retry';
+    const p = { ...projection, contextCompositions: [], queuedInputs: [], pendingPlan: null, interactions: [],
+      run: { ...projection.run, status: retry ? 'cancelled' : 'waiting', approvalRecovery },
+      pendingApproval: retry ? null : target, pendingApprovals: retry ? [] : [target] };
+    store.setState({ sessionId: p.sessionId, projection: p, loading: false, submitting: false, catalogBusy: false, runtimeReady: true,
+      profiles: [{ id: 'model', enabled: true, thinking: 'disabled' }], selectedProfileId: 'model' });
+    Object.assign(store.getInitialState(), store.getState());
+    return viewOf(() => useAgentComposer('zh-CN', () => {}));
+  }
+  assert.equal(editor().showStopAction, true);
+  assert.equal(editor('stop').showStopAction, false);
+  draft = 'Keep my draft';
+  for (const state of ['reassess', 'stop']) {
+    const composer = editor(state);
+    assert.equal(composer.canSend, false);
+    assert.equal(composer.draft, draft);
+    await composer.submitDraft();
+    const view = viewOf(() => ConversationComposer({ composer, language: 'zh-CN', uiActionError: null }));
+    assert.match(findReactElement(view, n => n.type === 'textarea').props.placeholder, /草稿/);
+  }
+  assert.equal(editor().canSend, true);
+  assert.equal(editor('retry').canSend, true);
+});
+
+test('an expired child approval can stop only its original child run', async t => {
+  const [{ ChildDecisions }, { ComposerDecisionPanels }, { pendingChildApproval }] = await loadGuiModules(t, [
+    '/src/components/local-agent/AgentTasksPanel.tsx', '/src/components/local-agent/ComposerDecisionPanels.tsx',
+    '/src/components/local-agent/useAgentChildConversation.ts',
+  ]);
+  const { target, decision, projection } = childApprovalFixture();
+  const p = { ...projection, agentContext: { ownerSessionId: 'session:root' }, pendingPlan: null, interactions: [],
+    pendingApproval: target, pendingApprovals: [target], run: { ...projection.run, approvalRecovery: 'stop' } };
+  const calls = [];
+  const panel = findReactElement(viewOf(() => ChildDecisions({ projection: p, language: 'zh-CN', child: {
+    submit: async command => { calls.push(command); },
+  } })), e => e.type === ComposerDecisionPanels);
+  const controls = viewOf(() => ComposerDecisionPanels(panel.props));
+  assert.doesNotMatch(renderToStaticMarkup(controls), /composer\.decision\.(reassess|allow|deny)/);
+  findReactElement(controls, el => el.props['data-ui-action'] === 'composer.decision.stop-run').props.onClick();
+  assert.deepEqual(calls.map(c => [c.type, c.sessionId, c.runId]), [['run.cancel', p.sessionId, p.run.runId]]);
+  assert.equal(pendingChildApproval(p, target, decision, 'stop'), target);
+  assert.equal(pendingChildApproval(p, target, { ...decision, agentSessionId: 'session:other' }, 'stop'), null);
+  assert.equal(pendingChildApproval({ ...p, run: { ...p.run, runId: 'new' } }, target, decision, 'stop'), null);
+  assert.equal(pendingChildApproval({ ...p, agentContext: undefined }, target, decision, 'stop'), null);
+  assert.equal(pendingChildApproval({ ...p, run: projection.run }, target, decision, 'stop'), null);
+});
+
+test('expired approval details retain each same-run operation without exposing other runs or review policy', async t => {
+  const [{ ComposerDecisionPanels }] = await loadGuiModules(t, ['/src/components/local-agent/ComposerDecisionPanels.tsx']);
+  const { target, other, projection } = childApprovalFixture();
+  const file = (item, path) => ({ ...item, preview: { ...item.preview, summary: 'Read the supplied path',
+    operation: { toolName: 'fs.read', arguments: { path } }, fileAccess: { read: [path], write: [] },
+    reviewPolicy: { internal: 'private-policy' }, review: { decision: 'ask', reason: 'internal-review' } } });
+  const first = file(target, '/demo/one/report.md'), second = file(other, '/demo/two/report.md');
+  const unrelated = file({ ...target, runId: 'old' }, '/unrelated/report.md');
+  const summary = { ...target, approvalId: 'note', callId: 'notice', preview: { summary: 'Original warning', logicalTargets: [], effects: [] } };
+  function detailsFor(recovery, selected = first) {
+    let opening = true;
+    function Open() {
+      const composer = { pendingApproval: selected, projection: { ...projection, run: { ...projection.run, approvalRecovery: recovery },
+        pendingApprovals: [first, unrelated, second, summary] } };
+      const card = ComposerDecisionPanels({ language: 'en-US', composer });
+      if (opening) {
+        opening = false;
+        findReactElement(card, el => el.props['data-ui-action'] === 'composer.decision.scope').props.onClick();
+      }
+      return card;
+    }
+    return renderToStaticMarkup(createElement(Open));
+  }
+  for (const recovery of ['reassess', 'stop']) {
+    const details = detailsFor(recovery, recovery === 'stop' ? summary : first);
+    assert.equal(details.match(/local-agent__approval-arguments/g)?.length, 2);
+    assert.match(details, /one\/report.md[\s\S]*two\/report.md[\s\S]*Original warning/);
+    assert.doesNotMatch(details, /unrelated|private-policy|internal-review|composer\.decision\.(allow|deny|save-rule)/);
+  }
+  const live = detailsFor();
+  assert.match(live, /one\/report.md/);
+  assert.doesNotMatch(live, /two\/report.md|Original warning|unrelated/);
+});

@@ -313,7 +313,14 @@ export function ConversationComposer({
         </Button>
       </div>}
       {projectQuestions}
-      <HostRebind run={current?.run ?? null} />
+      {!current?.run?.approvalRecovery && <HostRebind run={current?.run ?? null} />}
+      {current?.run?.approvalRecovery === 'retry' && <div className="local-agent__continuity-line">
+        <span role="status">{t(language, 'agent.approval.retry')}</span>
+        <Button size="compact" variant="secondary" disabled={submitting} {...identity.action('retry-reassess', 'click')}
+          onClick={() => void composer.reassessRun().catch(() => { /* Store displays failures. */ })}>
+          {t(language, 'agent.approval.reassess')}
+        </Button>
+      </div>}
       {composer.failedDrafts.map((failed, index) => <details className="local-agent__failed-draft" key={index}>
         <DisclosureSummary>{t(language, 'conversation.conversationComposer.unsentDraftSaved')}</DisclosureSummary>
         <pre>{[failed.draft, ...failed.pastedTexts.map((item) => item.text)].filter(Boolean).join('\n\n')}</pre>
@@ -583,7 +590,7 @@ export function ConversationComposer({
             : commandSuggestions.length && commandActiveIndex >= 0 ? `${commandMenuId}-${commandActiveIndex}` : undefined}
           rows={compactInput || readerInputCollapsed ? 1 : 3}
           wrap={readerInputCollapsed ? 'off' : 'soft'}
-          placeholder={t(language, pendingPlan ? 'agent.composer.placeholder.plan'
+          placeholder={t(language, composer.draftOnly ? 'agent.approval.draftOnly' : pendingPlan ? 'agent.composer.placeholder.plan'
             : stacked && !showApproval ? 'agent.decision.queueDuringQuestion' : stacked || showMessage ? 'agent.decision.queueMessage' : 'agent.composer.placeholder.task')}
           disabled={Boolean(composer.editingMessage && submitting)}
           onChange={(event) => {
@@ -728,7 +735,7 @@ export function ConversationComposer({
                     ? t(language, 'agent.composer.sending')
                     : pendingPlan ? t(language, 'conversation.conversationComposer.requestChanges')
                       : t(language, composer.editingMessage ? 'agent.message.regenerate' : 'agent.composer.send')}
-                title={t(language, 'agent.composer.sendEnter')}
+                title={t(language, composer.draftOnly ? 'agent.approval.draftOnly' : 'agent.composer.sendEnter')}
                 disabled={!canSend}
                 onClick={event => void submitDraft(event?.nativeEvent)}
               >

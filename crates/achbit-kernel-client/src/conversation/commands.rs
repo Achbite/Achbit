@@ -103,9 +103,17 @@ fn attach_message_inputs(
 }
 
 pub fn cancel_command(session_id: &str, command_id: &str, run_id: &str) -> Value {
+    run_command(session_id, command_id, run_id, "run.cancel")
+}
+
+pub fn reassess_command(session_id: &str, command_id: &str, run_id: &str) -> Value {
+    run_command(session_id, command_id, run_id, "run.reassess")
+}
+
+fn run_command(session_id: &str, command_id: &str, run_id: &str, kind: &str) -> Value {
     json!({
         "schemaVersion": CONVERSATION_COMMAND_VERSION,
-        "type": "run.cancel",
+        "type": kind,
         "commandId": command_id,
         "sessionId": session_id,
         "runId": run_id,

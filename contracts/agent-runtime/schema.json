@@ -1220,7 +1220,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["outcome"],
-          "properties": { "outcome": { "const": "cancelled" } }
+          "properties": { "outcome": { "const": "cancelled" }, "reassess": {"const": true} }
         },
         {
           "type": "object",
@@ -1786,6 +1786,8 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["inputMessageId", "workspaceBindings", "runtimeSnapshot"],
+      "if": {"required": ["reassessedRunId"]},
+      "then": {"not": {"anyOf": [{"required": ["continuation"]}, {"required": ["contextStart"]}]}},
       "properties": {
         "inputMessageId": { "$ref": "#/$defs/Id" },
         "workspaceBindings": {
@@ -1794,6 +1796,7 @@
         },
         "runtimeSnapshot": { "$ref": "#/$defs/RunRuntimeSnapshot" },
         "continuation": {"$ref": "#/$defs/ProviderContinuation"},
+        "reassessedRunId": {"$ref": "#/$defs/Id"},
         "contextStart": {"type": "object", "additionalProperties": false,
           "required": ["historyThroughSequence", "previousProfileId"], "properties": {
             "historyThroughSequence": {"type": "integer", "minimum": 1},
@@ -2263,7 +2266,7 @@
           "required": ["schemaVersion", "type", "commandId", "sessionId", "runId"],
           "properties": {
             "schemaVersion": {"const": "achbit.command.v3"},
-            "type": {"enum": ["run.cancel", "provider.continue"]},
+            "type": {"enum": ["run.cancel", "run.reassess", "provider.continue"]},
             "commandId": {"$ref": "#/$defs/Id"},
             "sessionId": {"$ref": "#/$defs/Id"},
             "runId": {"$ref": "#/$defs/Id"}
@@ -3863,6 +3866,7 @@
         "mode": {"enum": ["minimal", "full"]},
         "collaborationRole": {"enum": ["standard", "planner"]},
         "continuation": {"$ref": "#/$defs/ProviderContinuation"},
+        "approvalRecovery": {"enum": ["reassess", "stop", "retry"]},
         "hostBinding": {"$ref": "#/$defs/HostWindowBinding"},
         "runId": {"$ref": "#/$defs/Id"},
         "profileId": {"$ref": "#/$defs/Id"},

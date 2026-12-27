@@ -58,6 +58,10 @@ pub(crate) use reading_facts::{ReadingFactsEncoder, READING_FACTS_V1};
 const SESSION_STORE_SCHEMA: &str = include_str!("../../../contracts/agent-runtime/session.sql");
 // Keep the SQLite expression identical at index creation and indexed recovery reads.
 const INDEXED_EVENT_TYPE: &str = "CASE WHEN json_valid(payload_json) THEN event_type ELSE '' END";
+// A stop may commit without appending an event. Index just those receipts so
+// opening a pending approval never parses the Session's earlier message bodies.
+const ACCEPTED_STOP: &str =
+    "json_extract(command_json,'$.type')='run.cancel' AND json_extract(reply_json,'$.status')='accepted'";
 const EVENT_VERSION: &str = "achbit.session-event.v5";
 const COMMAND_VERSION: &str = "achbit.command.v3";
 const REPLY_VERSION: &str = "achbit.command-reply.v3";
@@ -484,11 +488,17 @@ impl LocalAgentJournal {
         let connection = open_session_store(path)?;
         // Index the kind together with JSON validity. Old stores build this once on the
         // execution thread; SQLite maintains it with each journal append afterwards.
-        let has_indexes: bool = connection.query_row(
-            "SELECT count(*)=2 FROM sqlite_schema WHERE type='index' AND name IN ('session_events_permission_replay','session_context_request')",
-            [], |row| row.get(0),
-        ).map_err(sql_error("session_store_index_create_failed"))?;
-        if !has_indexes {
+        let (has_replay_index, has_lookup_indexes): (bool, bool) = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+                    WHERE type='index' AND name='session_events_permission_replay'),
+                    (SELECT count(*)=2 FROM sqlite_schema WHERE type='index'
+                     AND name IN ('session_context_request','session_accepted_stop'))",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(sql_error("session_store_index_create_failed"))?;
+        if !has_replay_index {
             // A long transcript uses this independent connection. Finish its transaction
             // before taking SQLite's exclusive schema lock during an upgrade.
             let _catalog_guard = catalog.map(SessionCatalogReader::lock).transpose()?;
@@ -543,14 +553,17 @@ impl LocalAgentJournal {
                 }
             }
         }
-        if !has_indexes {
+        if !has_lookup_indexes {
             // Replay must report corrupt JSON before json_extract runs during index creation.
             let _catalog_guard = catalog.map(SessionCatalogReader::lock).transpose()?;
-            connection.execute_batch(
+            connection.execute_batch(&format!(
                 "CREATE INDEX IF NOT EXISTS session_context_request
                    ON session_events(session_id,run_id,json_extract(payload_json,'$.providerRequestId'),sequence)
-                   WHERE event_type='context.composed';"
-            ).map_err(sql_error("session_store_index_create_failed"))?;
+                   WHERE event_type='context.composed';
+                 CREATE INDEX IF NOT EXISTS session_accepted_stop
+                   ON session_commands(session_id,json_extract(command_json,'$.runId'))
+                   WHERE {ACCEPTED_STOP};"
+            )).map_err(sql_error("session_store_index_create_failed"))?;
         }
         // Replay validates and applies every fact in order. Derived grant lookups
         // first become visible when this fully recovered Journal is returned.
@@ -1254,7 +1267,13 @@ fn validate_run_settlement(value: &Value) -> Result<(), LocalAgentStoreError> {
             validate_local_agent_error(value.get("error").expect("validated error"))?;
         }
         "cancelled" => {
-            exact_object(value, &["outcome"], &[])?;
+            exact_object(value, &["outcome"], &["reassess"])?;
+            if value.get("reassess").is_some_and(|flag| flag != true) {
+                return Err(LocalAgentStoreError::new(
+                    "session_event_invalid",
+                    "When present, reassess must be true.",
+                ));
+            }
         }
         _ => {
             return Err(LocalAgentStoreError::new(

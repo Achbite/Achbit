@@ -77,7 +77,9 @@ impl ApprovalProjection {
     /// Only the review of this approval can hand it off; a sibling may already be waiting.
     pub fn is_model_reviewing(&self, run: Option<&RunProjection>) -> bool {
         run.is_some_and(|run| {
-            run.run_id == self.run_id && matches!(run.status.as_str(), "running" | "waiting")
+            run.approval_recovery.is_none()
+                && run.run_id == self.run_id
+                && matches!(run.status.as_str(), "running" | "waiting")
         }) && self.preview.approval_reviewer.as_deref() == Some("agent")
             && self
                 .preview

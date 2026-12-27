@@ -1,3 +1,4 @@
+import { type ApprovalStateProbe, detachedApproval } from './approvalRecovery.js';
 import { LoopFailure } from './loopFailure.js';
 import {
   type WorkspaceBindingDisplay, type ConversationPort, type CommandJournalPort, type AgentHostPort,
@@ -37,6 +38,7 @@ function isMissingSession(error: unknown): boolean {
 }
 
 export interface SessionCompositionFactory {
+  approvalState?: ApprovalStateProbe;
   create(input: {
     sessionId: string;
     workspaceBindings: readonly WorkspaceBindingDisplay[];
@@ -109,7 +111,7 @@ export class SessionService implements ConversationPort {
     readonly loops = new AgentLoopRegistry(),
     readonly observation?: SessionObservationSink,
   ) {
-    this.#archive = new ArchiveReader(journal, this.#lifetime.signal, observation);
+    this.#archive = new ArchiveReader(journal, this.#lifetime.signal, observation, compositions.approvalState);
     if (agentHost) this.#agents = new AgentManager(agentHost, {
       withActor: (id, operation, purpose) => purpose === 'stop'
         ? this.withStopActor(id, operation) : this.withActor(id, operation),
@@ -348,7 +350,7 @@ export class SessionService implements ConversationPort {
     const submit = async (actor: SessionActor) => {
       this.assertOpen();
       const projection = await actor.agentSnapshot();
-      if (projection.agentContext && ['message.submit', 'message.edit', 'context.focus', 'session.model-settings.set', 'session.subagent-settings.set', 'session.mode.set', 'session.collaboration.set', 'run.host.rebind', 'provider.continue'].includes(command.type)) {
+      if (projection.agentContext && ['message.submit', 'message.edit', 'context.focus', 'session.model-settings.set', 'session.subagent-settings.set', 'session.mode.set', 'session.collaboration.set', 'run.host.rebind', 'provider.continue', 'run.reassess'].includes(command.type)) {
         throw new Error('agent_session_requires_managed_task');
       }
       return this.submitWhileOpen(command.sessionId, () => actor.submit(command));
@@ -457,8 +459,13 @@ export class SessionService implements ConversationPort {
           // A run-level wait can predate a replacement approval for the same call. Route
           // only an actionable request, without opening a child Actor merely to read it.
           const actor = this.#actors.get(child.sessionId);
-          approvals = actor ? await (await actor).humanApprovalRoutes(task.childRunId)
-            : humanApprovalRoutes(loopSnapshot(child.sessionId, await readSessionEvents(this.journal, child.sessionId)), task.childRunId);
+          if (actor) approvals = await (await actor).humanApprovalRoutes(task.childRunId);
+          else {
+            const snapshot = loopSnapshot(child.sessionId, await readSessionEvents(this.journal, child.sessionId));
+            if (!await detachedApproval(snapshot.state, snapshot.events, this.#archive.approvalState)) {
+              approvals = humanApprovalRoutes(snapshot, task.childRunId);
+            }
+          }
         }
         const interactionIds = child.pendingInteractions.filter(item => item.runId === task.childRunId).map(item => item.interactionId);
         const identity = { agentSessionId: child.sessionId, displayName: task.displayName, runId: task.childRunId };
@@ -814,7 +821,7 @@ export class SessionService implements ConversationPort {
     };
     const composition = await createComposition(mode);
     const actor = new SessionActor(sessionId, this.journal, composition, {
-      [recoveredOpening]: opening, mode, createComposition,
+      [recoveredOpening]: opening, mode, createComposition, approvalState: this.compositions.approvalState,
       onLoopFinished: () => this.scheduleIdleRetirement(sessionId),
       ...(this.observation ? { observation: {
         accept: input => this.observation!.accept({ ...input, parentSessionId: first.payload.agentContext?.parentSessionId ?? null }),

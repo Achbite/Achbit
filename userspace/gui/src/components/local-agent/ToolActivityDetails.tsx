@@ -60,13 +60,13 @@ export const ToolActivityGroup: React.FC<ToolActivityGroupProps> = ({
 }) => {
   const tools = activities.filter(activity => !activity.agent);
   const blocks = hostedDraft?.blocks ?? [];
-  const liveRunId = run && ['running', 'waiting'].includes(run.status) ? run.runId : undefined;
+  const liveRunId = run && !run.approvalRecovery && ['running', 'waiting'].includes(run.status) ? run.runId : undefined;
   const live = tools.filter(a => liveRunId && a.runId === liveRunId && a.kind !== 'approval' && !a.notExecuted);
   const foreground = (a: ActivityProjection) => foregroundShells.some(f => f.activityId === a.activityId && f.runId === a.runId);
   const running = live.filter(a => a.status === 'active' && !foreground(a));
   const active = running.length;
   const pending = live.filter(a => a.status === 'requested' || a.status === 'waiting');
-  const decisions = pendingApprovals ?? (pendingApproval ? [pendingApproval] : []);
+  const decisions = run?.approvalRecovery ? [] : pendingApprovals ?? (pendingApproval ? [pendingApproval] : []);
   const approvalFor = (activity: ActivityProjection) => decisions.find(item =>
     item.runId === activity.runId && item.callId === activity.callId);
   const reviewing = (activity: ActivityProjection) => pendingApprovals

@@ -137,6 +137,11 @@ export function useAgentComposer(
     if (!sessionId || !visibleRunId) throw new Error('conversation_run_missing');
     return stop(sessionId, visibleRunId);
   }, [sessionId, visibleRunId, stop]);
+  const reassess = useLocalAgentStore(state => state.reassessRun);
+  const reassessRun = async () => {
+    if (!sessionId || !visibleRunId) throw new Error('conversation_run_missing');
+    return reassess(sessionId, visibleRunId);
+  };
   const saveModelChoice = useLocalAgentStore(state => state.selectModel);
   const reasoningEffortOverride = useLocalAgentStore((state) => state.reasoningEffortOverride);
   const modelSettingsBusy = useLocalAgentStore((state) => state.modelSettingsBusy);
@@ -816,12 +821,14 @@ export function useAgentComposer(
   const guiCommand = draftCommand && !draftCommand.argument && composerCommands.find(command => command.id === draftCommand.name);
   const retiredSkillNotice = guiCommand || textDecision || editingMessage || pendingApproval || pendingInteraction ? null
     : retiredDraftSkillNotice(pluginCatalog, pluginSelections, recoveredContent.guidanceReferences, language);
-  const canSend = !runtimeReady || (sessionId !== null && !projection) || readingImages > 0 ? false : guiCommand ? commandEnabled(guiCommand.id) : !loading && !submitting && (!editingMessage || canEditMessage) && (textDecision
+  const recovery = current?.run?.approvalRecovery;
+  const draftOnly = recovery === 'reassess' || recovery === 'stop';
+  const canSend = draftOnly || !runtimeReady || (sessionId !== null && !projection) || readingImages > 0 ? false : guiCommand ? commandEnabled(guiCommand.id) : !loading && !submitting && (!editingMessage || canEditMessage) && (textDecision
     ? Boolean(draft.trim())
     : Boolean(draft.trim() || pastedTexts.length || pastedImages.length || pendingFilesystemPaths.length || recoveredContent.filesystemReferences.length || editingMessage?.message.filesystemReferences.length)
       && !retiredSkillNotice && !modelSettingsBusy && !catalogBusy
       && Boolean(canCancel || (modelSelectionConfirmed && profiles.some((profile) => profile.id === selectedProfileId && profile.enabled))));
-  const showStopAction = canCancel && (!pendingPlan || showMessage) && (!draft.trim() && !pastedTexts.length && !pastedImages.length && !pendingFilesystemPaths.length && !recoveredContent.filesystemReferences.length);
+  const showStopAction = !draftOnly && canCancel && (!pendingPlan || showMessage) && (!draft.trim() && !pastedTexts.length && !pastedImages.length && !pendingFilesystemPaths.length && !recoveredContent.filesystemReferences.length);
   const canRestoreFailedDraft = composerStateIsEmpty(currentComposerStateRef.current);
   const restoreFailedDraft = (index: number) => {
     const saved = failedDrafts[composerStateKey]?.[index];
@@ -925,6 +932,7 @@ export function useAgentComposer(
     respondApproval,
     respondPlan,
     cancelRun,
+    reassessRun,
     selectModel,
     modelSelectionConfirmed,
     appendBrowserReview,
@@ -980,6 +988,7 @@ export function useAgentComposer(
     selectMessageAttachments,
     canSend,
     retiredSkillNotice,
+    draftOnly,
     showStopAction,
     failedDrafts: failedDrafts[composerStateKey] ?? [],
     canRestoreFailedDraft,

@@ -42,6 +42,12 @@ function admitCommandBatch(current: LoopSnapshot, command: ConversationCommand, 
     if (events.length) throw new Error('rejected_command_event_batch_invalid');
     return;
   }
+  if (command.type === 'run.reassess') {
+    const [start, timing] = events;
+    if (events.length !== 2 || start?.type !== 'run.started' || start.payload.reassessedRunId !== command.runId
+      || timing?.type !== 'run.timing.updated' || timing.runId !== start.runId) throw new Error('run_reassessment_batch_invalid');
+    return;
+  }
   if (command.type === 'provider.continue') {
     const [start, timing] = events;
     if (events.length && (events.length !== 2 || start?.type !== 'run.started'
@@ -199,6 +205,14 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
       if (event.payload.subagentSettings) decodeAgentSettings(event.payload.subagentSettings);
       break;
     case 'run.started':
+      if (event.payload.reassessedRunId !== undefined) {
+        const source = state.run;
+        if (source?.runId !== event.payload.reassessedRunId || source.status !== 'cancelled'
+          || source.approvalRecovery !== 'retry' || event.payload.continuation || event.payload.contextStart
+          || state.tokenUsageHistory[source.runId]?.inputMessageId !== event.payload.inputMessageId) {
+          throw new Error('run_reassessment_source_invalid');
+        }
+      }
       if (event.payload.continuation) {
         const { runId, providerRequestId, retryAt } = event.payload.continuation;
         const failure = state.failureSnapshots[runId];

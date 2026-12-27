@@ -56,7 +56,7 @@ fn approval_review_keeps_the_exact_operation_without_requesting_human_input() {
     );
     assert!(approval.is_model_reviewing(p.run.as_ref()));
     let mut out = Vec::new();
-    render_approval(&mut out, &approval, None).unwrap();
+    render_approval(&mut out, &approval, ApprovalAction::Reviewing).unwrap();
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains("模型正在审查执行权限"));
     assert!(
@@ -71,7 +71,7 @@ fn approval_review_keeps_the_exact_operation_without_requesting_human_input() {
         assert!(!approval.is_model_reviewing(p.run.as_ref()));
     }
     let mut out = Vec::new();
-    render_approval(&mut out, &approval, Some("/reply")).unwrap();
+    render_approval(&mut out, &approval, ApprovalAction::Reply("/reply")).unwrap();
     assert!(String::from_utf8(out).unwrap().contains("/reply 1"));
 }
 
@@ -88,6 +88,39 @@ fn terminal_approval_cli_only_displays_addressable_operations_and_their_own_opti
                 && text.contains(&format!("/reply --approval approval:{id} 2"))
         );
     }
+}
+
+#[test]
+fn terminal_approval_recovery_shows_history_without_stale_reply_actions() {
+    let mut p = crate::conversation_input::fixtures::approval_projection(&["one", "two"]);
+    p.pending_approvals.as_mut().unwrap()[0]
+        .preview
+        .authorization_scope = Some("sessionBrowser".into());
+    let mut live = Vec::new();
+    render_action_required_if_any(&mut live, &p).unwrap();
+    let browser_hint = crate::language().text("cli.sessionBrowser");
+    assert!(String::from_utf8(live).unwrap().contains(browser_hint));
+    for (status, may_continue) in [("stop", false), ("reassess", true)] {
+        p.run.as_mut().unwrap().approval_recovery =
+            Some(serde_json::from_value(json!(status)).unwrap());
+        let mut out = Vec::new();
+        render_action_required_if_any(&mut out, &p).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("Operation one") && text.contains("Operation two"));
+        assert!(text.contains("/cancel") && !text.contains("/reply"));
+        assert_eq!(text.contains("/reassess"), may_continue);
+        assert!(!text.contains(browser_hint));
+    }
+    let run = p.run.as_mut().unwrap();
+    run.status = "cancelled".into();
+    run.approval_recovery = Some(achbit_kernel_client::ApprovalRecovery::Retry);
+    p.pending_approval = None;
+    p.pending_approvals = None;
+    let mut retry = Vec::new();
+    render_action_required_if_any(&mut retry, &p).unwrap();
+    let text = String::from_utf8(retry).unwrap();
+    assert!(text.contains(crate::language().text("agent.approval.retry")));
+    assert!(text.contains("/reassess") && !text.contains("/cancel") && !text.contains("/reply"));
 }
 
 #[test]
@@ -478,7 +511,7 @@ fn terminal_approval_github_login_preserves_the_command_and_raw_operation() {
     })).unwrap();
     let render = |a: &ApprovalProjection| {
         let mut out = Vec::new();
-        render_approval(&mut out, a, Some("/reply")).unwrap();
+        render_approval(&mut out, a, ApprovalAction::Reply("/reply")).unwrap();
         String::from_utf8(out).unwrap()
     };
     let command = "achbit-cli plugins github login";

@@ -47,8 +47,8 @@ test('GitHub connection details localize the guidance and preserve original argu
     operation: { toolName: 'github.search', arguments: { query: 'original {0}', kind: 'code' } },
     summary: 'Run github.search: https://api.github.com',
   };
-  const render = (language, overrides = {}) => renderToStaticMarkup(createElement(ApprovalOperationDetails, {
-    language, inline: true, preview: { ...preview, ...overrides },
+  const render = (language, overrides = {}, readOnly = false) => renderToStaticMarkup(createElement(ApprovalOperationDetails, {
+    language, inline: true, readOnly, preview: { ...preview, ...overrides },
   }));
   for (const [language, guidance, action, effect] of [
     ['zh-CN', '连接 GitHub', '执行 github.search：https://api.github.com', '网络读取'],
@@ -62,5 +62,9 @@ test('GitHub connection details localize the guidance and preserve original argu
     const old = render(language, { summary: legacy });
     assert.ok(old.includes(legacy));
     assert.equal(old.split(command).length, 2);
+    const stale = render(language, {}, true);
+    assert.ok(stale.includes(preview.summary) && stale.includes('original {0}'));
+    assert.ok(!stale.includes(command));
+    assert.ok(render(language, { summary: legacy }, true).includes(legacy));
   }
 });

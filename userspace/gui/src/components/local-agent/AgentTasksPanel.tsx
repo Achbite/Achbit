@@ -19,7 +19,7 @@ import { ConversationSessionScope } from './ConversationSessionScope';
 import { InteractionCard } from './InteractionCard';
 import { PlanCardContent } from './PlanCard';
 import { planScopeAddition } from './planReview';
-import { useAgentChildConversation } from './useAgentChildConversation';
+import { pendingChildApproval, useAgentChildConversation } from './useAgentChildConversation';
 import { selectPendingApproval, isAutomaticApproval } from './composerDecisions';
 import { FileChanges, roundChangeActivities } from './FileChanges';
 import { ArtifactLinks } from './ArtifactLinks';
@@ -322,6 +322,8 @@ export function ChildDecisions({ child, projection, language, only, inComposer =
   const composer = {
     pendingPlan, pendingScopeAddition: pendingPlan ? planScopeAddition(previousPlan, pendingPlan) : null,
     pendingInteraction: question, pendingApproval, projection, submitting: disabled, respondInteraction, respondApproval,
+    cancelRun: pendingApproval && pendingChildApproval(projection, pendingApproval, undefined, 'stop')
+      ? () => child.submit({ ...base(), type: 'run.cancel', runId: pendingApproval.runId }, pendingApproval) : undefined,
     submitPlanDecision: async (response: Extract<PlanResponse, { kind: 'confirm' | 'cancel' }>) => {
       try { await respondPlan(response); } catch { /* Child command errors are shown by the owning view. */ }
     },

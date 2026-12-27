@@ -150,8 +150,20 @@ pub(super) fn run_started(payload: &Value) -> Result<(), LocalAgentStoreError> {
     exact_object(
         payload,
         &["inputMessageId", "workspaceBindings", "runtimeSnapshot"],
-        &["contextStart", "continuation"],
+        &["contextStart", "continuation", "reassessedRunId"],
     )?;
+    if payload.get("reassessedRunId").is_some() {
+        validate_id(
+            "reassessedRunId",
+            required_string(payload, "reassessedRunId")?,
+        )?;
+        if payload.get("continuation").is_some() || payload.get("contextStart").is_some() {
+            return Err(LocalAgentStoreError::new(
+                "session_event_invalid",
+                "Reassessment requires the original context and cannot also retry a Provider request.",
+            ));
+        }
+    }
     if let Some(source) = payload.get("continuation") {
         exact_object(source, &["runId", "providerRequestId", "retryAt"], &[])?;
         for key in ["runId", "providerRequestId"] {

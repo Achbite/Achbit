@@ -84,6 +84,7 @@ export type ConversationCommand =
   | { schemaVersion: typeof CONVERSATION_COMMAND_VERSION; type: 'session.mode.set'; commandId: string; sessionId: string; mode: SessionMode }
   | { schemaVersion: typeof CONVERSATION_COMMAND_VERSION; type: 'session.workspaces.set'; commandId: string; sessionId: string; workspaceBindings: WorkspaceBindingDisplay[] }
   | { schemaVersion: typeof CONVERSATION_COMMAND_VERSION; type: 'session.subagent-settings.set'; commandId: string; sessionId: string; settings: AgentSettings }
+  | { schemaVersion: typeof CONVERSATION_COMMAND_VERSION; type: 'run.reassess'; commandId: string; sessionId: string; runId: string }
   | { schemaVersion: typeof CONVERSATION_COMMAND_VERSION; type: 'provider.continue'; commandId: string; sessionId: string; runId: string }
   | { schemaVersion: typeof CONVERSATION_COMMAND_VERSION; type: 'run.host.rebind'; commandId: string; sessionId: string; runId: string; expectedHostBinding: HostWindowBinding; hostBinding: HostWindowBinding }
   | { schemaVersion: typeof CONVERSATION_COMMAND_VERSION; type: 'session.permissions.set'; commandId: string; sessionId: string; patches: UserSettings }

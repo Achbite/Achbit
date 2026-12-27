@@ -226,6 +226,8 @@ export type RunProjectionStatus = typeof RUN_PROJECTION_STATUSES[number];
 export interface ProviderContinuation { runId: string; providerRequestId: string; retryAt: number }
 
 export interface RunProjection {
+  /** Unavailable original execution binding, or an interrupted handoff awaiting recovery. */
+  approvalRecovery?: 'reassess' | 'stop' | 'retry';
   continuation?: ProviderContinuation;
   /** Captured mode; a later Session selection does not change this run. */
   mode?: SessionMode;

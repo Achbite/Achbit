@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+fn approval_reassessment_checks_the_previous_owner_and_unconfirmed_work_before_stopping() {
+    let resolver: Arc<dyn WorkspaceResolverPort> =
+        Arc::new(CurrentWorkspace(WorkspaceAccess::Project));
+    let (original, request, _) = kernel_with_request(resolver.clone(), "process", json!({}));
+    let journal = original.journal.clone();
+    drop(original);
+    let kernel = LocalAgentKernel::open(Path::new(":memory:"), journal.clone(), resolver).unwrap();
+    let state = |catalog: &str, check| {
+        kernel
+            .previous_approval_state(
+                request.session_id.clone(),
+                request.run_id.clone(),
+                catalog.to_owned(),
+                check,
+            )
+            .unwrap()
+    };
+    let catalog = &request.kernel_catalog_snapshot_ref;
+    assert_eq!(state("catalog:wrong", true), "missing");
+    assert_eq!(state(catalog, true), "previous");
+    kernel.records.track_process_launch(&request, true).unwrap();
+    assert_eq!(state(catalog, false), "previous");
+    assert_eq!(state(catalog, true), "blocked");
+    assert!(kernel.records.finish_github_probe(&request).unwrap());
+    assert_eq!(state(catalog, true), "previous");
+    // A stop command may survive without its finalization event after a crash.
+    journal
+        .commit_command(&json!({
+            "command":{"schemaVersion":"achbit.command.v3","type":"run.cancel",
+                "sessionId":request.session_id,"runId":request.run_id,"commandId":"stop:user"},
+            "events":[],
+            "reply":{"schemaVersion":"achbit.command-reply.v3","status":"accepted",
+                "sessionId":request.session_id,"commandId":"stop:user","revision":0}
+        }))
+        .unwrap();
+    assert_eq!(state(catalog, false), "blocked");
+    assert_eq!(state(catalog, true), "blocked");
+    assert!(!journal
+        .has_finishing_stop(&request.session_id, &request.run_id)
+        .unwrap());
+    assert!(kernel.lock_generations().unwrap().run_bindings.is_empty());
+}
+
+#[test]
 fn restart_finishes_only_preexisting_unreleased_catalogs_without_rebinding_tools() {
     struct UnexpectedResolver;
     impl WorkspaceResolverPort for UnexpectedResolver {

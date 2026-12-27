@@ -1,8 +1,8 @@
 //! A decision is bound to the operation the human actually inspected, not its displayed ordinal.
 use crate::i18n::Language;
 use achbit_kernel_client::{
-    approval_response_command, ApprovalProjection, EffectPreview, HttpKernelClient,
-    SessionProjection, AUTHORIZATION_OPTIONS,
+    approval_response_command, cancel_command, reassess_command, ApprovalProjection,
+    ApprovalRecovery, EffectPreview, HttpKernelClient, SessionProjection, AUTHORIZATION_OPTIONS,
 };
 
 /// Old Hosts embedded login instructions in their summary. Leave that text and
@@ -23,8 +23,38 @@ pub(crate) fn github_connection_hint(l: Language, preview: &EffectPreview) -> Op
     (preview.summary == summary).then(|| l.text("agent.approval.githubConnection"))
 }
 
+pub(crate) fn recovery_reason(l: Language, recovery: ApprovalRecovery) -> &'static str {
+    l.text(match recovery {
+        ApprovalRecovery::Reassess => "agent.approval.restart",
+        ApprovalRecovery::Stop => "agent.approval.stopOnly",
+        ApprovalRecovery::Retry => "agent.approval.retry",
+    })
+}
+
+pub(crate) fn recovery_hint(l: Language, recovery: ApprovalRecovery) -> String {
+    let reason = recovery_reason(l, recovery);
+    let actions = recovery_actions(l, recovery)
+        .into_iter()
+        .map(|(command, label)| format!("/{command} {label}"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    format!("{reason}\n{actions}")
+}
+
+fn recovery_actions(l: Language, recovery: ApprovalRecovery) -> Vec<(&'static str, String)> {
+    let mut actions = Vec::new();
+    if recovery != ApprovalRecovery::Stop {
+        actions.push(("reassess", l.text("agent.approval.reassess").into()));
+    }
+    if recovery != ApprovalRecovery::Retry {
+        actions.push(("cancel", l.text("agent.approval.stopRun").into()));
+    }
+    actions
+}
+
 #[derive(Clone)]
 struct Target {
+    recovery: Option<ApprovalRecovery>,
     session: String,
     approval: ApprovalProjection,
 }
@@ -58,6 +88,7 @@ impl ApprovalMenu {
             .cloned()
             .map(|approval| Target {
                 session: p.session_id.clone(),
+                recovery: p.approval_recovery(),
                 approval,
             })
             .collect::<Vec<_>>();
@@ -70,6 +101,7 @@ impl ApprovalMenu {
                 if advertised(p, &child.session_id, a) {
                     items.push(Target {
                         session: child.session_id.clone(),
+                        recovery: child.approval_recovery(),
                         approval: a.clone(),
                     })
                 }
@@ -83,7 +115,11 @@ impl ApprovalMenu {
         Ok(())
     }
     fn choices(&self, l: Language) -> Vec<(&'static str, String)> {
-        let a = &self.items[self.request].approval;
+        let target = &self.items[self.request];
+        if let Some(recovery) = target.recovery {
+            return recovery_actions(l, recovery);
+        }
+        let a = &target.approval;
         let mut v = vec![
             ("deny", l.text("terminal.deny").into()),
             ("allow", l.text("terminal.allow").into()),
@@ -134,9 +170,15 @@ impl ApprovalMenu {
             ),
             a.preview.summary.lines().next().unwrap_or("").to_owned(),
         ];
-        let mut details = vec![a.preview.summary.clone()];
-        if let Some(hint) = github_connection_hint(l, &a.preview) {
-            details.push(hint.to_owned());
+        let mut details = Vec::new();
+        if let Some(recovery) = t.recovery {
+            details.push(recovery_reason(l, recovery).to_owned());
+        }
+        details.push(a.preview.summary.clone());
+        if t.recovery.is_none() {
+            if let Some(hint) = github_connection_hint(l, &a.preview) {
+                details.push(hint.to_owned());
+            }
         }
         if let Some(op) = &a.preview.operation {
             details.push(format!(
@@ -244,10 +286,16 @@ impl ApprovalMenu {
             .conversation_projection(&t.session)
             .await
             .map_err(|e| e.to_string())?;
-        if !current.human_approvals().any(|a| a == &t.approval) {
+        if current.approval_recovery() != t.recovery
+            || !current.human_approvals().any(|a| a == &t.approval)
+        {
             return Err(changed());
         }
-        let cmd = approval_response_command(&t.session, id, &t.approval, code);
+        let cmd = match code {
+            "reassess" => reassess_command(&t.session, id, &t.approval.run_id),
+            "cancel" => cancel_command(&t.session, id, &t.approval.run_id),
+            _ => approval_response_command(&t.session, id, &t.approval, code),
+        };
         let ack = c
             .submit_conversation_command(&t.session, &cmd)
             .await

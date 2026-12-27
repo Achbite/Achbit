@@ -6,7 +6,7 @@ import type { ToolInputIssue, ManagedProcessSnapshot } from './kernel.js';
 export type RunSettlement =
   | { outcome: 'completed'; finalMessageId: string }
   | { outcome: 'failed'; error: LocalAgentError }
-  | { outcome: 'cancelled' }
+  | { outcome: 'cancelled'; reassess?: true }
   | { outcome: 'indeterminate'; error: LocalAgentError };
 
 export type ProviderOutputBlock = {

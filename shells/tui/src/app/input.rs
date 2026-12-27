@@ -251,7 +251,12 @@ impl TuiApp {
 
     pub fn action_required(&self) -> Option<String> {
         self.projection.as_ref().and_then(|projection| {
-            if projection.pending_plan.is_some() {
+            if let Some(recovery) = projection.approval_recovery() {
+                Some(crate::terminal_approval::recovery_hint(
+                    self.host.language,
+                    recovery,
+                ))
+            } else if projection.pending_plan.is_some() {
                 Some(self.host.language.text("tui.actionPlan").to_string())
             } else if projection.pending_interaction.is_some() {
                 Some(self.host.language.text("tui.actionReply").to_string())

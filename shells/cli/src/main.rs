@@ -1218,8 +1218,12 @@ fn model_only_approval_wait(projection: &SessionProjection) -> bool {
         && projection.pending_interaction.is_none()
 }
 
+fn approval_action_required(projection: &SessionProjection) -> bool {
+    projection.approval_recovery().is_some() || projection.human_approvals().next().is_some()
+}
+
 fn outcome_for_projection(projection: &SessionProjection) -> Option<Outcome> {
-    if projection.human_approvals().next().is_some()
+    if approval_action_required(projection)
         || projection
             .pending_agent_decisions
             .iter()

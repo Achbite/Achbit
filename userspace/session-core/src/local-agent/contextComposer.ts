@@ -89,7 +89,9 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
     || event.type === 'session.plugins.activated' || event.type === 'session.plugins.failed'
       ? [event.callId] : []
   )));
+  let reassessing = false;
   for (const event of input.events) {
+    if (event.type === 'run.started' && event.runId === input.runId && event.payload.reassessedRunId) reassessing = true;
     if ((event.type === 'tool.requested' || event.type === 'session.plugins.requested') && !toolTerminals.has(event.callId)) {
       throw new LoopFailure('tool_result_missing', `Call ${event.callId} has no terminal result. Cannot send incomplete provider history.`);
     }
@@ -225,6 +227,10 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
       label: coordinator.id, message: { role: 'system', content: coordinator.text },
     });
   }
+  if (reassessing && input.purpose === 'agent') instructions.push({
+    contributionId: 'session:reassess', contributionKind: 'sessionControls', label: 'Task reassessment',
+    message: { role: 'system', content: 'The user requested a fresh assessment after a Host restart. Continue the original task from the recorded results. The pending operations were cancelled without execution. Recheck current targets and permissions. Do not repeat completed or uncertain actions.' },
+  });
   if (input.toolStage?.instruction) instructions.push({
     contributionId: 'session:tool-stage',
     contributionKind: 'sessionControls',

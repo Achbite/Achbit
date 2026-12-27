@@ -1185,6 +1185,19 @@ fn project_skills_resolve_from_run_bindings_and_survive_a_refresh() {
             .runtime
             .prepare_run_runtime(&fixture.gui, Arc::new(UnusedReader), request)
     };
+    let approval_state = |catalog: &str| {
+        fixture
+            .runtime
+            .approval_state(ApprovalStateRequest {
+                session_id: "session:parent".into(),
+                run_id: "run:parent".into(),
+                kernel_catalog_snapshot_ref: catalog.into(),
+                check_evidence: false,
+            })
+            .unwrap()
+    };
+    assert_eq!(approval_state(first_id), "live");
+    assert_eq!(approval_state("catalog:missing"), "missing");
     assert_eq!(lookup(None).unwrap(), prepared);
     assert_eq!(lookup(Some(last_id)).unwrap(), removed);
     assert_eq!(
@@ -1195,5 +1208,24 @@ fn project_skills_resolve_from_run_bindings_and_survive_a_refresh() {
         lookup(Some("catalog:missing")).unwrap_err().code,
         "provider_runtime_unavailable"
     );
+    let stop = |run: &str| {
+        fixture
+            .runtime
+            .journal
+            .commit_command(&json!({
+                "command":{"schemaVersion":"achbit.command.v3","type":"run.cancel",
+                    "sessionId":"session:parent","runId":run,"commandId":format!("stop:{run}")},
+                "events":[],
+                "reply":{"schemaVersion":"achbit.command-reply.v3","status":"accepted",
+                    "sessionId":"session:parent","commandId":format!("stop:{run}"),"revision":0}
+            }))
+            .unwrap()
+    };
+    stop("run:other");
+    assert_eq!(approval_state(first_id), "live");
+    stop("run:parent");
+    assert_eq!(approval_state(first_id), "blocked");
+    assert_eq!(approval_state("catalog:missing"), "missing");
     Fixture::release(&fixture.runtime, "parent", &refreshed).unwrap();
+    assert_eq!(approval_state(first_id), "missing");
 }

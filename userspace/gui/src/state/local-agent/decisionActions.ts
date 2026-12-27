@@ -9,7 +9,7 @@ import { isLiveRun, nextId, requiredSession } from './selectors';
 type DecisionActions = Pick<LocalAgentState,
   | 'setMessageFeedback' | 'editMessage' | 'rebindHost' | 'respondInteraction'
   | 'setPermissions' | 'revokeAuthorization' | 'respondApproval' | 'respondPlan'
-  | 'cancelTool' | 'continueProvider' | 'cancelRun'
+  | 'cancelTool' | 'continueProvider' | 'reassessRun' | 'cancelRun'
 >;
 
 export function createDecisionActions(access: SubmissionView, commands: CommandQueue): DecisionActions {
@@ -132,7 +132,7 @@ export function createDecisionActions(access: SubmissionView, commands: CommandQ
       if (sessionId !== target.sessionId) throw new Error('approval_response_missing');
       const view = await freshRun(sessionId);
       const approval = selectPendingApproval(view, target);
-      if (!approval) throw new Error('approval_response_missing');
+      if (!approval || view?.run?.approvalRecovery) throw new Error('approval_response_missing');
       return await submitDecision(
         `approval:${sessionId}:${approval.runId}:${approval.approvalId}`,
         () => ({
@@ -165,6 +165,14 @@ export function createDecisionActions(access: SubmissionView, commands: CommandQ
       if (run?.runId !== runId || run.status !== 'failed') throw new Error('run_not_current');
       return submitDecision(`continue-provider:${sessionId}:${runId}`, () => ({
         schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'provider.continue', commandId: nextId('command'), sessionId, runId,
+      }));
+    },
+
+    reassessRun: async (sessionId, runId) => {
+      const run = (await freshRun(sessionId))?.run;
+      if (run?.runId !== runId || (run.approvalRecovery !== 'reassess' && run.approvalRecovery !== 'retry')) throw new Error('run_not_current');
+      return submitDecision(`reassess:${sessionId}:${runId}`, () => ({
+        schemaVersion: CONVERSATION_COMMAND_VERSION, type: 'run.reassess', commandId: nextId('command'), sessionId, runId,
       }));
     },
 

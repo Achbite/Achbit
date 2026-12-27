@@ -33,6 +33,7 @@ export function matchesCommandWrite(before: LoopSnapshot, after: LoopSnapshot, c
     case 'message.submit':
     case 'message.edit':
     case 'context.focus':
+    case 'run.reassess':
     case 'provider.continue':
     case 'interaction.respond':
     case 'approval.respond':

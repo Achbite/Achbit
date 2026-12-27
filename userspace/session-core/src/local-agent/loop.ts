@@ -133,6 +133,8 @@ export async function runAgentLoop(
 
     if (command.type === 'cancel') return await cancelRun(snapshot, command, deps, commit);
     const continuation = snapshot.state.run?.continuation;
+    const start = snapshot.events.findLast(event => event.type === 'run.started' && event.runId === runId);
+    const reassessing = start?.type === 'run.started' && start.payload.reassessedRunId;
     if (continuation && !snapshot.state.contextCompositions.some(item => item.runId === runId)) {
       await waitForRetryAt(continuation.retryAt, signal);
       const compaction = continueCompaction(snapshot, continuation.providerRequestId, runId, deps.nextId);
@@ -237,7 +239,7 @@ export async function runAgentLoop(
         try {
           turn = await consumeProvider({ ...preparedProviderRequest.request, maxOutputTokens: budget.maxOutputTokens }, preparedProviderRequest.toolCodec,
             runId, audience==='internal' ? {...deps, updateAssistantDraft:()=>{}, updateReasoning:()=>{}, recordVisibleResponse:undefined} : deps,
-            signal, capabilities.controls, Boolean(continuation && !Object.values(snapshot.state.providerTurns).some(turn => turn.runId === runId && turn.purpose === 'agent')),
+            signal, capabilities.controls, Boolean(reassessing || continuation && !Object.values(snapshot.state.providerTurns).some(turn => turn.runId === runId && turn.purpose === 'agent')),
             usesProjectInbox(runtime));
         } catch (error) {
           if (!(error instanceof TruncatedToolOutput) || signal.aborted) throw error;

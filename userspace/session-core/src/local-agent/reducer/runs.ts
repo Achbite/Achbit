@@ -197,5 +197,8 @@ export function applyRunSettled(
     || event.payload.outcome === 'indeterminate'
     ? { ...event.payload.error }
     : null;
+  if (event.payload.outcome === 'cancelled' && event.payload.reassess) {
+    next.run = { ...next.run!, approvalRecovery: 'retry' };
+  }
   delete next.pendingRunSettlements[event.runId];
 }

@@ -2,9 +2,18 @@ use super::{CollaborationRole, PlanRef, SessionProjection, WorkspaceBindingDispl
 use serde::Deserialize;
 use std::collections::HashSet;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalRecovery {
+    Reassess,
+    Stop,
+    Retry,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunProjection {
+    pub approval_recovery: Option<ApprovalRecovery>,
     pub mode: Option<String>,
     pub collaboration_role: Option<CollaborationRole>,
     pub run_id: String,

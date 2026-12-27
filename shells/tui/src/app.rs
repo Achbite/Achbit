@@ -63,6 +63,7 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("/focus", "tui.command.focus", true),
     ("/plan", "tui.command.plan", true),
     ("/reply", "tui.command.reply", true),
+    ("/reassess", "agent.approval.reassess", false),
     ("/attach", "tui.command.attach", true),
     ("/detach", "tui.command.detach", true),
     ("/open", "tui.command.open", true),
@@ -871,7 +872,10 @@ impl TuiApp {
         self.projection
             .as_ref()
             .and_then(|projection| projection.run.as_ref())
-            .is_some_and(|run| matches!(run.status.as_str(), "running" | "releasing"))
+            .is_some_and(|run| {
+                run.approval_recovery.is_none()
+                    && matches!(run.status.as_str(), "running" | "releasing")
+            })
     }
 
     fn projection_label(&self) -> String {

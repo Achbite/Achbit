@@ -390,12 +390,14 @@ async function consumeProviderOutput(
     for (let i = snapshot.events.length - 1; i >= 0; i--) {
       const event = snapshot.events[i]!;
       if ((event.type === 'tool.completed' && holdsReplayId(event.payload.record.outcome)
+        || (event.type === 'agent.control.completed' || event.type === 'agent.capacity.settled') && event.payload.result.executed !== false
         || event.type === 'tool.interrupted' || event.type === 'session.plugins.activated'
         || event.type === 'session.plugins.failed' && event.payload.outcome === 'indeterminate') && event.runId === sourceRunId) {
         seenCalls.add(snapshot.state.providerCallFacts[event.callId]!.providerCallId);
       } else if (event.type === 'run.started' && event.runId === sourceRunId) {
-        if (!event.payload.continuation) break;
-        sourceRunId = event.payload.continuation.runId;
+        const source = event.payload.continuation?.runId ?? event.payload.reassessedRunId;
+        if (!source) break;
+        sourceRunId = source;
       }
     }
     for (const message of request.messages) {

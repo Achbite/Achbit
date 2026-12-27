@@ -140,16 +140,36 @@ impl LocalAgentJournal {
         session_id: &str,
         run_id: &str,
     ) -> Result<bool, LocalAgentStoreError> {
+        let (finishing, stopped) = self.run_stop_facts(session_id, run_id)?;
+        Ok(finishing && stopped)
+    }
+
+    /// A stop receipt can precede run.finishing. Either blocks approval and
+    /// reassessment, while releasing a previously waiting run requires both.
+    pub(crate) fn has_stop_or_finish(
+        &self,
+        session_id: &str,
+        run_id: &str,
+    ) -> Result<bool, LocalAgentStoreError> {
+        let (finishing, stopped) = self.run_stop_facts(session_id, run_id)?;
+        Ok(finishing || stopped)
+    }
+
+    fn run_stop_facts(
+        &self,
+        session_id: &str,
+        run_id: &str,
+    ) -> Result<(bool, bool), LocalAgentStoreError> {
         self.lock()?
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM session_events
-               WHERE session_id=?1 AND run_id=?2 AND event_type='run.finishing')
-             AND EXISTS(SELECT 1 FROM session_commands WHERE session_id=?1
-               AND json_extract(command_json,'$.type')='run.cancel'
-               AND json_extract(command_json,'$.runId')=?2
-               AND json_extract(reply_json,'$.status')='accepted')",
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM session_events
+               WHERE session_id=?1 AND run_id=?2 AND event_type='run.finishing'),
+             EXISTS(SELECT 1 FROM session_commands WHERE session_id=?1
+               AND json_extract(command_json,'$.runId')=?2 AND {ACCEPTED_STOP})"
+                ),
                 params![session_id, run_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(sql_error("session_cleanup_facts_read_failed"))
     }

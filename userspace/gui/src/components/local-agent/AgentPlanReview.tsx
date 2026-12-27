@@ -6,7 +6,7 @@ import { Button, ModalDialog } from '../../ui-components';
 import { ChildDecisions, type ChildReviewItem } from './AgentTasksPanel';
 import { ConversationSessionScope } from './ConversationSessionScope';
 import { pendingChildInteraction, useAgentChildConversation, type ChildReviewTarget } from './useAgentChildConversation';
-import { awaitsApprovalReviewer, selectPendingApproval } from './composerDecisions';
+import { isAutomaticApproval, selectPendingApproval } from './composerDecisions';
 import './agentPlanReview.css';
 
 type ReviewRoute = ChildReviewTarget & { key: string };
@@ -131,7 +131,7 @@ export function AgentReviewSurface(props: ReviewProps & { child: ReturnType<type
   useEffect(() => { if (stale) onResolved(); }, [stale, onResolved]);
   // Session only routes final human handoffs. A sibling may still be running; this child read
   // must match the exact item and, for a delegated review, contain its ask before showing it.
-  const visible = !stale && (kind === 'plan' || Boolean(item || child.readError)) && !awaitsApprovalReviewer(approval);
+  const visible = !stale && (kind === 'plan' || Boolean(item || child.readError)) && !isAutomaticApproval(approval, projection?.run);
   const inline = visible && kind !== 'plan';
   const { onInlineChange } = props;
   useLayoutEffect(() => {

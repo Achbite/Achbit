@@ -298,7 +298,7 @@ export function sameRunSettlement(left: RunSettlement, right: RunSettlement): bo
   ) {
     return left.error.code === right.error.code && left.error.message === right.error.message;
   }
-  return left.outcome === 'cancelled' && right.outcome === 'cancelled';
+  return left.outcome === 'cancelled' && right.outcome === 'cancelled' && left.reassess === right.reassess;
 }
 
 export function cloneTodoList(todoList: SessionProjection['todoList']): SessionProjection['todoList'] {

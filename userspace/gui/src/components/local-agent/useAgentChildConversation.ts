@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ApprovalProjection, ConversationCommand, PendingAgentDecision, SessionProjection } from '@achbit/protocol';
-import { selectPendingApproval } from './composerDecisions';
+import type { ConversationCommand, PendingAgentDecision, SessionProjection } from '@achbit/protocol';
+import { selectPendingApproval, type ApprovalIdentity } from './composerDecisions';
 import { getLocalAgentProjection, submitLocalAgentCommand } from '../../services/localAgentApi';
 import { watchConversationChanges } from '../../services/conversationEvents';
 import useAppStatusStore, { useRemoteConnectionId } from '../../state/appStatusStore';
 
 export type ChildDecisionCommand = Extract<ConversationCommand, {
-  type: 'interaction.respond' | 'approval.respond' | 'plan.respond' | 'session.permissions.set';
+  type: 'interaction.respond' | 'approval.respond' | 'plan.respond' | 'session.permissions.set' | 'run.cancel';
 }>;
 
 export type ChildReviewTarget = { kind: 'plan' | 'approval'; decision: PendingAgentDecision }
@@ -21,10 +21,14 @@ export function pendingChildInteraction(projection: SessionProjection | null,
   return projection.interactions.find(item => item.status === 'pending' && item.runId === id.runId && item.interactionId === id.interactionId) ?? null;
 }
 
-export function pendingChildApproval(projection: SessionProjection | null, id: Pick<ApprovalProjection, 'runId' | 'callId' | 'approvalId'>,
-  route?: PendingAgentDecision) {
+export function pendingChildApproval(projection: SessionProjection | null, id: ApprovalIdentity,
+  route?: PendingAgentDecision, action: 'answer' | 'stop' = 'answer') {
   if (route && (route.agentSessionId !== projection?.sessionId || route.runId !== id.runId
     || route.approval?.approvalId !== id.approvalId || route.approval?.callId !== id.callId)) return null;
+  const recovery = projection?.run?.approvalRecovery;
+  if (action === 'stop') {
+    if (recovery !== 'stop' || !projection?.agentContext) return null;
+  } else if (recovery) return null;
   return selectPendingApproval(projection, id);
 }
 
@@ -98,7 +102,7 @@ export function useAgentChildConversation(sessionId: string, expanded: boolean, 
     return () => controller.abort();
   }, [sessionId, expanded, hostReady, refresh, watchAttempt, connectionId]);
 
-  const submit = useCallback(async (command: ChildDecisionCommand) => {
+  const submit = useCallback(async (command: ChildDecisionCommand, stopTarget?: ApprovalIdentity) => {
     if (command.sessionId !== sessionId) throw new Error('child_decision_session_mismatch');
     const controller = lifetime.current;
     if (!controller || controller.signal.aborted) throw new Error('child_conversation_view_disposed');
@@ -117,6 +121,10 @@ export function useAgentChildConversation(sessionId: string, expanded: boolean, 
       }
       if (route?.kind === 'interaction' && (command.type !== 'interaction.respond' || route.interactionId !== command.interactionId
         || !pendingChildInteraction(latest.current, command, route.decision))) throw new Error('interaction_response_missing');
+      if (command.type === 'run.cancel' && (!stopTarget || command.runId !== stopTarget.runId
+        || (route && route.kind !== 'approval') || !pendingChildApproval(latest.current, stopTarget, route?.decision, 'stop'))) {
+        throw new Error('run_not_current');
+      }
       if (command.type === 'approval.respond' && !pendingChildApproval(latest.current, command, route?.kind === 'approval' ? route.decision : undefined)) {
         throw new Error('approval_response_missing');
       }

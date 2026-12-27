@@ -204,6 +204,10 @@ pub(crate) fn build_app(state: HostState) -> Router {
             post(local_agent_run_runtime_prepare),
         )
         .route(
+            "/api/local-agent/runtime/approval-state",
+            post(local_agent_approval_state),
+        )
+        .route(
             "/api/local-agent/runtime/release-run",
             post(local_agent_run_runtime_release),
         )

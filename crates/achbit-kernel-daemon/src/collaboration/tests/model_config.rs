@@ -185,6 +185,49 @@ fn model_override_requires_specific_human_authorization_and_rejects_stale_or_for
 }
 
 #[test]
+fn reassessing_a_planner_run_requires_a_new_human_instruction_to_change_member_defaults() {
+    let st = planner("Set Pi 复核员 model to new-model");
+    st.fact(
+        "a",
+        3,
+        "run.settled",
+        "main",
+        json!({"outcome":"cancelled","reassess":true}),
+    );
+    st.fact(
+        "a",
+        4,
+        "run.started",
+        "recheck",
+        json!({"inputMessageId":"original",
+        "reassessedRunId":"main","runtimeSnapshot":{"collaborationRole":"planner"}}),
+    );
+    assert!(change(&st, json!({"model":"new-model","runId":"recheck"}), &[]).is_err());
+
+    let instruction = "Set Pi 复核员 model to next-model";
+    st.fact(
+        "a",
+        5,
+        "message.committed",
+        "recheck",
+        json!({"role":"user","messageId":"fresh","content":instruction}),
+    );
+    let receipt = change(
+        &st,
+        json!({"requestId":"new-input","model":"next-model","runId":"recheck"}),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        receipt["source"],
+        json!({"sessionId":"a","runId":"recheck","messageId":"fresh"})
+    );
+    assert_eq!(receipt["instruction"], instruction);
+    assert_eq!(receipt["before"]["revision"], 1);
+    assert_eq!(receipt["after"]["model"], "next-model");
+}
+
+#[test]
 fn native_member_configuration_resolves_available_profile_and_validates_reasoning() {
     let st = planner("Set Native model to Flash and effort to high");
     st.save("Native", "native", Some("coordinator-a"), Some("b"));

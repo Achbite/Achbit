@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { serviceFixture, answer, call, done, completed, terminal, textOf } from './support/agentWakeFixture.mjs';
 import assert from 'node:assert/strict';
-import { messageCommand, waitUntil, readEvents } from './local-agent-fixtures.mjs';
+import { idFactory, messageCommand, waitUntil, readEvents } from './local-agent-fixtures.mjs';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
 
 
@@ -118,6 +118,22 @@ test('subagent capacity: recover the original review and dispatch without replay
   const { admitSessionEvents } = await import('../dist/local-agent/admission.js');
   const { loopSnapshot } = await import('../dist/local-agent/loopFacts.js');
   const at = e => loopSnapshot(root, parent.slice(0, e.sequence));
+  // A deferred dispatch is only known to have run from the settled capacity receipt.
+  assert.equal(ticket.payload.result.executed, false);
+  assert.notEqual(settled.payload.result.executed, false);
+  const { consumeProvider } = await import('../dist/local-agent/loopProvider.js');
+  const { buildConversationProviderRequest } = await import('../dist/local-agent/contextComposer.js');
+  const { runtimeSnapshot: runtime, workspaceBindings } = parent.find(e => e.type === 'run.started').payload;
+  const { request, toolCodec } = buildConversationProviderRequest({ sessionId: root, runId: ticket.runId,
+    runtime, workspaceBindings, events: [], providerRequestId: 'request:compacted', purpose: 'agent', responseConstraint: 'normal' });
+  const snapshot = at(settled);
+  await assert.rejects(consumeProvider(request, toolCodec, ticket.runId, {
+    readSnapshot: async () => snapshot, commit: async () => snapshot, updateAssistantDraft() {}, nextId: idFactory('capacity'),
+    composition: { provider: { async *stream() {
+      yield call(request, ticket.payload.providerCallId, 'agent', ticket.payload.operation);
+      yield done(request);
+    } } },
+  }, new AbortController().signal, undefined, true), { code: 'provider_tool_call_duplicate' });
   assert.throws(() => admitSessionEvents(at(gate), [reserve]), /agent_capacity_dispatch_mismatch/);
   assert.throws(() => admitSessionEvents(at(gate), [settled]), /agent_capacity_result_mismatch/);
   assert.throws(() => admitSessionEvents(at(settled), [reserve]), /agent_capacity_already_settled/);

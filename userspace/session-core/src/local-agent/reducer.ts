@@ -317,16 +317,29 @@ export function recoverSession(sessionId: string, events: readonly SessionEvent[
   return replaySession(sessionId, events, false);
 }
 
-/** No intermediate state escapes this synchronous read; projectSession copies the public receipts. */
-export function projectSessionHistory(sessionId: string, events: readonly SessionEvent[], reading?: ArchivedReadingFacts): SessionProjection {
-  return projectSession(replaySession(sessionId, events, true, undefined, undefined, reading));
+// An interrupted handoff may still owe physical cleanup. Only a cold read advertises
+// this retry. Opening the Actor completes recovery before accepting a successor.
+function inspectArchivedRun(state: SessionState, inspect?: (state: SessionState) => void) {
+  const run = state.run;
+  if (run?.status === 'releasing') {
+    const pending = state.pendingRunSettlements[run.runId];
+    if (pending?.outcome === 'cancelled' && pending.reassess) state.run = { ...run, approvalRecovery: 'retry' };
+  }
+  if (state.pendingApprovals.length) inspect?.(state);
+}
+
+export function projectSessionHistory(sessionId: string, events: readonly SessionEvent[], reading?: ArchivedReadingFacts,
+  inspect?: (state: SessionState) => void): SessionProjection {
+  const state = replaySession(sessionId, events, true, undefined, undefined, reading);
+  inspectArchivedRun(state, inspect);
+  return projectSession(state);
 }
 
 export function projectTranscriptFacts(sessionId: string, facts: TranscriptFacts, around = facts.end): TranscriptPage {
   return transcriptPageAt(projectTranscriptTurn(sessionId, facts), around);
 }
 
-export function projectTranscriptTurn(sessionId: string, facts: TranscriptFacts) {
+export function projectTranscriptTurn(sessionId: string, facts: TranscriptFacts, inspect?: (state: SessionState) => void) {
   const { events, compositions, tip, ...range } = facts;
   if (range.sessionId !== sessionId || events[0]?.type !== 'session.created' || events[0].sequence !== 1
     || !(range.start >= 1 && range.start <= range.end && range.end <= range.revision)) throw new Error('conversation_transcript_range_invalid');
@@ -338,6 +351,7 @@ export function projectTranscriptTurn(sessionId: string, facts: TranscriptFacts)
   if (receipts.size !== visible.length) throw new Error('provider_request_receipt_duplicate');
   const state = replaySession(sessionId, events, true, range, receipts);
   const groups = timelineGroups(state, visible);
+  if (range.end === range.revision) inspectArchivedRun(state, inspect);
   const current = range.end === range.revision ? projectTranscriptRun(state) : undefined;
   if (current && range.start > 1) {
     const history = activeConversationEvents(events).filter(e => e.sequence < range.start);
