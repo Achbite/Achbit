@@ -39,6 +39,16 @@ def exercise(daemon, provider, blocked, release):
 
     require(not ids(), "Fixture must start with an empty catalog")
     require("--yes" in invoke("help", "delete") and "config get" in invoke("config", "--help"), "Help")
+    plugin_help = invoke("help", "plugins")
+    general_help = invoke("--help")
+    require(plugin_help == invoke("plugins", "--help") and plugin_help in general_help and plugin_help != general_help,
+            "Offline plugin help differs between CLI entry points")
+    require(plugin_help == invoke("help", "--no-auto-start-kernel", "plugins") and "registrationId" in plugin_help,
+            "Host selectors should preserve the exact plugin selector help")
+    require(all(f"plugins github {action}" in plugin_help for action in ("login", "link", "cancel")),
+            "Interactive GitHub account commands missing from help")
+    require(plugin_help in invoke("plugins", "github", "unknown", ok=False),
+            "An unknown GitHub command should show the same usage")
     require("agent.systemPrompt" not in data("config", "list"), "Free-form setting was printed")
     key = "agent.minimalMode"
     require(data("config", "set", f"{key}=true")["value"] is True, "Set boolean")

@@ -137,7 +137,7 @@ Reader's Subagents view inspects recorded work without resuming it. Closing that
 
 ## CLI sessions and preferences
 
-Run `achbit-cli help delete`, `help config` or `help chat` for offline help.
+Run `achbit-cli help delete`, `help config`, `help plugins` or `help chat` for offline help.
 Use `sessions --json` to find a session ID and `new --json` to create one without opening chat.
 With no argument, `resume` displays the list and prompts on a terminal. Use `resume --last`
 for the most recently updated session on this Host, or supply an exact title or full ID.

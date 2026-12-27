@@ -22,17 +22,24 @@ impl PluginCommand {
         match words {
             [] | ["list"] | ["status"] => Ok(Self::List(None)),
             ["status", target] => Ok(Self::List(Some((*target).into()))),
-            ["github", action @ ("login" | "link" | "cancel")] => Ok(Self::Github((*action).into())),
+            ["github", action @ ("login" | "link" | "cancel")] => {
+                Ok(Self::Github((*action).into()))
+            }
             ["capabilities"] => Ok(Self::Capabilities),
             ["guide", topic @ ("plugins" | "ui")] => Ok(Self::Guide((*topic).into())),
-            ["template", kind @ ("cli" | "service" | "ui" | "guidance")] => Ok(Self::Template((*kind).into())),
+            ["template", kind @ ("cli" | "service" | "ui" | "guidance")] => {
+                Ok(Self::Template((*kind).into()))
+            }
             ["inspect", path] => Ok(Self::Inspect(absolute_path(path)?)),
             ["install", path] => Ok(Self::Install(absolute_path(path)?)),
-            ["update", target, path] => Ok(Self::Update { target:(*target).into(), path:absolute_path(path)? }),
+            ["update", target, path] => Ok(Self::Update {
+                target: (*target).into(),
+                path: absolute_path(path)?,
+            }),
             ["enable", target] => Ok(Self::Enable((*target).into())),
             ["disable", target] => Ok(Self::Disable((*target).into())),
             ["remove", target] => Ok(Self::Remove((*target).into())),
-            _ => Err("plugins list/status [id|installed-path] | github login/link/cancel | capabilities | guide plugins/ui | template cli/service/ui/guidance | inspect/install <path> | update <id|installed-path> <path> | enable/disable/remove <id|installed-path>".into()),
+            _ => Err(crate::language().text("cli.pluginsUsage").into()),
         }
     }
 }
