@@ -620,8 +620,11 @@ try {
 } finally {
   ws?.close();
   if (browser?.pid && browser.exitCode === null && browser.signalCode === null) {
-    const closed = once(browser, 'close'); browser.kill(); await closed;
+    const exited = once(browser, 'exit'); browser.kill(); await exited;
   }
+  // Chrome's updater may inherit stderr long after the browser has exited.
+  // Release our pipe without waiting for unrelated processes to close it.
+  browser?.stderr?.destroy();
   await new Promise(done => server.close(done));
   await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }

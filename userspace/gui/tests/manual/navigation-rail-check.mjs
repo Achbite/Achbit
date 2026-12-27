@@ -286,6 +286,11 @@ export async function checkNavigationRail({ navigate, cmd, evaluate, until, clic
   assert.equal(await evaluate(q('.achbit-gui-shell')+'.inert'),true); await key('Escape'); assert.equal(await opened(),false);
   await click(toggle); await click('.achbit-gui-navigation-backdrop'); assert.equal(await opened(),false);
   await click(toggle); await settled(); assert.notEqual(await background('.achbit-gui-navigation-body'), 'rgba(0, 0, 0, 0)');
+  // The preceding copy warning can still cover the last row on a fast run.
+  // Verify its normal expiry and the drawer's own hit target before selecting.
+  await until('!'+q(notice));
+  await evaluate(q(other) + ".scrollIntoView({block:'nearest'})");
+  assert.ok(await hit(other), 'The drawer must expose the session under the pointer');
   await record('navigation-drawer',{readerAnchors,width:await evaluate(q('.achbit-gui-navigation-body')+'.clientWidth'),backgroundInert:await evaluate(q('.achbit-gui-shell')+'.inert')},await hit(gear)&&await hit(toggle));
   await click(other); await until(`window.echoFixture.selected()==='session:other'`); assert.equal(await opened(),false);
   await settled(); await click(gear); await until(q('.settings-nav-item')); assert.ok(await evaluate(q('.settings-body')+'.getBoundingClientRect().width')>275);
