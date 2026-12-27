@@ -222,7 +222,10 @@ async function checkReply({ navigate, evaluate, until, frame, cmd, click, key, f
   await until(`document.querySelectorAll('${answer} .conversation-diagram img').length === 6`);
   await reveal('.interactive-preview--inline');
   const dark = await colors(inline), side = await colors(reader);
-  await record('long-text-reader', { dark, side }, readable(dark) && readable(side) && dark.text !== light.text);
+  await record('long-text-reader', { dark, side }, readable(dark) && readable(side) && dark.text !== light.text &&
+    dark.surface !== light.surface && dark.surface === side.surface && dark.text === side.text);
+  assert.deepEqual(await disclosure(inline), [true, true], 'changing theme preserves the opened inline checklist');
+  assert.deepEqual(await disclosure(reader), [false, true], 'the Reader keeps its own state');
   await checkScore(reader, 'sidebar');
   const table = '.conversation-table-scroll:has(th:nth-child(9))';
   // The preview retains its reading anchor until the next reader gesture.

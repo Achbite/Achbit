@@ -14,6 +14,7 @@ import { previewImage } from './previewImage';
 import { fitPopover } from './fitPopover';
 import React, { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ArtifactProjection, SessionProjection } from '@achbit/protocol';
+import { useDisplayTheme } from '../../ui-plugins/UiPlugins';
 import { useUiLanguage } from '../../useUiLanguage';
 import { useConversationHost } from './ConversationHost';
 import { useConversationRowState, useRetainConversationPreview } from './ConversationVirtualRow';
@@ -183,6 +184,10 @@ export function ArtifactInteractivePreview({ sessionId, artifact, inline = false
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
   }, [inline, retain, setPage, setHeight, setWidths, setPreviouslyLoaded, flow, anchorPreview, clipped, scale, limitHeight, setExpanded]);
+  const theme = useDisplayTheme();
+  useLayoutEffect(() => {
+    if (ready) frame.current?.contentWindow?.postMessage({ type: 'achbit:preview-theme', theme }, '*');
+  }, [ready, theme]);
   // The outer card spans the conversation/Reader allocation. The surface and
   // iframe *inside* it instead reflect our last fit, so neither is a reset key.
   useLayoutEffect(() => {
