@@ -284,7 +284,7 @@ class ProgramCleanupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='achbit-clean-dry-run-') as directory:
             root = Path(directory)
             (root / 'scripts').mkdir()
-            for name in ('clean-caches.sh', 'package-runtime.py', 'gui_assets.py', 'macos_signing.py', 'computer_use_package.py',
+            for name in ('clean-caches.sh', 'package-runtime.py', 'native_plugins.py', 'gui_assets.py', 'macos_signing.py', 'computer_use_package.py',
                          'windows_signing.py', 'version.py'):
                 shutil.copy2(ROOT / 'scripts' / name, root / 'scripts' / name)
             write(root, 'bin/macos-arm64/achbit-cli', b'program')
@@ -410,7 +410,13 @@ class SharedResourcesTests(unittest.TestCase):
             folder = root / archive.name.removesuffix('.tar.xz')
             names = {p.name for p in folder.iterdir()}
             self.assertEqual(names, {'achbit-cli', 'achbit-cli.bin', 'achbit-kernel', 'achbit-first-party-provider',
-                                     'achbit-host-web', 'README.md', 'session-core', 'node_modules', 'docs', 'licenses', 'LICENSE'})
+                                     'achbit-host-web', 'README.md', 'session-core', 'node_modules', 'docs', 'licenses', 'LICENSE',
+                                     'BUILDINFO.json'})
+            metadata = json.loads((folder / 'BUILDINFO.json').read_text())
+            self.assertEqual(metadata['version'], '1.2.3')
+            self.assertCountEqual(metadata['bundledNativePlugins'], [
+                'plugin://pdf@first-party', 'plugin://arxiv@first-party',
+                'plugin://documents@builtin', 'plugin://github@first-party'])
             self.assertFalse((folder / 'session-core/dist/debug').exists())
             state = root / 'unused'
             def run(node, *args):
@@ -427,8 +433,34 @@ class SharedResourcesTests(unittest.TestCase):
             checked = run(shutil.which('node'), '--check-env')
             self.assertEqual(checked.returncode, 0, checked.stderr)
             self.assertIn('glibc', checked.stdout)
+            (folder / 'achbit-first-party-provider').unlink()
+            self.assertIn('achbit-first-party-provider', run(shutil.which('node'), '--check-env').stderr)
+            shutil.copy2(native / 'probe', folder / 'achbit-first-party-provider')
             (folder / 'achbit-host-web').unlink()
             self.assertNotEqual(run(shutil.which('node'), '--check-env').returncode, 0)
+            self.assertFalse(state.exists())
+            write(root, 'userspace/protocol/src/bundledSkills.json', b'{"uninstalled": {}}')
+            write(root, 'userspace/protocol/dist/bundledSkills.json', b'{"uninstalled": {}}')
+            write(root, 'skills/uninstalled/SKILL.md', b'not bundled')
+            with patch.dict(os.environ, ACHBIT_BUNDLED_PLUGINS='none'), \
+                    patch.object(package, 'build_version', return_value='1.2.3'):
+                package.linux_cli(root, native, root / 'core', os.uname().machine)
+            with tarfile.open(root / 'core' / archive.name) as bundle:
+                for member in bundle:
+                    self.assertTrue(member.isdir() or member.isfile())
+                    self.assertFalse(Path(member.name).is_absolute())
+                    self.assertNotIn('..', Path(member.name).parts)
+                    bundle.extract(member, root / 'core')
+            folder = root / 'core' / folder.name
+            self.assertEqual({p.name for p in folder.iterdir()}, names - {'achbit-first-party-provider', 'licenses'})
+            metadata = json.loads((folder / 'BUILDINFO.json').read_text())
+            self.assertEqual(metadata['bundledNativePlugins'], [])
+            self.assertFalse(metadata['bundledSkills'])
+            self.assertFalse((folder / 'docs/plugins/uninstalled').exists())
+            self.assertEqual(json.loads((folder / 'node_modules/@achbit/protocol/dist/bundledSkills.json').read_text()), {})
+            self.assertEqual(run(shutil.which('node'), '--check-env').returncode, 0)
+            (folder / 'achbit-host-web').unlink()
+            self.assertIn('achbit-host-web', run(shutil.which('node'), '--check-env').stderr)
             self.assertFalse(state.exists())
             (root / 'userspace/session-core/dist/sessionServiceBridge.js').unlink()
             with patch.object(package, 'build_version', return_value='1.2.3'), self.assertRaisesRegex(ValueError, 'sessionServiceBridge'):
@@ -486,7 +518,8 @@ class CodeCompilationTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
         for name in ('build.sh', 'scripts/source-identity.sh', 'scripts/dev-language.sh',
-                     'scripts/build-readers.sh', 'scripts/build-platforms.sh'):
+                     'scripts/build-readers.sh', 'scripts/build-platforms.sh', 'scripts/native_plugins.py',
+                     'userspace/session-core/src/local-agent/pluginCapabilities.json'):
             destination = self.root / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, destination)
@@ -555,8 +588,29 @@ else: sys.exit('Expected workspace compilation: '+str(args))
                     expected.append('--no-default-features')
                 if remaining:
                     expected.extend(['--features', 'achbit-first-party-tools/bundled-' + remaining])
+                if '0' in (pdf, arxiv):
+                    for plugin in ('documents', 'github'):
+                        expected.extend(['--features', 'achbit-first-party-tools/bundled-' + plugin])
                 self.assertEqual(host, expected)
                 self.assertNotIn('--no-default-features', gui)
+                self.assertNotIn('--features', gui)
+
+    def test_core_and_optional_preinstalls_share_the_host_selection(self):
+        for settings, suffix in [
+            ({'ACHBIT_BUNDLED_PLUGINS': 'none'}, ['--exclude', 'achbit-first-party-tools']),
+            ({'ACHBIT_BUNDLED_DOCUMENTS': '0', 'ACHBIT_BUNDLED_GITHUB': '0'},
+             ['--no-default-features', '--features', 'achbit-first-party-tools/bundled-pdf',
+              '--features', 'achbit-first-party-tools/bundled-arxiv']),
+        ]:
+            with self.subTest(settings=settings), patch.dict(self.environment, settings):
+                calls = self.root / 'calls.jsonl'
+                calls.write_text('')
+                result = self.build('--stage', 'code')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                commands = [json.loads(line) for line in calls.read_text().splitlines()]
+                host, gui = [call['args'] for call in commands if call['name'] == 'cargo']
+                self.assertEqual(host, ['build', '--release', '--workspace', *suffix])
+                self.assertNotIn('--exclude', gui)
                 self.assertNotIn('--features', gui)
 
     def test_explicit_code_compiles_without_touching_packages(self):

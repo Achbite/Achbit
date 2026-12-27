@@ -1,4 +1,4 @@
-"""Verify the native publisher contract on a built reader, independently of the market."""
+"""Verify a built native plugin against its publisher contract, independently of the market."""
 import argparse
 import base64
 import hashlib
@@ -14,9 +14,11 @@ PACK = Path(__file__).resolve().parents[1] / 'package-pdf-reader.py'
 
 
 def verify(binary, version, plugin='pdf'):
-    name, entry, runtime, effect = {
-        'pdf': ('PDF Reader', 'achbit-plugin-pdf', 'achbit.pdf-reader.process.v1', 'workspaceRead'),
-        'arxiv': ('arXiv', 'achbit-arxiv', 'achbit.arxiv.process.v1', 'networkRead'),
+    name, entry, runtime, effect, uri = {
+        'pdf': ('PDF Reader', 'achbit-plugin-pdf', 'achbit.pdf-reader.process.v1', 'workspaceRead', 'plugin://pdf@first-party'),
+        'arxiv': ('arXiv', 'achbit-arxiv', 'achbit.arxiv.process.v1', 'networkRead', 'plugin://arxiv@first-party'),
+        'documents': ('Documents', 'achbit-documents', 'achbit.documents.process.v1', 'workspaceWrite', 'plugin://documents@builtin'),
+        'github': ('GitHub', 'achbit-github', 'achbit.github.process.v1', 'external', 'plugin://github@first-party'),
     }[plugin]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -55,7 +57,7 @@ def verify(binary, version, plugin='pdf'):
             assert identity['version'] == version
             assert identity['effect'] == effect
             assert identity['id'] == 'achbit-' + plugin
-            assert identity['uri'] == f'plugin://{plugin}@first-party'
+            assert identity['uri'] == uri
             assert identity['manifestId'] == plugin and identity['runtime'] == runtime
             assert identity['entry'] == entry + ('.exe' if identity['target'].startswith('windows-') else '')
         message = root / 'signed-payload'
@@ -80,6 +82,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--version', required=True)
-    parser.add_argument('--plugin', choices=['pdf', 'arxiv'], default='pdf')
+    parser.add_argument('--plugin', choices=['pdf', 'arxiv', 'documents', 'github'], default='pdf')
     options = parser.parse_args()
     verify(options.binary, options.version, options.plugin)

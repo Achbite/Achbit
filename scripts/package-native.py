@@ -10,15 +10,13 @@ import time
 import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
+from native_plugins import contracts
 
 MAX_PROGRAM = 64 * 1024 * 1024
 
 # The release invocation selects a reviewed contract. No manifest field, argument
 # or tool effect is supplied by the candidate program.
-PLUGINS = {
-    'pdf': ('PDF Reader', 'achbit-plugin-pdf', 'achbit.pdf-reader.process.v1', 'workspaceRead'),
-    'arxiv': ('arXiv', 'achbit-arxiv', 'achbit.arxiv.process.v1', 'networkRead'),
-}
+PLUGINS = contracts()
 
 
 def compact(value):
@@ -74,8 +72,8 @@ def add_entry(archive, name, mode, content):
 
 
 def package(binary, key, version, commit, base_url, expires_at, out, plugin='pdf'):
-    name, program, runtime, effect = PLUGINS[plugin]
-    plugin_id = 'achbit-' + plugin
+    contract = PLUGINS[plugin]
+    name, program, plugin_id = contract['name'], contract['entry'], contract['id']
     if out.resolve() in key.resolve().parents:
         raise ValueError('Keep publisher private keys outside public output')
     if not re.fullmatch(r'(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}', version, re.ASCII):
@@ -83,11 +81,11 @@ def package(binary, key, version, commit, base_url, expires_at, out, plugin='pdf
     if not re.fullmatch(r'[a-f0-9]{40}(?:[a-f0-9]{24})?', commit):
         raise ValueError('Supply the full reviewed source commit')
     url = urlsplit(base_url)
-    if (url.username is not None or url.query or url.fragment or url.password is not None or
+    if (url.username is not None or '?' in base_url or '#' in base_url or url.password is not None or url.port == 0 or
             not (url.scheme == 'http' and url.hostname == '127.0.0.1' and url.path in ('', '/') or
                  url.scheme == 'https' and url.hostname == 'github.com' and not url.port and
-                 re.fullmatch(r'/Achbite/(?:Achbit|achbit-plugins)/releases/download/[\w.-]+/?', url.path)
-                 and url.path.rstrip('/').split('/')[-1] not in ('latest', 'HEAD', 'main', 'master'))):
+                 re.fullmatch(r'/Achbite/(?:Achbit|achbit-plugins)/releases/download/[\w.-]+/?', url.path, re.ASCII)
+                 and url.path.rstrip('/').split('/')[-1] not in ('.', '..', 'latest', 'HEAD', 'main', 'master'))):
         raise ValueError('Expected a pinned Achbite release or the isolated loopback server')
     if expires_at <= int(time.time()):
         raise ValueError('A new package must be unexpired')
@@ -103,8 +101,8 @@ def package(binary, key, version, commit, base_url, expires_at, out, plugin='pdf
     identity = dict(version=version, target=target, executableSize=len(data),
                     executableSha256=hashlib.sha256(data).hexdigest())
     manifest = dict(identity, schemaVersion=1, publisherId='achbite', id=plugin_id, manifestId=plugin,
-                    uri=f'plugin://{plugin}@first-party', runtime=runtime,
-                    hostApi=2, entry=entry, effect=effect, sourceCommit=commit,
+                    uri=contract['uri'], runtime=contract['runtime'],
+                    hostApi=2, entry=entry, effect=contract['effect'], sourceCommit=commit,
                     license='MIT', expiresAt=expires_at,
                     minGlibc=glibc_floor(binary) if target.startswith('linux-') else None)
     signed = sign(manifest, key)

@@ -20,6 +20,7 @@ if sys.flags.isolated and __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import windows_signing
+import native_plugins
 
 from gui_assets import copy_gui_assets
 from version import build_version
@@ -52,11 +53,11 @@ def copy_gui(root, destination, debug=False):
     copy_gui_assets(root / 'userspace/gui/dist-achbit-gui', destination, diagnostics)
 
 
-def copy_guides(root, destination):
+def copy_guides(root, destination, *, include_skills=True):
     shutil.copytree(root / 'docs/product', destination / 'docs/product')
     shutil.copytree(root / 'docs/plugins', destination / 'docs/plugins')
     # Only ship declared resources. Local references and review drafts stay in the checkout.
-    skills = json.loads((root / 'userspace/protocol/src/bundledSkills.json').read_text(encoding='utf-8'))
+    skills = json.loads((root / 'userspace/protocol/src/bundledSkills.json').read_text(encoding='utf-8')) if include_skills else {}
     for name, spec in skills.items():
         for relative in ['SKILL.md', *spec.get('resources', [])]:
             target = destination / 'docs/plugins' / name / relative
@@ -67,9 +68,15 @@ def copy_guides(root, destination):
 
 def copy_session_runtime(root, destination, debug=False):
     copy_js_package(root / 'userspace/session-core', destination / 'session-core', debug)
-    copy_js_package(root / 'userspace/protocol', destination / 'node_modules/@achbit/protocol')
-    copy_guides(root, destination)
+    protocol = destination / 'node_modules/@achbit/protocol'
+    copy_js_package(root / 'userspace/protocol', protocol)
+    core = native_plugins.core_only()
+    if core:
+        (protocol / 'dist/bundledSkills.json').write_text('{}\n', encoding='utf-8')
+    copy_guides(root, destination, include_skills=not core)
     shutil.copy2(root / 'LICENSE', destination / 'LICENSE')
+    if core:
+        return
     document_notices = root / 'skills/achbit-documents'
     shutil.copytree(document_notices / 'licenses', destination / 'licenses/documents/licenses')
     shutil.copy2(document_notices / 'THIRD_PARTY_NOTICES.md', destination / 'licenses/documents/THIRD_PARTY_NOTICES.md')
@@ -115,6 +122,13 @@ HOST_PROGRAMS = {
 }
 
 
+def host_programs():
+    programs = HOST_PROGRAMS.copy()
+    if not native_plugins.bundled():
+        del programs['achbit-first-party-provider']
+    return programs
+
+
 CLI_GLIBC = (2, 28)
 
 
@@ -132,16 +146,22 @@ def check_cli_elf(binary, machine):
 def linux_cli(root, native, output, machine):
     """Build from the shared compiler outputs, never from a user's installation."""
     arch = {'x86_64': 'x64', 'aarch64': 'arm64'}[machine]
-    name = f'Achbit-CLI-{build_version(root)}-linux-{arch}-minimal'
+    version = build_version(root)
+    name = f'Achbit-CLI-{version}-linux-{arch}-minimal'
     output.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         stage = Path(scratch) / name
         copy_session_runtime(root, stage)
+        metadata = dict(native_plugins.metadata(), version=version, platform=f'linux-{arch}',
+                        sourceCommit=os.environ.get('ACHBIT_BUILD_COMMIT', 'unknown'))
+        (stage / 'BUILDINFO.json').write_text(json.dumps(metadata, indent=2) + '\n')
         for entry in ('session-core/dist/sessionServiceBridge.js', 'node_modules/@achbit/protocol/dist/index.js'):
             if not (stage / entry).is_file():
                 raise ValueError(f'Missing shared runtime entry: {entry}')
-        for source, target in HOST_PROGRAMS.items():
+        binaries = []
+        for source, target in host_programs().items():
             binary = stage / ('achbit-cli.bin' if target == 'achbit-cli' else target)
+            binaries.append(binary.name)
             if machine == os.uname().machine:
                 subprocess.run(['strip', '--strip-unneeded', '-o', binary, native / source], check=True)
             else:
@@ -151,6 +171,7 @@ def linux_cli(root, native, output, machine):
         glibc = '.'.join(map(str, CLI_GLIBC))
         for suffix, target in [('sh', 'achbit-cli'), ('md', 'README.md')]:
             template = (root / f'scripts/installers/linux-cli.{suffix}').read_text(encoding='utf-8')
+            template = template.replace('@PROGRAMS@', ' '.join(binaries))
             (stage / target).write_text(template.replace('@MACHINE@', machine).replace('@GLIBC@', glibc), encoding='utf-8')
         (stage / 'achbit-cli').chmod(0o755)
         archive = Path(scratch) / (name + '.tar.xz')
@@ -204,7 +225,7 @@ def assemble(args, windows_identity=None):
     binaries.mkdir(parents=True, exist_ok=True)
     shutil.copytree(args.shared, resources, dirs_exist_ok=True)
     suffix = '.exe' if windows else ''
-    names = {**HOST_PROGRAMS, 'achbit-tui': 'achbit-tui', 'Achbit': 'Achbit'}
+    names = {**host_programs(), 'achbit-tui': 'achbit-tui', 'Achbit': 'Achbit'}
     if windows:
         # macOS ships the executor as a separately signed App; Windows uses a sibling program.
         names['Achbit-Computer-Use'] = WINDOWS_COMPUTER_USE.removesuffix('.exe')
@@ -265,6 +286,7 @@ def assemble(args, windows_identity=None):
     # Linux uses Achbit, achbit-cli and achbit-tui. An achbit alias would
     # collide with the GUI on case-insensitive host-mounted directories.
     metadata = {'version': version, 'platform': args.platform, 'sourceCommit': os.environ.get('ACHBIT_BUILD_COMMIT', 'unknown'), 'builtAt': os.environ['ACHBIT_BUILD_TIME'], 'buildKind': 'debug' if debug else 'normal', 'debugControl': debug}
+    metadata.update(native_plugins.metadata())
     (resources / 'BUILDINFO.json').write_text(json.dumps(metadata, indent=2) + '\n')
     if macos:
         macos_tui_resources(root, resources)

@@ -1,6 +1,6 @@
-# Signed native plugin pilot — PDF Reader and arXiv
+# Signed native plugins
 
-The compatibility build still includes both readers. An upgrade alone never
+The compatibility build includes PDF Reader, arXiv, Documents and GitHub. An upgrade alone never
 fetches, enables or replaces a plugin. Existing URI selections, disabled
 preferences, file access and tool names survive the change. Desktop Skill
 selection is unchanged.
@@ -9,6 +9,16 @@ selection is unchanged.
 
 Set the following switches for the **whole build**, never at runtime.
 The normal packaging scripts configure the provider features accordingly.
+For the Linux CLI use `ACHBIT_BUNDLED_PLUGINS=none` to omit the shared
+provider, preinstalled native tools and bundled Skills. The archive keeps
+the CLI, Kernel, SSH Web Host and Session runtime. Node.js remains a system
+dependency. User extensions and their settings stay in the user directory.
+The compatibility desktop keeps its existing preinstalled tools and Skills.
+Changing the CLI profile alone does not migrate desktop users.
+
+Individual compatibility builds can set `ACHBIT_BUNDLED_DOCUMENTS=0` and
+`ACHBIT_BUNDLED_GITHUB=0` independently. The table below describes the
+two reader switches with the other defaults unchanged.
 
 | ACHBIT_BUNDLED_PDF | ACHBIT_BUNDLED_ARXIV | Bundled readers | PDF text decoder in provider |
 | --- | --- | --- | --- |
@@ -17,10 +27,9 @@ The normal packaging scripts configure the provider features accordingly.
 | 1 | 0 | PDF Reader | Yes |
 | 0 | 0 | Neither | No |
 
-For a manual Cargo build, pair both switches with the corresponding provider
-features. Start with `--no-default-features` for a reduced build and select
-`achbit-first-party-tools/bundled-pdf` or
-`achbit-first-party-tools/bundled-arxiv` for each retained implementation.
+For manual builds, source `scripts/build-readers.sh` and call
+`achbit_build_host cargo build --release -p achbit-kernel-daemon -p achbit-first-party-tools -p achbit-host-web -p achbit-cli`.
+This pairs the distribution policy with the provider features.
 Removing both readers leaves document rendering, GitHub and the rest of
 the provider in place. Each independent binary includes its own decoder so
 either can be installed, updated, disabled or removed without the other.
@@ -29,8 +38,20 @@ either can be installed, updated, disabled or removed without the other.
 | --- | --- | --- |
 | `native:achbit-pdf` | `plugin://pdf@first-party` | Workspace read |
 | `native:achbit-arxiv` | `plugin://arxiv@first-party` | Network read |
+| `native:achbit-documents` | `plugin://documents@builtin` | Approved workspace write |
+| `native:achbit-github` | `plugin://github@first-party` | GitHub reads and individually authorized writes |
 
-A Host exposes its signed readers by registration ID in `plugins` and keeps
+Documents provides the Typst renderer, templates and reference files. The
+Host controls output and archiving. Selecting the independent version binds
+its guide to the same executable for the lifetime of the request. Restricting
+external execution also blocks launching its guide reader or PDF renderer.
+
+The independent GitHub runner currently requires Linux ARM64, Bubblewrap
+and working user namespaces. Only the Host can access the selected GitHub
+account or perform requests. Plugin installation never authorizes login or
+a remote write. An explicit disconnect disables legacy environment fallback.
+
+A Host exposes signed native plugins by registration ID in `plugins` and keeps
 the old top-level `pdf` status. An absent reader retains the historical
 `removed` state. Use `bundledAvailable` to determine whether Restore exists.
 A saved plan applies only to its original registration and distribution.
@@ -95,7 +116,7 @@ variables and honors no-proxy exclusions. Credential-bearing proxy URLs
 are rejected to avoid exporting secrets or silently bypassing a proxy.
 Use the bundled build for environments that require embedded proxy credentials.
 
-## Before changing a reader
+## Before changing a distribution
 
 Run the compatibility CLI beside the existing package as the same OS user. On
 SSH, run it on the machine that owns the session. Use the same user directories
@@ -216,8 +237,13 @@ marketplace with an absolute `ACHBIT_USER_ROOT`. Never distribute test keys.
 The marketplace repository documents test signing and index generation in
 `native/README.md`.
 
-Each reader has its own Cargo workspace. Run `cargo test --locked` and
-`cargo build --release --locked` from `plugins/pdf-reader` and `plugins/arxiv`.
+Each plugin has its own Cargo workspace. Run `cargo test --locked` and
+`cargo build --release --locked` in `plugins/pdf-reader`, `plugins/arxiv`,
+`plugins/documents` and `plugins/github`. Documents also needs the source
+tree for `skills/achbit-documents`. The marketplace can validate a complete
+index with `scripts/check_v2.py` and stage verified ZIPs with
+`scripts/assemble_offline.py`. Use the Host's offline installer for each ZIP.
+The inventory alone confers no authority to install or activate code.
 Keep the shared sources in `plugins/native-support`. To check a pair of
 test builds, run this command in the product checkout with a packaged debug CLI,
 the adjacent marketplace checkout, OpenSSL 3 and a compatible target. On Linux

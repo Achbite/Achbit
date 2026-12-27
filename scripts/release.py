@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 
+import native_plugins
 from version import GUI_LOCK, plan as version_plan, project_version, valid_version
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -304,6 +305,12 @@ class Workflow:
 
     def preflight(self):
         self.receipt['initial_head'] = self.check_source()
+        try:
+            self.receipt['pluginBuild'] = native_plugins.metadata(public=self.data['mode'] == 'release')
+        except (KeyError, OSError, ValueError) as error:
+            raise WorkflowError(f'Invalid native plugin build configuration: {error}') from error
+        if self.data['mode'] == 'release' and native_plugins.core_only():
+            require('linux' in self.data['release']['platforms'], 'A core-only CLI needs a Linux release stage')
         require(not os.environ.get('ACHBIT_BUILD_VERSION') and os.environ.get('ACHBIT_BUILD_KIND', 'normal') == 'normal',
                 'Release workflow cannot use a Debug version override')
         settings = dict(line.split('=', 1) for line in self.run(['make', '--no-print-directory', '-s', 'docker-info']).splitlines() if '=' in line)
@@ -382,13 +389,32 @@ class Workflow:
     def build(self, stages):
         environment = {'ACHBIT_BUILD_COMMIT': self.git('rev-parse', 'HEAD'),
                        'ACHBIT_OUTPUT_DIR': self.container_path(self.output / 'bin')}
+        # Inherit only the compiler's public settings by name. Signing keys
+        # and pilot-only URLs must never be passed to the build container.
+        for name in native_plugins.KEY_NAMES:
+            if name in os.environ:
+                environment[name] = None
+        # Explicit defaults also override stale bundle flags in reused containers.
+        # A core CLI may be requested alongside individual CLI omissions. None
+        # of those omissions apply to the companion compatibility desktop.
+        desktop = native_plugins.core_only() and any(
+            s.startswith('package-') and s != 'package-linux-cli' for s in stages)
+        environment['ACHBIT_BUNDLED_PLUGINS'] = '' if desktop or 'ACHBIT_BUNDLED_PLUGINS' not in os.environ else None
+        for slug in native_plugins.contracts():
+            name = native_plugins.flag(slug)
+            environment[name] = '1' if desktop or name not in os.environ else None
         if 'package-windows' in stages and 'ACHBIT_WINDOWS_TIMESTAMP_URL' in os.environ:
             # Docker inherits the value by name, keeping the service URL out of release logs.
             environment['ACHBIT_WINDOWS_TIMESTAMP_URL'] = None
         runtime = os.environ.get('ACHBIT_APPIMAGE_RUNTIME')
         if runtime:
             environment['ACHBIT_APPIMAGE_RUNTIME'] = self.container_path(Path(runtime).resolve())
-        command = ['bash', './build.sh']
+        # Do not inherit stale trust pins from a reusable build container.
+        command = ['env']
+        for name in native_plugins.KEY_NAMES:
+            if name not in environment:
+                command += ['-u', name]
+        command += ['bash', './build.sh']
         for stage in stages:
             command += ['--stage', stage]
         self.container_run(*command, environment=environment)
@@ -505,9 +531,15 @@ class Workflow:
     def publish(self):
         with self.stage('package'):
             stages = ['package-' + p for p in self.data['release']['platforms']]
-            if 'package-linux' in stages:
-                stages.append('package-linux-cli')
-            self.build(stages)
+            if native_plugins.core_only():
+                # A core-only Linux CLI and a compatible desktop need different
+                # Host compilations, even when they share a release version.
+                self.build(stages)
+                self.build(['package-linux-cli'])
+            else:
+                if 'package-linux' in stages:
+                    stages.append('package-linux-cli')
+                self.build(stages)
         with self.stage('sign-feed'):
             artifacts, updates = self.artifact_paths()
             env = {**os.environ, 'CONTAINER_NAME': self.container, 'WORKDIR_IN_CTNR': self.workdir}

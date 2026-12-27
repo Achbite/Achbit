@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real disposable Git effects with compiler/Docker/GitHub boundaries replaced, never a live release."""
+import base64
 import hashlib
 import importlib.util
 import json
@@ -80,6 +81,14 @@ class Boundaries(release.Workflow):
                 if self.fail_test:
                     raise release.WorkflowError('fixture test failure', 23)
                 return 'fixture test command completed'
+            if args[:1] == ['env']:
+                clean = ['env']
+                for key in release.native_plugins.KEY_NAMES:
+                    if key not in os.environ:
+                        clean += ['-u', key]
+                if args[:len(clean)] != clean:
+                    raise AssertionError(f'Unexpected build environment: {args}')
+                args = args[len(clean):]
             if args[:2] == ['bash', './build.sh']:
                 self.build_calls = getattr(self, 'build_calls', []) + [args]
                 if any(a.startswith('package-') for a in args):
@@ -189,7 +198,7 @@ class ReleaseTests(unittest.TestCase):
             write(self.root, name, '{"version": "0.1.0"}\n')
         write(self.root, 'CITATION.cff', 'cff-version: 1.2.0\nversion: 0.1.0\n')
         subprocess.run(['cargo', 'generate-lockfile', '--offline', '--manifest-path', str(self.root / version.GUI_MANIFEST)], check=True, capture_output=True)
-        for name in ('release.sh', 'release.py', 'version.py', 'package-updates.py'):
+        for name in ('release.sh', 'release.py', 'version.py', 'package-updates.py', 'native_plugins.py'):
             write(self.root, 'scripts/' + name, (ROOT / 'scripts' / name).read_text())
         write(self.root, 'first.txt', 'old first\n')
         write(self.root, 'second.txt', 'old second\n')
@@ -459,6 +468,102 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(release.WorkflowError, 'source/target/state'):
             flow.execute()
         self.assertFalse(any(cmd[:3] in (['gh', 'pr', 'merge'], ['gh', 'pr', 'edit']) for cmd in flow.calls))
+
+    def test_core_cli_and_desktop_have_separate_builds_and_only_inherit_public_keys(self):
+        flow = self.workflow('release')
+        settings = dict(ACHBIT_BUNDLED_PLUGINS='none', ACHBIT_BUNDLED_DOCUMENTS='0',
+                        ACHBIT_MARKET_PUBLIC_KEY=base64.b64encode(b'm' * 32).decode(),
+                        ACHBIT_NATIVE_PUBLIC_KEY=base64.b64encode(b'p' * 32).decode(),
+                        ACHBIT_PILOT_MARKET_URL='private-address', ACHBIT_NATIVE_PRIVATE_KEY='private-key')
+        with patch.dict(os.environ, settings):
+            flow.execute()
+        builds = [cmd for cmd in flow.calls if './build.sh' in cmd]
+        self.assertEqual(len(builds), 3)
+        for command in builds:
+            self.assertIn('ACHBIT_MARKET_PUBLIC_KEY', command)
+            self.assertIn('ACHBIT_NATIVE_PUBLIC_KEY', command)
+            self.assertNotIn('ACHBIT_NATIVE_PRIVATE_KEY', command)
+            self.assertNotIn('ACHBIT_PILOT_MARKET_URL', command)
+            self.assertNotIn(settings['ACHBIT_NATIVE_PUBLIC_KEY'], ' '.join(command))
+            self.assertIn('env -u ACHBIT_PDF_PUBLIC_KEY bash ./build.sh', ' '.join(command))
+        for stage in (builds[0], builds[2]):
+            self.assertIn('ACHBIT_BUNDLED_DOCUMENTS', stage)
+        for slug in ('PDF', 'ARXIV', 'DOCUMENTS', 'GITHUB'):
+            flag = 'ACHBIT_BUNDLED_' + slug
+            self.assertIn(flag + '=1', builds[1])
+            self.assertNotIn(flag, builds[1])
+            self.assertNotIn(flag + '=0', builds[1])
+        self.assertIn('ACHBIT_BUNDLED_PLUGINS=', builds[1])
+        self.assertIn('package-linux', builds[1])
+        self.assertNotIn('package-linux-cli', builds[1])
+        self.assertIn('ACHBIT_BUNDLED_PLUGINS', builds[2])
+        self.assertIn('package-linux-cli', builds[2])
+        self.assertEqual(flow.receipt['pluginBuild']['bundledNativePlugins'], [])
+        self.assertEqual(flow.receipt['pluginBuild']['pluginKeyFingerprints']['publisher'],
+                         hashlib.sha256(b'p' * 32).hexdigest())
+
+    def test_bad_plugin_pins_rejected_at_preflight(self):
+        market = base64.b64encode(b'm' * 32).decode()
+        flow = self.workflow('release')
+        for settings in [dict(ACHBIT_BUNDLED_PLUGINS='none'),
+                         dict(ACHBIT_MARKET_PUBLIC_KEY=market),
+                         dict(ACHBIT_MARKET_PUBLIC_KEY=market, ACHBIT_PDF_PUBLIC_KEY=market),
+                         dict(ACHBIT_MARKET_PUBLIC_KEY=market, ACHBIT_NATIVE_PUBLIC_KEY='bad')]:
+            with self.subTest(settings=list(settings)), patch.dict(os.environ, settings):
+                with self.assertRaisesRegex(release.WorkflowError, 'public keys|Invalid native plugin build'):
+                    flow.preflight()
+        self.assertEqual(git(self.root, 'rev-parse', 'HEAD'), self.initial)
+        self.assertFalse(any(command[:2] == ['docker', 'exec'] for command in flow.calls))
+
+    def test_every_public_omission_requires_two_distinct_valid_pins_before_build(self):
+        flow = self.workflow('release')
+        flags = ['ACHBIT_BUNDLED_' + slug for slug in ('PDF', 'ARXIV', 'DOCUMENTS', 'GITHUB')]
+        market = base64.b64encode(b'm' * 32).decode()
+        for omitted in [{flag: '0'} for flag in flags] + [dict.fromkeys(flags, '0')]:
+            for pins in [{}, dict(ACHBIT_MARKET_PUBLIC_KEY=market),
+                         dict(ACHBIT_MARKET_PUBLIC_KEY=market, ACHBIT_NATIVE_PUBLIC_KEY=market),
+                         dict(ACHBIT_MARKET_PUBLIC_KEY=market, ACHBIT_NATIVE_PUBLIC_KEY='bad')]:
+                with self.subTest(omitted=list(omitted), pins=list(pins)), patch.dict(os.environ, omitted, **pins):
+                    with self.assertRaisesRegex(release.WorkflowError, 'public keys|Invalid native plugin build'):
+                        flow.preflight()
+        self.assertFalse(any(command[:2] == ['docker', 'exec'] for command in flow.calls))
+        self.assertEqual(git(self.root, 'rev-parse', 'HEAD'), self.initial)
+
+    def test_partial_public_release_accepts_legacy_publisher_pin(self):
+        flow = self.workflow('release')
+        with patch.dict(os.environ, ACHBIT_BUNDLED_GITHUB='0',
+                        ACHBIT_MARKET_PUBLIC_KEY=base64.b64encode(b'm' * 32).decode(),
+                        ACHBIT_PDF_PUBLIC_KEY=base64.b64encode(b'p' * 32).decode()):
+            flow.preflight()
+        self.assertCountEqual(flow.receipt['pluginBuild']['bundledNativePlugins'], [
+            'plugin://pdf@first-party', 'plugin://arxiv@first-party', 'plugin://documents@builtin'])
+        self.assertEqual(flow.receipt['pluginBuild']['pluginKeyFingerprints']['publisher'],
+                         hashlib.sha256(b'p' * 32).hexdigest())
+
+    def test_invalid_switches_rejected_even_when_core_profile_would_mask_them(self):
+        flow = self.workflow()
+        for key, value in [('PDF', ''), ('ARXIV', 'true'), ('DOCUMENTS', 'off'), ('GITHUB', '2')]:
+            flag = 'ACHBIT_BUNDLED_' + key
+            for extra in [{}, {'ACHBIT_BUNDLED_PLUGINS': 'none'}]:
+                with self.subTest(flag=flag, extra=extra), patch.dict(os.environ, {flag: value, **extra}):
+                    with self.assertRaisesRegex(release.WorkflowError, flag):
+                        flow.preflight()
+        self.assertFalse(any(command[:2] == ['docker', 'exec'] for command in flow.calls))
+
+    def test_local_structure_build_allows_no_pins(self):
+        flow = self.workflow()
+        with patch.dict(os.environ, ACHBIT_BUNDLED_PLUGINS='none'):
+            flow.preflight()
+        self.assertEqual(flow.receipt['pluginBuild']['bundledNativePlugins'], [])
+        self.assertEqual(flow.receipt['pluginBuild']['pluginKeyFingerprints'], {})
+
+    def test_host_and_packager_require_lowercase_ascii_slugs(self):
+        contract = self.directory / 'contract.json'
+        for slug in ('pdf2', 'Test', 'PDF', 'pdf-reader', '', 'résumé'):
+            contract.write_text(json.dumps([dict(slug=slug, id='achbit-' + slug)]))
+            with self.subTest(slug=slug), patch.object(release.native_plugins, 'CONTRACT', contract):
+                with self.assertRaisesRegex(ValueError, 'plugin identity'):
+                    release.native_plugins.contracts()
 
     def test_release_uses_merged_source_real_version_and_complete_draft(self):
         flow = self.workflow('release')
