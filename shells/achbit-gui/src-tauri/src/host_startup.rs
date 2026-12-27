@@ -10,7 +10,7 @@ pub(super) fn start_host_processes(
 ) -> HostStartupStatusV1 {
     let deadline = Instant::now() + startup::STARTUP_BUDGET;
     let attempt_id = startup_attempt_id();
-    let Some(_startup_lease) = processes.begin_startup(target.ssh.is_some()) else {
+    let Some(_startup_lease) = processes.begin_startup() else {
         if !processes.is_shutting_down() {
             return status.read();
         }
@@ -287,6 +287,20 @@ fn spawn_host_processes_if_available(
             false,
         )
     })?;
+    shared_start_guard
+        .resume_force_quit_until(
+            &data_root,
+            deadline.min(Instant::now() + Duration::from_secs(5)),
+        )
+        .map_err(|error| {
+            startup_failure(
+                "sharedHost",
+                "host_force_quit_cleanup_failed",
+                None,
+                error.to_string(),
+                true,
+            )
+        })?;
     let shared = achbit_host_connection::LocalHostConnection::discover_until(&data_root, deadline)
         .map_err(|error| {
             startup_failure(
@@ -309,6 +323,21 @@ fn spawn_host_processes_if_available(
         target.daemon_port = address.port().to_string();
         host_tokens.daemon = connection.shell_token().to_string();
         host_tokens.instance_id = connection.identity.instance_id.clone();
+        processes.remember_for_quit(&data_root, connection, deadline);
+    } else {
+        // A retry can spawn a different daemon in the same desktop.
+        host_tokens.instance_id =
+            generate_local_identity(HOST_INSTANCE_ID_PREFIX, is_valid_host_instance_id).map_err(
+                |error| {
+                    startup_failure(
+                        "daemonSpawn",
+                        "host_instance_id_failed",
+                        None,
+                        error.to_string(),
+                        true,
+                    )
+                },
+            )?;
     }
 
     let web_dir = runtime_locations()

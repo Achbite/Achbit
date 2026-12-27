@@ -8,6 +8,8 @@ mod paths;
 pub use paths::{configure_runtime_child, configured_path, runtime_root};
 pub mod attached_process;
 mod client_lease;
+mod force_quit;
+pub use force_quit::PreparedForceQuit;
 #[cfg(any(target_os = "macos", windows))]
 pub mod computer_use;
 pub mod development_service;
@@ -207,29 +209,7 @@ impl LocalHostConnection {
         Ok(PublishedHostConnection { path })
     }
 
-    /// A refused or timed-out connection is not reusable. A live listener must
-    /// prove the exact instance; the daemon root lease still prevents a second owner.
-    pub fn discover(root: &Path) -> io::Result<Option<Self>> {
-        Self::discover_until(root, Instant::now() + Duration::from_secs(5))
-    }
-
-    pub fn discover_until(root: &Path, deadline: Instant) -> io::Result<Option<Self>> {
-        Self::discover_with_connector_until(root, TcpStream::connect_timeout, deadline)
-    }
-
-    #[cfg(test)]
-    fn discover_with_connector(
-        root: &Path,
-        connect: impl FnOnce(&SocketAddr, Duration) -> io::Result<TcpStream>,
-    ) -> io::Result<Option<Self>> {
-        Self::discover_with_connector_until(root, connect, Instant::now() + Duration::from_secs(5))
-    }
-
-    fn discover_with_connector_until(
-        root: &Path,
-        connect: impl FnOnce(&SocketAddr, Duration) -> io::Result<TcpStream>,
-        deadline: Instant,
-    ) -> io::Result<Option<Self>> {
+    fn published(root: &Path) -> io::Result<Option<Self>> {
         let path = root.join(CONNECTION_FILE);
         let context = |operation: &str, error| {
             host_io_error(format!("{operation} {}", path.display()), error)
@@ -257,6 +237,39 @@ impl LocalHostConnection {
                 io::Error::new(io::ErrorKind::InvalidData, "Invalid Host connection file")
             })?;
         connection.validate()?;
+        Ok(Some(connection))
+    }
+
+    /// A refused or timed-out connection is not reusable. A live listener must
+    /// prove the exact instance; the daemon root lease still prevents a second owner.
+    pub fn discover(root: &Path) -> io::Result<Option<Self>> {
+        Self::discover_until(root, Instant::now() + Duration::from_secs(5))
+    }
+
+    pub fn discover_until(root: &Path, deadline: Instant) -> io::Result<Option<Self>> {
+        Self::discover_with_connector_until(root, TcpStream::connect_timeout, deadline)
+    }
+
+    #[cfg(test)]
+    fn discover_with_connector(
+        root: &Path,
+        connect: impl FnOnce(&SocketAddr, Duration) -> io::Result<TcpStream>,
+    ) -> io::Result<Option<Self>> {
+        Self::discover_with_connector_until(root, connect, Instant::now() + Duration::from_secs(5))
+    }
+
+    fn discover_with_connector_until(
+        root: &Path,
+        connect: impl FnOnce(&SocketAddr, Duration) -> io::Result<TcpStream>,
+        deadline: Instant,
+    ) -> io::Result<Option<Self>> {
+        let Some(connection) = Self::published(root)? else {
+            return Ok(None);
+        };
+        let path = root.join(CONNECTION_FILE);
+        let context = |operation: &str, error| {
+            host_io_error(format!("{operation} {}", path.display()), error)
+        };
         let address = connection.address()?;
         let stream = match connect(
             &address,

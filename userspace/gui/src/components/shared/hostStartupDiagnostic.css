@@ -29,3 +29,4 @@
 .host-startup-diagnostic pre { font-size: 12px; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; border-radius: 8px; background: color-mix(in srgb, var(--ac-foreground) 8%, transparent); }
 .host-startup-diagnostic__log { display: grid; gap: 8px; margin-top: 16px; }
 .host-startup-diagnostic__log code { font-size: 12px; overflow-wrap: anywhere; }
+.host-startup-diagnostic__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
