@@ -90,6 +90,9 @@ export function createMessageSubmission(context: DraftView, cache: ProjectionCac
       const controls = selected ? await freshRun(selected, insertRunId) : null;
       if (context.currentGeneration() !== submissionGeneration || get().sessionId !== selected) throw new Error('conversation_session_changed');
       const activeRun = controls?.run;
+      if (activeRun?.approvalRecovery && (activeRun.approvalRecovery !== 'retry' || retained.afterRun)) {
+        throw new Error('run_binding_lost');
+      }
       if (insertRunId && (activeRun?.runId !== insertRunId || !['running', 'waiting'].includes(activeRun.status))) {
         throw new Error('queued_input_run_unavailable'); // Never retarget an insert to a successor or start a new run.
       }

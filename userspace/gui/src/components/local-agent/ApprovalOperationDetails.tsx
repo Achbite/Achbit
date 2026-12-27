@@ -54,10 +54,12 @@ export function hasApprovalDetails(preview: EffectPreview): boolean {
     || preview.effects.length || preview.logicalTargets.length);
 }
 
-export function ApprovalOperationDetails({ preview, language, inline = false }: { preview: EffectPreview; language: UiLanguage; inline?: boolean }) {
+export function ApprovalOperationDetails({ preview, language, inline = false, readOnly = false }: {
+  preview: EffectPreview; language: UiLanguage; inline?: boolean; readOnly?: boolean;
+}) {
   const operation = preview.operation;
   const workspace = operation?.workspaceRoot ?? preview.authorizationContext?.workspaceRoot;
-  if (!hasApprovalDetails(preview)) return null;
+  if (!readOnly && !hasApprovalDetails(preview)) return null;
   const title = t(language, operation ? 'agent.approval.environment' : 'agent.approval.targetEffects');
   const scope = operation?.executionScope;
   const targets = preview.logicalTargets.filter(target => !inline || target !== scope);
@@ -82,7 +84,7 @@ export function ApprovalOperationDetails({ preview, language, inline = false }: 
     <DisclosureSummary>{title}</DisclosureSummary>
     {data}
   </details>;
-  const summary = standardSummary(preview, language);
+  const summary = readOnly ? undefined : standardSummary(preview, language);
   return <section className="local-agent__approval-operation local-agent__decision-scope" aria-label={title}>
     <pre className="local-agent__decision-command"><code>{summary ?? preview.summary}</code></pre>
     {summary && preview.reviewPolicy?.githubConnection === true && <span>{t(language, 'agent.approval.githubConnection')}</span>}

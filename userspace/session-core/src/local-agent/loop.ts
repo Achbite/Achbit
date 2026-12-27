@@ -22,7 +22,7 @@ import { waitForRetryAt } from './providerAttempts.js';
 import { modelContextEvents } from './modelContext.js';
 import { stageForRequest } from './sessionCapabilities.js';
 import { coordinatorAudience, usesProjectInbox } from './sessionMode.js';
-import { consumeProvider } from './loopProvider.js';
+import { consumeProvider, replayCallIds } from './loopProvider.js';
 import { capacityTicket, CapacityStartUnknown } from './agentCapacity.js';
 import { TruncatedToolOutput } from './truncatedOutput.js';
 import { approvedSetup } from './pluginSetup.js';
@@ -137,6 +137,13 @@ export async function runAgentLoop(
     const recoveredThrough = command.type === 'recover' ? snapshot.state.revision : 0;
     if (command.type === 'cancel') return await cancelRun(snapshot, command, deps, commit);
     const continuation = snapshot.state.run?.continuation;
+    const start = snapshot.events.findLast(event => event.type === 'run.started' && event.runId === runId);
+    const reassessing = start?.type === 'run.started' && start.payload.reassessedRunId;
+    // A progress update or a fresh read can precede replay of an older write.
+    // The source chain is immutable across all turns of this continuation.
+    const sourceCallIds = continuation && replayCallIds(snapshot, continuation.runId);
+    let firstContinuationTurn = continuation && !Object.values(snapshot.state.providerTurns)
+      .some(turn => turn.runId === runId && turn.purpose === 'agent');
     if (continuation && !snapshot.state.contextCompositions.some(item => item.runId === runId)) {
       await waitForRetryAt(continuation.retryAt, signal);
       const compaction = continueCompaction(snapshot, continuation.providerRequestId, runId, deps.nextId);
@@ -264,12 +271,13 @@ export async function runAgentLoop(
             runId, payload: {...preparedProviderRequest.receipt, ...(audience ? {outputAudience:audience} : {})} }];
         });
         if (directoriesChanged) continue;
+        const checkReplay = Boolean(reassessing || firstContinuationTurn);
+        firstContinuationTurn = false;
         let turn;
         try {
           turn = await consumeProvider({ ...preparedProviderRequest.request, maxOutputTokens: budget.maxOutputTokens }, preparedProviderRequest.toolCodec,
             runId, audience==='internal' ? {...deps, updateAssistantDraft:()=>{}, updateReasoning:()=>{}, recordVisibleResponse:undefined} : deps,
-            signal, capabilities.controls, Boolean(continuation && !Object.values(snapshot.state.providerTurns).some(turn => turn.runId === runId && turn.purpose === 'agent')),
-            usesProjectInbox(runtime));
+            signal, capabilities.controls, checkReplay, usesProjectInbox(runtime), sourceCallIds);
         } catch (error) {
           if (!(error instanceof TruncatedToolOutput) || signal.aborted) throw error;
           await commit({ type: 'provider.turn.settled', sessionId: snapshot.state.sessionId, runId,

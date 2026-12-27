@@ -35,10 +35,12 @@ import { checkPreviewDesign } from './preview-design-check.mjs';
 import { checkPreviewLayout } from './preview-layout-check.mjs';
 import { checkLiveWindows } from './live-windows-check.mjs';
 import { checkArtifactOpening } from './artifact-opening-check.mjs';
+import { checkLongText } from './long-text-check.mjs';
 import { checkRichFormatBoundaries } from './rich-format-boundary-check.mjs';
 import { checkFileAttachmentCards } from './file-attachment-cards-check.mjs';
 import { checkAttachmentThumbnails } from './attachment-thumbnails-check.mjs';
 import { checkDisplayPlugins } from './display-plugin-check.mjs';
+import { checkGitHubAccount } from './github-account-check.mjs';
 import { checkPluginMarketplace } from './plugin-marketplace-check.mjs';
 import { checkSettingsPages, checkCompletionWindow } from './settings-system-check.mjs';
 import { checkReleaseHighlights } from './release-highlights-check.mjs';
@@ -107,9 +109,13 @@ try {
     await until('document.querySelector("#root")?.childElementCount>0'); await frame();
   };
   const navigate = (name, query) => navigateEntry(`/tests/manual/${name}.html`, query);
-  const click = async selector => {
+  const moveTo = async selector => {
     const point = await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('missing element');e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
     await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+    return point;
+  };
+  const click = async selector => {
+    const point = await moveTo(selector);
     await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
     await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point }); await frame();
   };
@@ -156,7 +162,7 @@ try {
     listeners.set(event, listener);
     return () => listeners.delete(event);
   };
-  const controls = { navigate, evaluate, cmd, until, frame, frameContent, click, key, selectAll, record, onFileChooser };
+  const controls = { navigate, evaluate, cmd, until, frame, frameContent, moveTo, click, key, selectAll, record, onFileChooser };
   async function checkReasoningSliderReopen() {
     const trigger = '.achbit-session-model__selector';
     for (const control of ['default', 'segments']) {
@@ -306,7 +312,9 @@ try {
     await evaluate(`(()=>{const e=document.querySelector('select[aria-label="${label}"]');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change',{bubbles:true}))})()`);
     await frame();
   };
-  if (process.argv.includes('--plugin-marketplace')) {
+  if (process.argv.includes('--github-account')) {
+    await checkGitHubAccount(controls);
+  } else if (process.argv.includes('--plugin-marketplace')) {
     await checkPluginMarketplace({ navigate, evaluate, cmd, until, click, frame, key, type, selectFixture, record });
   } else if (process.argv.includes('--member-rich-scale')) {
     await checkMemberRichScale(controls);
@@ -367,6 +375,8 @@ try {
     await checkReaderSplit(controls);
     await checkPaneMotion(controls);
     await checkSendEcho({ ...controls, type });
+  } else if (process.argv.includes('--long-text')) {
+    await checkLongText(controls);
   } else if (process.argv.includes('--artifact-opening-checks')) {
     await checkArtifactOpening(controls);
     if (process.argv.includes('--delivered-sample')) await checkArtifactOpening(controls, true);
@@ -420,7 +430,7 @@ try {
     checkWorkbenchScrollbarOwners, checkDisplayPlugins, checkReviewStabilization,
     c => checkScrollbars(c, '/built-reminder/completion.html'),
     checkNavigationRail, checkReadingRail, checkWorkbenchEdges, checkComposerAccessories, checkReaderLocationAndSize,
-    checkArtifactOpening, checkLiveWindows, completionChecks, checkUnappliedReminders, checkSettingsPages, checkPluginTip, checkCollaborationEditors,
+    checkArtifactOpening, checkLongText, checkLiveWindows, completionChecks, checkUnappliedReminders, checkSettingsPages, checkPluginTip, checkCollaborationEditors,
     checkComposerPluginMentions, checkReaderFileMenu, checkReaderSplit, checkReaderTreeReplay, checkPaneMotion, checkComposerOverlays, checkAttachmentThumbnails,
   ]) {
     await resetFixture();
@@ -613,8 +623,11 @@ try {
 } finally {
   ws?.close();
   if (browser?.pid && browser.exitCode === null && browser.signalCode === null) {
-    const closed = once(browser, 'close'); browser.kill(); await closed;
+    const exited = once(browser, 'exit'); browser.kill(); await exited;
   }
+  // Chrome's updater may inherit stderr long after the browser has exited.
+  // Release our pipe without waiting for unrelated processes to close it.
+  browser?.stderr?.destroy();
   await new Promise(done => server.close(done));
   await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }

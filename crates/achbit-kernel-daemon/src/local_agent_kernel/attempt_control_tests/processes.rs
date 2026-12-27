@@ -151,12 +151,19 @@ fn command_rules_precede_shell_permissions_without_spawning() {
         json!({"workspaceId":"workspace:test", "command":"rm -rf /"}),
     );
     let mut effect = kernel.prepare_tool(&request).unwrap();
-    for policy in ["allow", "ask", "deny"] {
+    for (external, shell) in [
+        ("allow", "ask"),
+        ("ask", "ask"),
+        ("deny", "ask"),
+        ("allow", "allow"),
+        ("allow", "review"),
+    ] {
         effect.generation = Arc::new(KernelGeneration {
             catalog: effect.generation.catalog.clone(),
             executor_config: effect.generation.executor_config.clone(),
             permissions: LocalAgentPermissionPolicy::from_settings(&json!({
-                "agent.permissions.external": policy,
+                "agent.permissions.external": external,
+                "agent.permissions.shell": shell,
                 "agent.permissions.workspaceMutation":"allow",
             }))
             .unwrap(),
@@ -464,6 +471,15 @@ fn input_snapshot_read_shell_is_allowed_and_mutation_is_a_call_rejection() {
         kernel.admit(&request, &effect).unwrap(),
         Admission::Allowed(_)
     ));
+    request.input["requestHostPermission"] = json!("Inspect with the Host environment");
+    let denied = kernel.execute(request.clone()).unwrap();
+    assert_eq!(denied["status"], "inputRejected");
+    assert_eq!(
+        denied["rejection"]["error"]["issues"][0]["rule"],
+        "readOnlyInput"
+    );
+    assert_eq!(denied["rejection"]["input"], request.input);
+    assert!(kernel.records.read(&request.call_id).unwrap().is_none());
     for (mode, scope) in [("write", "workspace"), ("read", "host")] {
         request.input = json!({"workspaceId":"workspace:test", "command":"pwd", "workspaceMode":mode, "executionScope":scope});
         let reply = kernel.execute(request.clone()).unwrap();

@@ -24,34 +24,27 @@ impl LocalAgentJournal {
         delegated_authorities(&*self.permission_model()?, session_id, run_id)
     }
 
-    pub(crate) fn non_workspace_authority_is_committed(
+    /// Inspect the committed grant and its revocation at the same model revision.
+    pub(crate) fn inspect_call_grant<T>(
         &self,
         session_id: &str,
         run_id: &str,
         call_id: &str,
         authority_id: &str,
         decision: &str,
-    ) -> Result<bool, LocalAgentStoreError> {
-        for (field, value) in [
-            ("sessionId", session_id),
-            ("runId", run_id),
-            ("callId", call_id),
-            ("authorityId", authority_id),
-        ] {
-            validate_id(field, value)?;
-        }
-        if !matches!(decision, "allow" | "deny") {
-            return Ok(false);
-        }
-        Ok(self
-            .permission_model()?
+        inspect: impl FnOnce(&crate::local_agent_authorities::Grant, bool) -> T,
+    ) -> Result<Option<T>, LocalAgentStoreError> {
+        let model = self.permission_model()?;
+        Ok(model
             .authorities
             .grant(session_id, authority_id)
-            .is_some_and(|grant| {
+            .filter(|grant| {
                 grant.run == run_id
                     && grant.call == call_id
+                    && matches!(decision, "allow" | "deny")
                     && grant.payload["decision"] == decision
-            }))
+            })
+            .map(|grant| inspect(grant, model.revoked(session_id, authority_id))))
     }
 
     pub(crate) fn session_browser_authority(
@@ -278,41 +271,6 @@ impl LocalAgentJournal {
             .files(session_id, run_id, environment))
     }
 
-    pub(crate) fn authority_revoked(
-        &self,
-        session_id: &str,
-        _run_id: &str,
-        authority_id: &str,
-    ) -> Result<bool, LocalAgentStoreError> {
-        Ok(self.permission_model()?.revoked(session_id, authority_id))
-    }
-
-    pub(crate) fn approval_matches_request(
-        &self,
-        session_id: &str,
-        run_id: &str,
-        call_id: &str,
-        authority_id: &str,
-        tool_name: &str,
-        input: &Value,
-        context: Option<&Value>,
-    ) -> Result<bool, LocalAgentStoreError> {
-        Ok(self
-            .permission_model()?
-            .authorities
-            .grant(session_id, authority_id)
-            .is_some_and(|grant| {
-                grant.run == run_id
-                    && grant.call == call_id
-                    && grant.tool["toolName"] == tool_name
-                    && grant.tool["input"] == *input
-                    && !grant.requested.is_null()
-                    && context.is_none_or(|context| {
-                        grant.requested["preview"]["authorizationContext"] == *context
-                    })
-            }))
-    }
-
     pub(crate) fn github_connection_decided(
         &self,
         session_id: &str,
@@ -325,41 +283,6 @@ impl LocalAgentJournal {
             .is_some_and(|grant| {
                 grant.requested["preview"]["reviewPolicy"]["githubConnection"] == true
             }))
-    }
-
-    pub(crate) fn approval_has_review(
-        &self,
-        session_id: &str,
-        authority_id: &str,
-        decision: &str,
-    ) -> Result<bool, LocalAgentStoreError> {
-        Ok(self
-            .permission_model()?
-            .authorities
-            .grant(session_id, authority_id)
-            .is_some_and(|grant| grant.review.as_deref() == Some(decision)))
-    }
-
-    pub(crate) fn approval_source(
-        &self,
-        session_id: &str,
-        authority_id: &str,
-    ) -> Result<String, LocalAgentStoreError> {
-        self.permission_model()?
-            .authorities
-            .grant(session_id, authority_id)
-            .map(|grant| {
-                grant.payload["source"]
-                    .as_str()
-                    .unwrap_or("user")
-                    .to_owned()
-            })
-            .ok_or_else(|| {
-                LocalAgentStoreError::new(
-                    "approval_authority_fact_read_failed",
-                    "Approval authority is missing.",
-                )
-            })
     }
 
     pub(crate) fn execution_authority(

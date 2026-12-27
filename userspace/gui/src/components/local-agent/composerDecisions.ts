@@ -26,14 +26,10 @@ export function composerDecisionView(composer: Pick<SessionProjection, 'pendingA
   return { stacked, concurrentDecisionKey, messageViewKey, showMessage, showApproval, foregroundInteractionId };
 }
 
-/** A run-level wait may belong to another call. Only this approval's handoff changes its owner. */
-export function awaitsApprovalReviewer(approval: SessionProjection['pendingApproval']): boolean {
-  return approval?.preview.approvalReviewer === 'agent' && approval.preview.review?.decision !== 'ask';
-}
-
-/** Automatic review remains a process fact, not a foreground user decision. */
+// A sibling call can keep the run waiting after the Host lost this review.
 export function isAutomaticApproval(approval: SessionProjection['pendingApproval'], run: SessionProjection['run'] | undefined): boolean {
-  return awaitsApprovalReviewer(approval) && (run?.status === 'running' || run?.status === 'waiting');
+  return !run?.approvalRecovery && approval?.preview.approvalReviewer === 'agent' && approval.preview.review?.decision !== 'ask'
+    && (run?.status === 'running' || run?.status === 'waiting');
 }
 export function isAutomaticPlanReview(plan: SessionProjection['pendingPlan'], permissions: SessionProjection['effectivePermissions'] | undefined): boolean {
   return plan?.review?.status === 'reviewing' && permissions?.['agent.permissions.workspaceMutation'] === 'review';

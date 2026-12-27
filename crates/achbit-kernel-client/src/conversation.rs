@@ -252,6 +252,10 @@ impl SessionProjection {
             .filter(move |item| seen.insert((&item.agent_session_id, &item.run_id)))
     }
 
+    pub fn approval_recovery(&self) -> Option<ApprovalRecovery> {
+        self.run.as_ref()?.approval_recovery
+    }
+
     pub fn current_approvals(&self) -> impl Iterator<Item = &ApprovalProjection> {
         self.pending_approvals
             .as_deref()

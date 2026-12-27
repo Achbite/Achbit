@@ -1,7 +1,7 @@
 import { KERNEL_REQUEST_VERSION, KERNEL_REPLY_VERSION, providerRuntimeForPurpose } from '@achbit/protocol';
 import type {
   SessionEvent, PlanAuthority, EffectPreview, ToolExecutionRequest, LocalAgentError, NewSessionEvent, ToolExecutionReply,
-  ToolExecutionRecord, ToolInputRejection, RunSettlement, RunRuntimeSnapshot, PreparedToolDescriptor,
+  ToolExecutionRecord, RunSettlement, RunRuntimeSnapshot, PreparedToolDescriptor,
 } from '@achbit/protocol';
 import type { LoopSnapshot, AgentLoopDeps, LoopResult, LoopCommand, ExpectedToolRecordIdentity } from './loopTypes.js';
 import type { SessionState } from './reducer.js';
@@ -750,8 +750,8 @@ export function expectedToolRecordIdentity(
   };
 }
 
-function assertToolRecordIdentity(
-  record: ToolExecutionRecord | ToolInputRejection,
+export function assertToolRecordIdentity(
+  record: ExpectedToolRecordIdentity,
   expected: ExpectedToolRecordIdentity,
 ): void {
   if (
@@ -779,13 +779,14 @@ export async function terminalToolEvents(
   runId: string,
   kernel: AgentComposition['kernel'],
   settlement: RunSettlement,
+  verifiedWaits?: ReadonlyMap<string, ToolExecutionRecord>,
 ): Promise<NewSessionEvent[]> {
   const events: NewSessionEvent[] = [];
   for (const request of pendingToolRequests(snapshot.events, runId)) {
     let record: ToolExecutionRecord | null = null;
     let lookupError: LocalAgentError | undefined;
     try {
-      record = await kernel.readRecord(request.callId);
+      record = verifiedWaits?.get(request.callId) ?? await kernel.readRecord(request.callId);
     } catch (error) {
       lookupError = localAgentError(error);
     }

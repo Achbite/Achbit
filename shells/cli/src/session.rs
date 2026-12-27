@@ -230,7 +230,7 @@ pub(super) async fn wait_for_projection(
             }
         }
         if let Some(run) = projection.run.as_ref() {
-            if projection.human_approvals().next().is_some()
+            if approval_action_required(&projection)
                 || (run.status == "waiting" && !model_only_approval_wait(&projection))
             {
                 output

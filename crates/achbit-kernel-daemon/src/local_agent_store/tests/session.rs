@@ -373,6 +373,13 @@ fn journal_persists_explicit_delivery_and_accepts_task_sized_plugin_selection() 
     assert_eq!(recorded["payload"], rejected_session["payload"]);
     let selections: Vec<Value> = (0..17).map(|index| json!({"selectionId":format!("selection:{index}"),"uri":format!("plugin://tool-{index}@local"),"label":format!("Tool {index}")})).collect();
     validate_plugin_selection_list(&json!(selections)).unwrap();
+    let mut selected = selections[0].clone();
+    selected["label"] = json!("😀".repeat(160));
+    validate_plugin_selection_list(&json!([selected])).unwrap();
+    for invalid in ["a".repeat(161), "a\nb".into(), "   ".into()] {
+        selected["label"] = json!(invalid);
+        assert!(validate_plugin_selection_list(&json!([selected])).is_err());
+    }
     journal.append(&json!({"type":"session.plugins.activated", "sessionId":"session:delivery", "runId":"run:delivery", "callId":"call:plugins",
         "payload":{"providerCallId":"provider:plugins","kernelCatalogSnapshotRef":"catalog:plugins","pluginUris":selections.iter().map(|item|item["uri"].clone()).collect::<Vec<_>>()}})).unwrap();
 }

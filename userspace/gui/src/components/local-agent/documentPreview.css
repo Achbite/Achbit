@@ -267,7 +267,7 @@
 .native-browser-toolbar .native-browser-location input:focus {
   text-align:start; text-overflow:clip; background:var(--ac-surface-raised); box-shadow:var(--reader-shadow);
 }
-.native-browser-toolbar .native-browser-location input:focus-visible, .native-browser-find input:focus-visible { border-color:var(--ac-accent); }
+.native-browser-toolbar .native-browser-location input:focus-visible, .native-browser-find input:focus-visible { border-color:var(--ac-focus-ring); }
 @media (forced-colors: active) {
   .native-browser-toolbar .native-browser-location input:focus-visible, .native-browser-find input:focus-visible { border-color:Highlight; }
 }

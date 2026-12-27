@@ -45,7 +45,7 @@ export default function SubscriptionAuth({ connection, onChanged }: { connection
       }
     }).catch(e => { if (!controller.signal.aborted) setQuotaError(e); });
     return () => controller.abort();
-  }, [connection.id, connection.authStatus, connection.account?.label, quotaRevision]);
+  }, [connection.id, connection.authStatus, connection.subscriptionBinding, connection.account?.label, quotaRevision]);
   useEffect(() => {
     if (!flow || flow.status !== 'pending') return;
     const controller = new AbortController();
@@ -79,7 +79,9 @@ export default function SubscriptionAuth({ connection, onChanged }: { connection
   const logout = async () => {
     setError(null);
     try {
-      requireServiceData(await logoutModelConnection(connection.id));
+      const response = await logoutModelConnection(connection);
+      if (response.error === 'subscription_binding_changed') await onChanged();
+      requireServiceData(response);
       setFlow(null);
       pending.current = null;
       await onChanged();

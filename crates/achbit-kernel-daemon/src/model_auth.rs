@@ -50,6 +50,51 @@ struct LiveFlow {
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
+impl LiveFlow {
+    fn cancel(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        if self.state.status != "pending" {
+            return None;
+        }
+        self.state.status = "cancelled".into();
+        self.task.take()
+    }
+}
+
+// Remove a pending start if preparation fails or the request is dropped.
+struct StartingFlow<'a> {
+    auth: &'a AuthService,
+    id: String,
+}
+
+impl Drop for StartingFlow<'_> {
+    fn drop(&mut self) {
+        let mut flows = self.auth.flows.lock().expect("auth flows");
+        if flows
+            .get(&self.id)
+            .is_some_and(|f| f.task.is_none() && f.state.status == "pending")
+        {
+            flows.remove(&self.id);
+        }
+    }
+}
+
+impl StartingFlow<'_> {
+    fn launch(
+        self,
+        flow: &AuthFlow,
+        worker: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> Result<(), StartFailure> {
+        let mut flows = self.auth.flows.lock().expect("auth flows");
+        let current = flows
+            .get_mut(&self.id)
+            .filter(|entry| entry.state.status == "pending")
+            .ok_or("The sign-in was cancelled or replaced.")?;
+        current.state = flow.clone();
+        current.task = Some(tokio::spawn(worker));
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct AuthService {
     flows: Mutex<HashMap<String, LiveFlow>>,
@@ -224,12 +269,38 @@ async fn exchange(
     credential_from_token(checked_json(response).await?, None)
 }
 
-fn write_credential(
+// The same vault reference can be reused for another sign-in. A token refresh
+// keeps the binding, while a Host restart gives restored logins a fresh scope.
+pub(crate) fn subscription_binding(gui: &GuiState, connection: &ModelConnection) -> Option<String> {
+    if connection.credential_kind != "oauth" {
+        return None;
+    }
+    let key = local_secret_ref_key(connection.credential_ref.as_deref()?)?;
+    let login = gui
+        .subscription_logins
+        .get(key)
+        .unwrap_or(&gui.restored_subscription_scope);
+    Some(format!("{login}:{}", connection.id))
+}
+
+fn save_login(
     gui: &mut GuiState,
     id: &str,
     credential: &Credential,
     destination: credential_vault::Storage,
 ) -> Result<(), String> {
+    let binding = new_runtime_ref("subscription")?;
+    let key = write_credential(gui, id, credential, destination)?;
+    gui.subscription_logins.insert(key, binding);
+    Ok(())
+}
+
+fn write_credential(
+    gui: &mut GuiState,
+    id: &str,
+    credential: &Credential,
+    destination: credential_vault::Storage,
+) -> Result<String, String> {
     let mut next = model_connections::document(gui)?;
     let item = next["connections"]
         .as_array_mut()
@@ -248,7 +319,13 @@ fn write_credential(
     item["credentialRef"] = json!(format!("local-secret:{key}"));
     let value = serde_json::to_string(credential)
         .map_err(|_| "Could not save the authorization credentials.")?;
-    model_connections::store_in(gui, next, [(key, Some(value))].into(), Some(destination))
+    model_connections::store_in(
+        gui,
+        next,
+        [(key.clone(), Some(value))].into(),
+        Some(destination),
+    )?;
+    Ok(key)
 }
 
 fn current_grant(gui: &GuiState, bound: &ModelConnection) -> Result<Credential, String> {
@@ -350,19 +427,43 @@ impl AuthService {
         )
     }
 
-    pub(crate) async fn cancel_connection(&self, id: &str) {
-        let tasks = {
-            let mut flows = self.flows.lock().expect("auth flows");
-            flows
-                .values_mut()
-                .filter(|f| f.state.connection_id == id && f.state.status == "pending")
-                .filter_map(|flow| {
-                    flow.state.status = "cancelled".into();
-                    flow.task.take()
-                })
-                .collect::<Vec<_>>()
+    // Reserve the connection before waiting for a callback port or device code.
+    async fn begin(&self, flow: &AuthFlow) -> StartingFlow<'_> {
+        let start = StartingFlow {
+            auth: self,
+            id: flow.id.clone(),
         };
-        for task in tasks {
+        self.replace_flow(&flow.connection_id, Some(flow)).await;
+        start
+    }
+
+    pub(crate) async fn cancel_connection(&self, id: &str) {
+        self.replace_flow(id, None).await;
+    }
+
+    async fn replace_flow(&self, id: &str, next: Option<&AuthFlow>) {
+        let task = {
+            let mut flows = self.flows.lock().expect("auth flows");
+            let mut task = None;
+            flows.retain(|_, flow| {
+                if flow.state.connection_id != id {
+                    return true;
+                }
+                task = flow.cancel();
+                next.is_none()
+            });
+            if let Some(flow) = next {
+                flows.insert(
+                    flow.id.clone(),
+                    LiveFlow {
+                        state: flow.clone(),
+                        task: None,
+                    },
+                );
+            }
+            task
+        };
+        if let Some(task) = task {
             task.abort();
             let _ = task.await;
         }
@@ -465,10 +566,6 @@ async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, Start
             credential_vault::Storage::for_login(&gui.paths)?,
         )
     };
-    state
-        .model_auth
-        .cancel_connection(&input.connection_id)
-        .await;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
@@ -484,6 +581,7 @@ async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, Start
         error: None,
     };
     let verifier = random_code()?;
+    let start = state.model_auth.begin(&flow).await;
     let mut listener = None;
     let mut callback_rx = None;
     let mut callback_app = None;
@@ -552,16 +650,7 @@ async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, Start
     let task_flow = flow.clone();
     let weak_auth = Arc::downgrade(&state.model_auth);
     let gui = state.gui.clone();
-    let mut flows = state.model_auth.flows.lock().expect("auth flows");
-    flows.retain(|_, value| value.state.connection_id != flow.connection_id);
-    flows.insert(
-        flow.id.clone(),
-        LiveFlow {
-            state: flow.clone(),
-            task: None,
-        },
-    );
-    let task = tokio::spawn(async move {
+    start.launch(&flow, async move {
         let operation = async {
             if let (Some(listener), Some(app), Some(receiver)) =
                 (listener, callback_app, callback_rx)
@@ -628,7 +717,7 @@ async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, Start
                 .filter(|f| f.state.status == "pending")
             {
                 let result = result.and_then(|credential| {
-                    write_credential(
+                    save_login(
                         &mut gui.lock().expect("gui state"),
                         &task_flow.connection_id,
                         &credential,
@@ -644,8 +733,7 @@ async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, Start
                 }
             }
         }
-    });
-    flows.get_mut(&flow.id).unwrap().task = Some(task);
+    })?;
     Ok(flow)
 }
 
@@ -669,12 +757,7 @@ pub(crate) async fn cancel(
     let result = {
         let mut flows = state.model_auth.flows.lock().expect("auth flows");
         flows.get_mut(&id).map(|flow| {
-            let task = if flow.state.status == "pending" {
-                flow.state.status = "cancelled".into();
-                flow.task.take()
-            } else {
-                None
-            };
+            let task = flow.cancel();
             (flow.state.clone(), task)
         })
     };
@@ -690,16 +773,63 @@ pub(crate) async fn cancel(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LogoutTarget {
+    expected_binding: String,
+}
+
+fn binding_changed() -> Json<ApiResponse> {
+    ApiResponse::error(
+        "subscription_binding_changed",
+        "Subscription sign-in changed. Check the current status and try again.",
+    )
+}
+
 pub(crate) async fn logout(
     ReadyState(state): ReadyState,
     Path(id): Path<String>,
+    body: axum::body::Bytes,
 ) -> Json<ApiResponse> {
-    state.model_auth.cancel_connection(&id).await;
+    // CLI logout explicitly clears a connection. A GUI request, even the {}
+    // sent by older versions, must identify the sign-in the user saw.
+    let target = if body.is_empty() {
+        state.model_auth.cancel_connection(&id).await;
+        None
+    } else {
+        let Ok(target) = serde_json::from_slice::<LogoutTarget>(&body) else {
+            return binding_changed();
+        };
+        Some(target)
+    };
     let _refresh = state.model_auth.refresh.lock().await;
+    // Same lock order as login completion. Do not cancel a different pending flow.
+    let flows = state.model_auth.flows.lock().expect("auth flows");
+    if target.is_some()
+        && flows
+            .values()
+            .any(|flow| flow.state.connection_id == id && flow.state.status == "pending")
+    {
+        return binding_changed();
+    }
     let mut gui = state.gui.lock().expect("gui state");
+    clear_login(&mut gui, &id, target)
+}
+
+fn clear_login(gui: &mut GuiState, id: &str, target: Option<LogoutTarget>) -> Json<ApiResponse> {
+    let connection = match model_connections::connection(gui, id) {
+        Ok(connection) => connection,
+        Err(error) => return ApiResponse::error("logout_failed", error),
+    };
+    if let Some(target) = target {
+        if subscription_binding(gui, &connection).as_deref()
+            != Some(target.expected_binding.as_str())
+        {
+            return binding_changed();
+        }
+    }
     let result = (|| -> Result<(), String> {
-        let connection = model_connections::connection(&gui, &id)?;
-        let mut next = model_connections::document(&gui)?;
+        let mut next = model_connections::document(gui)?;
         let mut changes = crate::credential_vault::Changes::new();
         if let Some(key) = connection
             .credential_ref
@@ -707,9 +837,9 @@ pub(crate) async fn logout(
             .and_then(local_secret_ref_key)
         {
             if !model_connections::shared_secret(
-                &gui,
-                &model_connections::connections(&gui)?,
-                &id,
+                gui,
+                &model_connections::connections(gui)?,
+                id,
                 key,
             ) {
                 changes.insert(key.to_owned(), None);
@@ -723,7 +853,7 @@ pub(crate) async fn logout(
         {
             item.as_object_mut().unwrap().remove("credentialRef");
         }
-        model_connections::store(&mut gui, next, Some(changes))
+        model_connections::store(gui, next, Some(changes))
     })();
     match result {
         Ok(()) => ApiResponse::ok(json!({})),

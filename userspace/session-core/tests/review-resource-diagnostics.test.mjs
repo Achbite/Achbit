@@ -135,3 +135,30 @@ test('Plan review uses model capacity while retaining its separate tool-free dec
   assert.equal(request.responseConstraint, 'answerOnly');
   assert.equal(JSON.parse(request.messages[1].content).userMessages[0].content, fixture.user);
 });
+
+for (const kind of ['operation', 'plan']) test(kind + ' review retains user corrections across repeated resumes of the same input', () => {
+  const { snapshot, runtime, approval, user } = reviewFixture('inspect', '检查仓库 · Inspect the checkout.');
+  const { runId } = approval;
+  const inputMessageId = 'user:inspect';
+  const restriction = { messageId: 'user:restriction', content: '只读 · Do not write files.' };
+  const correction = { messageId: 'user:correction', content: '只看当前分支 · Inspect only this branch.' };
+  snapshot.events.splice(0, 2,
+    { type: 'message.committed', payload: { role: 'user', messageId: 'user:other', content: '其他任务 · Unrelated task.' } },
+    { type: 'run.started', runId: 'run:other', payload: { inputMessageId: 'user:other' } },
+    snapshot.events[0],
+    { type: 'run.started', runId: 'run:first', payload: { inputMessageId } },
+    { type: 'message.committed', runId: 'run:first', payload: { role: 'user', ...restriction } },
+    { type: 'run.started', runId: 'run:second', payload: { inputMessageId,
+      continuation: { runId: 'run:first', providerRequestId: 'request:failed', retryAt: 0 } } },
+    { type: 'message.committed', runId: 'run:second', payload: { role: 'user', ...correction } },
+    { type: 'run.started', runId, payload: { inputMessageId, reassessedRunId: 'run:second' } });
+  snapshot.events.forEach((event, index) => { event.sequence = index + 1; });
+  const plan = { runId, planId: 'p', revision: 1, title: 'Inspect', summary: 'Read files', steps: [], mutationManifest: [], workspaceRequests: [] };
+  const prepare = () => kind === 'operation' ? prepareApprovalReview(snapshot, runtime, approval, 'request:operation')
+    : preparePlanReview(snapshot, runtime, plan, 'request:plan');
+  assert.deepEqual(JSON.parse(prepare().request.messages[1].content).userMessages, [
+    { messageId: inputMessageId, content: user }, restriction, correction,
+  ]);
+  snapshot.events.find(event => event.payload.messageId === restriction.messageId).payload.content = restriction.content.repeat(1000);
+  assert.throws(prepare, { code: kind === 'operation' ? 'approval_review_context_too_large' : 'plan_review_context_too_large' });
+});

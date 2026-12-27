@@ -9,6 +9,15 @@ import { isRecord } from './validation.js';
 
 
 export class HttpKernelPort extends LocalAgentHttpPort implements KernelPort {
+  async approvalState(request: Parameters<import('../approvalRecovery.js').ApprovalStateProbe>[0]) {
+    const result: unknown = await this.control('/api/local-agent/runtime/approval-state', {
+      method: 'POST', body: JSON.stringify(request),
+    });
+    if (!isRecord(result) || (result.state !== 'live' && result.state !== 'missing'
+      && result.state !== 'previous' && result.state !== 'blocked')) throw new Error('approval_state_reply_invalid');
+    return result.state;
+  }
+
   async prepareFileCalls(request: FileCallPreparationRequest): Promise<FileCallPreparationReply> {
     const value = await this.control<FileCallPreparationReply>('/api/local-agent/kernel/prepare', {
       method: 'POST', body: JSON.stringify(request),

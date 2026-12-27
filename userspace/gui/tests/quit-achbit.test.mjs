@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { findReactElement, loadGuiModules } from './gui-projection-contract.mjs';
 
 const sectionsPath = '/src/components/settings-center/sections/CategorizedSettingsSections.tsx';
+const startupPath = '/src/components/shared/HostStartupDiagnostic.tsx';
 const actionPath = '/src/components/settings-center/QuitAchbitAction.tsx';
 const runtimePath = '/src/services/runtimeAdapter.ts';
 function shell(t, { remote = false, preview = false, native = true, bound = true } = {}) {
@@ -38,12 +39,37 @@ test('About exposes a one-shot local quit action; opening or finding it sends no
   assert.deepEqual(calls, [], 'showing or searching About must not query or stop the Host');
 });
 
+const stalled = { phase: 'failed', stage: 'health', code: 'host_connection_health_failed',
+  message: 'Resource temporarily unavailable (os error 35)', diagnosticRef: 'host-startup/test' };
+
+test('local startup failure exposes the same Quit flow before attachment and preserves Retry', async t => {
+  const calls = shell(t);
+  const [{ HostStartupDiagnostic }, { default: QuitAchbitAction }] = await loadGuiModules(t, [startupPath, actionPath]);
+  const onRetry = () => {};
+  const view = (status, language, extra) => HostStartupDiagnostic({ status, language, onRetry, ...extra });
+  for (const [language, title] of [['zh-CN', '退出 Achbit'], ['en-US', 'Quit Achbit']]) {
+    const startup = view(stalled, language);
+    const text = renderToStaticMarkup(startup);
+    assert.ok(text.includes(title), 'a failed Host must remain quittable without opening Settings');
+    assert.ok(text.includes(stalled.message) && text.includes(stalled.diagnosticRef));
+    assert.ok(findReactElement(startup, node => node.props.onClick === onRetry));
+    assert.equal(findReactElement(startup, node => node.type === QuitAchbitAction).props.language, language);
+    assert.ok(renderToStaticMarkup(view({ ...stalled, phase: 'blocked' }, language)).includes(title));
+    for (const other of [view({ ...stalled, stage: 'ssh' }, language), view(null, language, { workspaceError: 'offline' }),
+      view(stalled, language, { busy: true })]) assert.equal(renderToStaticMarkup(other).includes(title), false);
+  }
+  assert.deepEqual(calls, [], 'showing a diagnostic cannot request shutdown');
+});
+
 test('remote windows, browser previews and unbound native contexts cannot target a local Host', async t => {
   for (const [name, options] of [['SSH', { remote: true }], ['preview', { preview: true }],
     ['ordinary browser', { native: false, bound: false }], ['secondary WebView', { bound: false }]]) {
     await t.test(name, async sub => {
       const calls = shell(sub, options);
-      const [{ GuiSettingsSection, settingsSearchDefinitions }, runtime] = await loadGuiModules(sub, [sectionsPath, runtimePath]);
+      const [{ GuiSettingsSection, settingsSearchDefinitions }, runtime, { HostStartupDiagnostic }] =
+        await loadGuiModules(sub, [sectionsPath, runtimePath, startupPath]);
+      assert.doesNotMatch(renderToStaticMarkup(createElement(HostStartupDiagnostic,
+        { status: stalled, language: 'en-US', onRetry: () => {} })), /Quit Achbit/);
       assert.equal(runtime.canQuitAchbit(), false);
       assert.doesNotMatch(renderToStaticMarkup(createElement(GuiSettingsSection, { category: 'about', apiStatus: 'connected' })), /退出 Achbit|Quit Achbit/);
       assert.equal(settingsSearchDefinitions('en-US', 'macos').some(entry => entry.title === 'Quit Achbit'), false);

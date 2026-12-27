@@ -232,6 +232,9 @@ export function UiPluginSlotView({
   const portals = Object.entries(regions ?? {}).flatMap(([name, child]) => regionHosts[name] ? [createPortal(child, regionHosts[name], name)] : []);
   const positions = useRef<Array<{ element: HTMLElement; top: number; left: number }>>([]);
   const retiredView = useRef<Promise<void>>(Promise.resolve());
+  // Retire the old view's sign-out callback with the sign-in it was shown.
+  const subscriptionBinding = input.kind === 'settings.connection' && entry?.manifest?.capabilities?.includes('connection.auth')
+    ? input.connection.subscriptionBinding : undefined;
   useLayoutEffect(() => {
     // The portals keep their React identity through loading, failure and owner replacement.
     const home = fallback.current;
@@ -299,7 +302,12 @@ export function UiPluginSlotView({
                 return flow;
               },
               cancelLogin: async (id: string) => { requireFlow(id); const flow = result(await cancelModelAuth(id)); authFlows.delete(id); return flow; },
-              logout: async () => { if (scope.signal.aborted) throw new Error('View disposed.'); result(await logoutModelConnection(value.connection.id)); await connectionChanged.current?.(); },
+              logout: async () => {
+                if (scope.signal.aborted) throw new Error('View disposed.');
+                const response = await logoutModelConnection(value.connection);
+                if (response.ok || response.error === 'subscription_binding_changed') await connectionChanged.current?.();
+                result(response);
+              },
               readQuota: async (signal: AbortSignal) => result(await getModelQuota(value.connection.id, AbortSignal.any([scope.signal, signal]))),
             },
           } : {}),
@@ -348,7 +356,7 @@ export function UiPluginSlotView({
         .finally(detach);
       root.replaceChildren();
     };
-  }, [entry?.generation, renderer, context?.runtime, regionHosts]);
+  }, [entry?.generation, renderer, context?.runtime, regionHosts, subscriptionBinding]);
 
   useLayoutEffect(() => {
     if (!mounted.current || !entry || !context) return;

@@ -211,7 +211,13 @@ pub fn summary(session: &Summary) -> Value {
 
 pub fn status(projection: &SessionProjection) -> Value {
     json!({"sessionId":projection.session_id,"revision":projection.revision,
-        "run":projection.run.as_ref().map(|run| json!({"runId":run.run_id,"status":run.status})),
+        "run":projection.run.as_ref().map(|run| {
+            let mut value = json!({"runId":run.run_id,"status":run.status});
+            if let Some(recovery) = run.approval_recovery {
+                value["approvalRecovery"] = json!(recovery);
+            }
+            value
+        }),
         "pendingApprovals":projection.human_approvals().count(),
         "pendingInteraction":projection.pending_interaction.is_some(),"pendingPlan":projection.pending_plan.is_some()})
 }

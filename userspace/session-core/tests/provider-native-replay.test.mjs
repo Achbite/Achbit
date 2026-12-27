@@ -76,9 +76,14 @@ test('native replay decoder retains block order and opaque bytes and rejects unk
   const event = providerEvent('request:one', 'assistant.message', { messageId: 'message:one', content: '',
     providerReplay: native, reasoningContent: 'firstsecond', reasoningSignature: 'flat' });
   assert.throws(() => assertRuntimeContract('ProviderEvent', event));
-  const settlement = { providerRequestId: 'request:one', providerRuntimeRef: 'runtime:one', purpose: 'agent',
-    outcome: 'completed', orderedCallIds: [], providerReplay: native, reasoningContent: 'firstsecond' };
-  for (const extra of [{ reasoningSignature: 'flat' }, { hostedWebSearchCalls: [{}] }, { orderedOutputBlocks: [] }]) {
+  const flat = { providerRequestId: 'request:one', providerRuntimeRef: 'runtime:one', purpose: 'agent',
+    outcome: 'completed', orderedCallIds: [], reasoningContent: 'firstsecond' };
+  const settlement = { ...flat, providerReplay: native };
+  assertRuntimeContract('ProviderTurnSettledPayload', settlement);
+  assert.throws(() => assertRuntimeContract('ProviderTurnSettledPayload', { ...settlement, orderedOutputBlocks: [] }));
+  for (const extra of [{ reasoningSignature: 'flat' }, { hostedWebSearchCalls: [{}] },
+    { orderedOutputBlocks: [{ outputIndex: 0, kind: 'reasoning', item: { type: 'reasoning' } }] }]) {
+    assertRuntimeContract('ProviderTurnSettledPayload', { ...flat, ...extra });
     assert.throws(() => assertRuntimeContract('ProviderTurnSettledPayload', { ...settlement, ...extra }));
   }
 });

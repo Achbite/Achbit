@@ -278,3 +278,28 @@ test('a million token target accounts for direct input limits, large adaptive ou
   const fixed = conversationBudget({ contextWindowTokens: 872_000, maxOutputTokens: 128_000, minimumOutputTokens: 128_000 });
   assert.equal(fixed.pressureAt, 744_000);
 });
+
+test('a retained measurement can trigger one daily checkpoint but cannot cross accounting or summary boundaries', () => {
+  const f = estimationFixture({ priorUnits: 2_552_298, units: 2_552_298, inputTokens: 386_976 });
+  const { snapshot, usage, runId, receipt, runtime } = f;
+  snapshot.state.inputCalibration = usage;
+  snapshot.state.contextUsage = null;
+  runtime.provider.contextTargetTokens = 512_000;
+  const pressure = () => pressureCompactionCutoff(snapshot, runId, receipt, runtime);
+  assert.equal(estimateContextInput(snapshot, receipt, runtime), 386_976);
+  assert.equal(automatic(f), null);
+  assert.equal(pressure(), null);
+  usage.outputTokens = 113_024;
+  assert.equal(pressure(), 4, 'the last measured input plus output reached 500k');
+  assert.equal(estimateContextInput(snapshot, receipt, runtime), 386_976, 'replayed output is not counted twice');
+  const shorter = { ...receipt, partitions: [{ kind: 'journalMessages', requestShapeUnits: 900 }] };
+  const estimate = () => estimateContextInput(snapshot, shorter, runtime);
+  const key = runtime.provider.inputTokenCalibrationKey;
+  runtime.provider.inputTokenCalibrationKey = 'input-token-calibration:other';
+  assert.equal(estimate(), 300);
+  runtime.provider.inputTokenCalibrationKey = key;
+  assert.equal(estimate(), 137);
+  snapshot.events.push({ type: 'context.compacted', sequence: 7, payload: { coveredThroughSequence: 4 } });
+  assert.equal(estimate(), 300);
+  assert.equal(pressure(), null);
+});

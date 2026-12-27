@@ -1,6 +1,7 @@
 import { Button, DisclosureSummary } from '../../ui-components';
 import type { HostStartupStatusV1 } from '../../services/runtimeAdapter';
 import { t, type UiLanguage } from '../../i18n';
+import QuitAchbitAction from '../settings-center/QuitAchbitAction';
 import './hostStartupDiagnostic.css';
 
 export function HostStartupDiagnostic({ status, workspaceError, runtimeError, language, onRetry, busy = false }: { status: HostStartupStatusV1 | null; workspaceError?: string | null; runtimeError?: string | null; language: UiLanguage; onRetry?: () => void; busy?: boolean }) {
@@ -25,8 +26,11 @@ export function HostStartupDiagnostic({ status, workspaceError, runtimeError, la
     {failedStatus?.diagnosticRef && <div className="host-startup-diagnostic__log">
       <span>{t(language, 'host.startup.log')}</span><code>{failedStatus.diagnosticRef}</code>
     </div>}
-    {failedStatus && onRetry && <Button variant="primary" disabled={busy} onClick={onRetry}>
-      {t(language, busy ? 'achbitGui.statusAction.starting' : disconnected ? 'achbitGui.ssh.reconnect' : 'achbitGui.statusAction.retry')}
-    </Button>}
+    {failedStatus && <div className="host-startup-diagnostic__actions">
+      {onRetry && <Button variant="primary" disabled={busy} onClick={onRetry}>
+        {t(language, busy ? 'achbitGui.statusAction.starting' : disconnected ? 'achbitGui.ssh.reconnect' : 'achbitGui.statusAction.retry')}
+      </Button>}
+      {!ssh && !busy && <QuitAchbitAction language={language} />}
+    </div>}
   </section>;
 }

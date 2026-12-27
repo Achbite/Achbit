@@ -41,7 +41,7 @@ export interface SessionState {
   pendingPlan: SessionProjection['pendingPlan'];
   todoList: SessionProjection['todoList'];
   contextUsage: SessionProjection['contextUsage'];
-  inputCalibrationBeforeSearch: SessionProjection['contextUsage'];
+  inputCalibration: SessionProjection['contextUsage'];
   contextCompositions: SessionProjection['contextCompositions'];
   tokenUsage: SessionProjection['tokenUsage'];
   tokenUsageHistory: Record<string, SessionProjection['tokenUsageHistory'][number]>;
@@ -121,7 +121,7 @@ export function emptySessionState(sessionId: string): SessionState {
     pendingPlan: null,
     todoList: null,
     contextUsage: null,
-    inputCalibrationBeforeSearch: null,
+    inputCalibration: null,
     contextCompositions: [],
     tokenUsage: {
       providerCallCount: 0,
@@ -298,7 +298,7 @@ export function sameRunSettlement(left: RunSettlement, right: RunSettlement): bo
   ) {
     return left.error.code === right.error.code && left.error.message === right.error.message;
   }
-  return left.outcome === 'cancelled' && right.outcome === 'cancelled';
+  return left.outcome === 'cancelled' && right.outcome === 'cancelled' && left.reassess === right.reassess;
 }
 
 export function cloneTodoList(todoList: SessionProjection['todoList']): SessionProjection['todoList'] {

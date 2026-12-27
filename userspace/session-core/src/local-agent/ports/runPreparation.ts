@@ -85,7 +85,7 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
         'schemaVersion', 'type', 'sessionId', 'runId', 'provider', 'webSearch', 'extensionGenerationRef',
         'kernelCatalogSnapshotRef', 'tools', 'toolPromptProviders', 'pluginConfig', 'selectedPlugins',
         'environment', 'agentCapabilities', 'contextManagement',
-      ], ['approvalReviewer', 'approvalReviewerError', 'agentToolsEnabled', 'toolSelection', 'projectInstructions', 'userSystemPrompt',
+      ], ['legacyContinuationKey', 'approvalReviewer', 'approvalReviewerError', 'agentToolsEnabled', 'toolSelection', 'projectInstructions', 'userSystemPrompt',
         'responseStyle', 'collaborationRole', 'mode', 'subagentSettings', 'skillReferences'])
         || !isNonEmptyText(value.extensionGenerationRef)) throw new Error('run_runtime_prepared_invalid');
       if (value.collaborationRole !== undefined && value.collaborationRole !== 'planner' && value.collaborationRole !== 'standard') throw new Error('session_role_invalid');
@@ -96,6 +96,9 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
       const toolSelection = value.toolSelection === undefined ? undefined : decodeAgentToolSelection(value.toolSelection);
       if (value.agentToolsEnabled !== undefined && typeof value.agentToolsEnabled !== 'boolean') throw new Error('agent_runtime_capabilities_invalid');
       const provider = decodeProviderRuntime(value.provider);
+      const legacy = value.legacyContinuationKey;
+      if (legacy !== undefined && (!request.legacyModelContext || typeof legacy !== 'string'
+        || !/^model-context:[a-f0-9]{64}$/u.test(legacy))) throw new Error('run_runtime_prepared_invalid');
       const approvalReviewer = value.approvalReviewer === undefined
         ? undefined : decodeProviderRuntime(value.approvalReviewer);
       const approvalReviewerError = value.approvalReviewerError;
@@ -144,6 +147,7 @@ export class HttpRunPreparationPort extends LocalAgentHttpPort implements RunPre
             ? responseStyleInstruction(style) : []),
           ...userPrompt, ...(this.#environmentInstructions?.(environment) ?? []), ...project];
       return {
+        ...(legacy ? { legacyContinuationKey: legacy } : {}),
         runtimeSnapshot: Object.freeze({
           ...(value.collaborationRole ? { collaborationRole: value.collaborationRole } : {}),
           ...(value.mode ? { mode: value.mode as 'minimal' | 'full' } : {}),

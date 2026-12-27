@@ -12,6 +12,8 @@ export interface ModelConnection {
   credentialRef?: string;
 }
 export interface ConnectionSummary extends ModelConnection {
+  /** The sign-in shown by this Host. Token refresh does not change it. */
+  subscriptionBinding?: string;
   /** Capacities for exact model IDs on this direct endpoint, separate from editable presets. */
   contextWindows?: Record<string, number>;
   authStatus: 'unconfigured' | 'ready' | 'needsLogin';
@@ -34,8 +36,8 @@ export interface ConnectionsResult {
   adapters: ProviderAdapterDescriptor[];
 }
 export type ConnectionEdit =
-  | { connection: ModelConnection; apiKey?: string | null; profile?: LlmProviderProfile }
-  | { removeConnectionId: string }
+  | { connection: ModelConnection; expectedConnection: ModelConnection | null; apiKey?: string | null; profile?: LlmProviderProfile }
+  | { removeConnectionId: string; expectedConnection: ModelConnection }
   | { order: string[] };
 export interface AuthFlow {
   id: string;

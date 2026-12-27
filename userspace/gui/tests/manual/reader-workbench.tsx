@@ -136,7 +136,7 @@ host.readChange = async (_session, recordId, index) => {
     const css = (before: boolean) => [
       '<style>', ...Array(210).fill('/* neutral */'),
       '.card {', '  position: absolute;', '  display: flex;',
-      '  backdrop-filter: blur(' + (before ? '10' : '12') + 'px);',
+      '  backdrop-filter: blur(' + (before ? '10' : '12') + 'px); /* 背景模糊 Blur */',
       '  max-width: ' + (before ? '640' : '760') + 'px;', '}',
       ...Array(25).fill('/* unchanged */'),
       '.title {', '  font-size: ' + (before ? '18px' : '20px') + ';', '}',

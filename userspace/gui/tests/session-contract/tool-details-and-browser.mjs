@@ -249,9 +249,9 @@ test('Reader discovers Agent pages while preserving manual selection and panel s
 });
 
 test('queued tools and permission review never claim that execution has started', async (t) => {
-  const [{ toolActivitySummary, toolGroupSummary }, { ApprovalActivity }, { ApprovalOperationDetails }] = await loadGuiModules(t, [
+  const [{ toolActivitySummary, toolGroupSummary, ToolActivityGroup }, { ApprovalActivity }, { ApprovalOperationDetails }, { ConversationVirtualRow }] = await loadGuiModules(t, [
     '/src/components/local-agent/ToolActivityDetails.tsx', '/src/components/local-agent/ApprovalActivity.tsx',
-    '/src/components/local-agent/ApprovalOperationDetails.tsx',
+    '/src/components/local-agent/ApprovalOperationDetails.tsx', '/src/components/local-agent/ConversationVirtualRow.tsx',
   ]);
   const tool = { activityId: 'tool:queued', kind: 'tool', status: 'requested', label: 'bash', runId: 'run:test', sequence: 1,
     tool: { operation: 'bash', resources: [], shell: { command: 'git status', cwd: '/project', executionScope: 'workspace', terminal: false } } };
@@ -267,6 +267,18 @@ test('queued tools and permission review never claim that execution has started'
   }));
   assert.match(renderApproval(true), /模型正在审查权限/);
   assert.match(renderApproval(false), /等待你决定/);
+  const history = approvalRecovery => renderToStaticMarkup(createElement(ConversationVirtualRow, {
+    rowKey: 'permissions', eager: true, virtualizer: { layout: () => ({ state: new Map([['tool-group:expanded', true]]) }) },
+    children: () => createElement(ToolActivityGroup, {
+      run: { runId: tool.runId, status: 'waiting', approvalRecovery }, language: 'zh-CN',
+      pendingApproval: { runId: tool.runId, callId: 'call:one' },
+      activities: [{ ...tool, callId: 'call:one' }, { ...tool, callId: 'call:one', activityId: 'approval:one', kind: 'approval' }],
+    }),
+  }));
+  assert.match(history(), /待授权.*等待你决定/);
+  const detached = history('reassess');
+  assert.doesNotMatch(detached, /待授权|等待你决定|等待授权|排队中/);
+  assert.match(detached, /git status.*未处理/);
   const details = renderToStaticMarkup(createElement(ApprovalOperationDetails, { language: 'zh-CN', preview: {
     summary: 'Inspect git status', effects: ['shell'], logicalTargets: ['workspace'],
     operation: { toolName: 'bash', arguments: { command: 'git status' }, workspaceRoot: '/project', executionScope: 'workspace' },

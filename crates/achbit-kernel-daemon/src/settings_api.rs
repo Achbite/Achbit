@@ -195,7 +195,21 @@ pub(crate) fn publish_settings(
     service_id: Option<&str>,
     node: fn() -> Result<PathBuf, String>,
 ) -> Json<ApiResponse> {
-    let patches = &body["patches"];
+    // The transition guard keeps this read-modify-write atomic with other settings edits.
+    let mcp_patch;
+    let patches = if let Some(change) = body.get("mcpServerChange") {
+        if body.get("patches").is_some() {
+            return ApiResponse::error("invalid_user_settings", "Send the MCP change separately.");
+        }
+        let gui = gui_state.lock().expect("gui state lock");
+        mcp_patch = match crate::local_agent_mcp::change_server(&gui.user_settings, change) {
+            Ok(servers) => json!({"mcp.servers": servers}),
+            Err(error) => return ApiResponse::error(error.code, error.message),
+        };
+        &mcp_patch
+    } else {
+        &body["patches"]
+    };
     let Some(patch_object) = patches.as_object() else {
         return ApiResponse::error(
             "invalid_user_settings",

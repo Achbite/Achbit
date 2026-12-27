@@ -14,7 +14,10 @@ pub use windows::register_current_host_job;
 #[cfg(windows)]
 use windows::PinnedProcess;
 
-pub struct AttachedHostProcess(PinnedProcess);
+pub struct AttachedHostProcess {
+    process: PinnedProcess,
+    pub(crate) identity: HostProcessIdentity,
+}
 
 impl AttachedHostProcess {
     pub fn open(identity: &HostProcessIdentity) -> io::Result<Self> {
@@ -24,10 +27,21 @@ impl AttachedHostProcess {
         {
             return Err(io::Error::other("invalid local Kernel process identity"));
         }
-        Ok(Self(PinnedProcess::open(identity)?))
+        Ok(Self {
+            process: PinnedProcess::open(identity)?,
+            identity: identity.clone(),
+        })
+    }
+
+    pub(crate) fn generation(&self) -> io::Result<String> {
+        self.process.generation()
+    }
+
+    pub(crate) fn has_exited(&self) -> io::Result<bool> {
+        self.process.has_exited()
     }
 
     pub fn terminate_tree(&self, deadline: Instant) -> io::Result<()> {
-        self.0.terminate_tree(deadline)
+        self.process.terminate_tree(deadline)
     }
 }

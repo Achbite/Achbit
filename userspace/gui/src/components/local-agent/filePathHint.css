@@ -1,6 +1,7 @@
 .settings-help-tooltip.conversation-file-path-hint {
   max-width: min(360px, calc(100vw - 24px));
-  max-height: min(45vh, 360px);
+  max-height: min(45vh, 360px, var(--hint-room, 100vh));
+  overscroll-behavior: contain;
   padding: 8px 14px;
   border-radius: 15px;
   background: color-mix(in srgb, var(--ac-shadow-color) 86%, var(--ac-fixed-white));
@@ -11,3 +12,129 @@
   user-select: text;
 }
 .settings-help-tooltip.conversation-file-path-hint:popover-open { animation-delay: 0ms; }
+
+/* The preview belongs to the row, not to its scroll track. The fixed heading
+   and the gutter stay in view even for a wide, multiline change. */
+.settings-help-tooltip.conversation-change-hint:popover-open {
+  display: flex;
+  flex-direction: column;
+  width: min(672px, calc(100vw - 24px));
+  max-width: none;
+  max-height: min(420px, var(--hint-room, 100vh));
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--ac-border);
+  border-radius: 13px;
+  box-shadow: var(--ac-shadow-panel);
+  background: var(--ac-surface-raised);
+  color: var(--ac-foreground-strong);
+  font: var(--ac-font-body)/1.4 var(--ac-font-ui);
+  text-align: start;
+  white-space: normal;
+  animation-name: change-hint-in;
+  -webkit-user-select: text;
+}
+@keyframes change-hint-in { from { opacity: 0; } }
+.change-hint-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex: none;
+  gap: 12px;
+  padding: 7px 16px;
+  line-height: 20px;
+  border-bottom: 1px solid var(--ac-border);
+}
+.change-hint-heading .conversation-diff-counts { font: inherit; font-variant-numeric: tabular-nums; }
+.change-hint-path {
+  min-width: 0;
+  white-space: pre;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  /* Start at the filename when a long path overflows. Keep the text itself LTR. */
+  direction: rtl;
+}
+.change-hint-path > span { display: block; direction: ltr; width: max-content; }
+.change-hint-path .change-hint-full-path,
+.change-hint-path:hover > span:first-child,
+:focus-visible + .conversation-change-hint .change-hint-path > span:first-child { display: none; }
+.change-hint-path:hover .change-hint-full-path,
+:focus-visible + .conversation-change-hint .change-hint-full-path { display: block; }
+.change-hint-code {
+  display: block;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--ac-foreground-strong);
+  font: var(--ac-font-code-size, 12px)/1.8333 var(--ac-font-code, ui-monospace, monospace);
+  font-variant-ligatures: none;
+  tab-size: 4;
+}
+/* Size the entire excerpt to its longest line, not one track per visible
+   viewport. Every row then spans the same scroll range, including blank ones. */
+.change-hint-lines {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+}
+.change-hint-line {
+  display: flex;
+  min-height: 1lh;
+  background: var(--ac-surface-raised);
+  white-space: pre;
+  --line-edge: transparent;
+}
+.change-hint-line.is-added {
+  --line-edge: var(--ac-success);
+  --line-mark: var(--diff-added-text);
+  background: var(--diff-added);
+}
+.change-hint-line.is-removed {
+  --line-edge: var(--ac-danger);
+  --line-mark: var(--diff-removed-text);
+  background: var(--diff-removed);
+}
+.change-hint-number {
+  position: sticky;
+  left: 0;
+  flex: none;
+  min-width: 52px;
+  box-sizing: border-box;
+  padding: 0 8px 0 6px;
+  border-left: 4px solid var(--line-edge);
+  border-right: 2px solid var(--ac-surface-raised);
+  background: inherit;
+  color: var(--ac-muted);
+  text-align: right;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.change-hint-line:is(.is-added, .is-removed) .change-hint-number {
+  color: var(--line-edge);
+  box-shadow: inset 0 0 0 100px color-mix(in srgb, var(--ac-surface-raised) 24%, transparent);
+}
+.local-agent .change-hint-line code {
+  padding: 0 12px 0 8px;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  white-space: pre;
+}
+.change-hint-line mark { color: inherit; background: var(--line-mark); border-radius: 3px; }
+.change-hint-gap, .change-hint-notice {
+  position: sticky;
+  display: block;
+  margin-inline: 8px;
+  padding: 7px 8px;
+  color: var(--ac-muted);
+  font: var(--ac-font-caption)/18px var(--ac-font-ui);
+}
+.change-hint-gap { border-radius: 7px; background: var(--diff-fold); color: var(--diff-fold-label); }
+.change-hint-gap > span { position: sticky; left: 16px; }
+.change-hint-notice { white-space: pre-wrap; }
+@media (forced-colors: active) {
+  .change-hint-line.is-added .change-hint-number::before { content: '+'; }
+  .change-hint-line.is-removed .change-hint-number::before { content: '−'; }
+  .change-hint-line mark { text-decoration: underline; }
+}

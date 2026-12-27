@@ -100,6 +100,9 @@ struct HostProcessState {
     ssh: Option<achbit_host_connection::ssh::SshGuiConnection>,
     external_client: Option<achbit_host_connection::HostClientLease>,
     children: Option<OwnedHostChildren>,
+    // A verified shared Host whose startup may fail before desktop attachment.
+    quit_candidate: Option<host_control::QuitCandidate>,
+    startup_generation: u64,
     active_startups: usize,
     shutting_down: bool,
 }
@@ -203,6 +206,8 @@ impl HostProcessGroup {
                 ssh: None,
                 external_client: None,
                 children,
+                quit_candidate: None,
+                startup_generation: 0,
                 active_startups: 0,
                 shutting_down: false,
             }),
@@ -210,15 +215,17 @@ impl HostProcessGroup {
         }
     }
 
-    fn begin_startup(&self, exclusive: bool) -> Option<HostStartupLease<'_>> {
+    fn begin_startup(&self) -> Option<HostStartupLease<'_>> {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.shutting_down || (exclusive && state.active_startups != 0) {
+        if state.shutting_down || state.active_startups != 0 {
             return None;
         }
-        state.active_startups = state.active_startups.saturating_add(1);
+        state.quit_candidate = None;
+        state.startup_generation += 1;
+        state.active_startups = 1;
         Some(HostStartupLease { processes: self })
     }
 
@@ -232,6 +239,7 @@ impl HostProcessGroup {
             if state.shutting_down {
                 None
             } else {
+                state.quit_candidate = None;
                 candidate
                     .as_mut()
                     .expect("candidate is present")
@@ -291,6 +299,7 @@ impl HostProcessGroup {
         self.startup_idle.notify_all();
         drop(state.ssh.take());
         drop(state.external_client.take());
+        state.quit_candidate = None;
         if let Some(mut children) = state.children.take() {
             children.shutdown();
         }

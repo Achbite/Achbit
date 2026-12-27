@@ -146,6 +146,8 @@ export type SessionEvent =
         workspaceBindings: WorkspaceBindingDisplay[];
         runtimeSnapshot: RunRuntimeSnapshot;
         continuation?: ProviderContinuation;
+        /** A new run after an explicit stop for reassessment, never a replay of the old executor. */
+        reassessedRunId?: string;
         /** New model context only; earlier conversation facts remain in this Session. */
         contextStart?: { historyThroughSequence: number; previousProfileId: string };
       };

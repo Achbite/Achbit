@@ -81,11 +81,15 @@ Settings switches/selections save immediately; numeric fields commit with Enter.
 
 The GitHub plugin works with github.com. Public reads do not require an account. Use `requireAuthentication` for known private resources; a 404 does not distinguish a missing resource from one the account cannot see. Code search, Actions job logs and writes require authentication. In the conversation or **Settings → Plugins → GitHub**, link the active `gh` account on the connected Host or sign in through the browser. Browser sign-in can switch the Host's active CLI account and git protocol. Disconnecting the plugin does not log out of `gh`. From an interactive terminal use `achbit-cli plugins github link`, `login` or `cancel` on the same Host, then answer the pending request. Never paste credentials or a device code into chat.
 
+Opening the GitHub panel or returning to the window refreshes the Host binding. Switching accounts in `gh` alone leaves that binding unchanged. If the binding or sign-in changes before you disconnect or cancel, Achbit keeps the new state. Check the refreshed account before trying again.
+
 Connecting from a read request resumes that call once. A write requires a separate, explicit per-call decision even with external tools allowed. Verify the login with `github.auth.status` and review the target and arguments. The authenticated login must match `account`. Review and merge require the reviewed head SHA; merge also checks the base and branch deletion policy. Check remote state after an unconfirmed result rather than repeating the write. A GitHub connection is not permission to push local Git branches.
 
 For issues, PRs and reviews follow the target workspace's instructions, contribution guide and applicable templates first. The two example Markdown bodies on the create tools are fallbacks only, not required formats. Preserve live edits and use the target project's language and checks.
 
 ## Execution approval
+
+When the Session service reconnects to the same Host, you can answer an outstanding approval as usual. After a full Host restart, inspect the original request and choose **Stop this run** or **Check again and continue** when offered. In the CLI and TUI, use `/cancel` or `/reassess`. Rechecking stops the previous run and asks the model to reassess the original task in the same conversation. This sends a new model request. It does not approve the displayed operation. Review any new request separately. If an earlier follow-up was still queued, stop the run and review that message before sending a new request. If the earlier execution or cleanup is uncertain, inspect the recorded results before taking further action.
 
 The **Review for me** preset allows network reads directly, keeps Shell execution scoped to the workspace, and delegates commands needing additional permission and external actions to the approval model. Plan settings, engineering decisions and command rules stay independent. Custom network policies can still ask, delegate review or deny. Existing saved settings are not migrated automatically. Web-tool access does not grant Shell networking or Host execution.
 
@@ -135,7 +139,7 @@ Reader's Subagents view inspects recorded work without resuming it. Closing that
 
 ## CLI sessions and preferences
 
-Run `achbit-cli help delete`, `help config` or `help chat` for offline help.
+Run `achbit-cli help delete`, `help config`, `help plugins` or `help chat` for offline help.
 Use `sessions --json` to find a session ID and `new --json` to create one without opening chat.
 With no argument, `resume` displays the list and prompts on a terminal. Use `resume --last`
 for the most recently updated session on this Host, or supply an exact title or full ID.

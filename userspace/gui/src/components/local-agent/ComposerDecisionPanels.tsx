@@ -20,7 +20,8 @@ import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import { useConversationSessionId } from './ConversationSessionScope';
 
 type DecisionComposer = Pick<AgentComposer, 'pendingPlan' | 'pendingScopeAddition' | 'pendingInteraction'
-  | 'pendingApproval' | 'submitting' | 'submitPlanDecision' | 'respondInteraction' | 'respondApproval' | 'projection'>;
+  | 'pendingApproval' | 'submitting' | 'submitPlanDecision' | 'respondInteraction' | 'respondApproval' | 'projection'>
+  & Partial<Pick<AgentComposer, 'cancelRun' | 'reassessRun'>>;
 
 type QuestionComposer = Pick<AgentComposer, 'conversationKey' | 'interactionNavigation' | 'pendingPlan' | 'pendingScopeAddition'
   | 'pendingInteraction' | 'submitting' | 'submitPlanDecision' | 'respondInteraction' | 'projection'>;
@@ -143,6 +144,8 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
     respondApproval,
     projection,
   } = composer;
+  const recovery = projection?.run?.approvalRecovery;
+  const { cancelRun, reassessRun } = composer;
   const githubConnection = pendingApproval?.preview.reviewPolicy?.githubConnection === true;
   const resumeGitHubRead = githubConnection && pendingApproval?.preview.effects.length === 1 && pendingApproval.preview.effects[0] === 'network';
   const proposedScope = pendingApproval?.preview.authorizationScope;
@@ -158,12 +161,12 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
   const sessionBrowser = pendingApproval?.preview.authorizationScope === 'sessionBrowser';
   const allowOnce = hostApproval || (pendingApproval && pluginSetupSummary(pendingApproval.preview, language));
   const allowLabel = t(language, sessionBrowser ? 'agent.approval.allowSession' : allowOnce ? 'agent.approval.allowOnce' : primaryScope ? 'agent.approval.allowRun' : 'agent.approval.allow');
-  const runCommand = pendingApproval?.preview.authorizationScopes?.includes('runCommand');
+  const runCommand = !recovery && pendingApproval?.preview.authorizationScopes?.includes('runCommand');
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsButton = useRef<HTMLButtonElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const restoreDetailsFocus = useRef(false);
-  const canInspect = Boolean(pendingApproval && (hasApprovalDetails(pendingApproval.preview) || runCommand));
+  const canInspect = Boolean(pendingApproval && (recovery || hasApprovalDetails(pendingApproval.preview) || runCommand));
   const showDetails = canInspect && detailsOpen;
   useLayoutEffect(() => {
     if (showDetails) {
@@ -189,6 +192,9 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
   const pendingRuleSave = useRef<symbol | null>(null);
   const [ruleError, setRuleError] = useState<string | null>(null);
   const reviewing = isAutomaticApproval(pendingApproval, projection?.run);
+  const approvalTitle = recovery
+    ? !cancelRun ? 'agent.approval.managed' : recovery === 'reassess' ? 'agent.approval.restart' : 'agent.approval.stopOnly'
+    : githubConnection ? 'settings.gitHubPluginAccount.connectGitHub' : sessionBrowser ? 'agent.approval.browserQuestion' : 'agent.approval.question';
   const approvalTitleId = deferApprovalOnEscape ? `${identity.instanceId}-approval` : `approval-${pendingApproval?.approvalId}`;
   const reviewingPlan = isAutomaticPlanReview(pendingPlan, projection?.effectivePermissions);
   // Keep draft rules within one request, including when the next call is in the same turn.
@@ -240,7 +246,7 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
     if (pendingApproval && !reviewing && !showDetails && !deferApprovalOnEscape && document.hasFocus() && document.activeElement === document.body) approvalRef.current?.focus({ preventScroll: true });
   }, [pendingApproval?.approvalId, reviewing, deferApprovalOnEscape, showDetails]);
   const answerApproval = async (decision: 'allow' | 'deny', scope?: ShellAuthorizationScope) => {
-    if (!pendingApproval || submitting || reviewing) return;
+    if (!pendingApproval || submitting || reviewing || recovery) return;
     // A late login must not override an explicit answer, even if sending it failed.
     approvalAnswered.current = true;
     try { await respondApproval(decision, scope); } catch { /* The store retains the original error. */ }
@@ -314,6 +320,7 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
               }
               return;
             }
+            if (recovery) return;
             // The forwarding surface owns deferral; Escape is never a child approval response there.
             if ((event.key === 'Escape' && !deferApprovalOnEscape) || (event.key === 'Enter' && event.target === approvalRef.current)) {
               event.preventDefault();
@@ -331,7 +338,9 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
               <strong id={showDetails ? approvalTitleId : undefined}>{t(language, 'agent.approval.detailsTitle')}</strong>
             </div>
             <div className="local-agent__approval-body">
-              {showDetails && <ApprovalOperationDetails preview={pendingApproval.preview} language={language} inline />}
+              {showDetails && (recovery && projection?.pendingApprovals ? projection.pendingApprovals : [pendingApproval])
+                .map(item => item.runId === pendingApproval.runId && <ApprovalOperationDetails key={item.approvalId}
+                  preview={item.preview} language={language} inline readOnly={Boolean(recovery)} />)}
               {runCommand && <section className="local-agent__approval-rule local-agent__decision-scope">
                 <h4>{t(language, 'agent.approval.commandRules')}</h4>
                 {pendingApproval.preview.authorizationContext && <div className="local-agent__permission-save-rule">
@@ -357,7 +366,7 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
               <span>{t(language, sessionBrowser ? 'agent.approval.browser' : 'agent.approval.toolPermission')}</span>
             </header>
             <strong className="local-agent__decision-title" id={approvalTitleId}>
-              {t(language, githubConnection ? 'settings.gitHubPluginAccount.connectGitHub' : sessionBrowser ? 'agent.approval.browserQuestion' : 'agent.approval.question')}
+              {t(language, approvalTitle)}
             </strong>
             {canInspect && <Button size="compact" {...identity.action('scope', 'click')} type="button" ref={detailsButton}
               className="local-agent__approval-details" onClick={() => setDetailsOpen(true)}>
@@ -368,13 +377,25 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
             </pre>
           </>}
           {/* Keep the initiating login with this approval, but pause polling and auto-resume in details. */}
-          {githubConnection && <Activity key={JSON.stringify([projection?.sessionId, pendingApproval.approvalId])} mode={showDetails ? 'hidden' : 'visible'}>
+          {!recovery && githubConnection && <Activity key={JSON.stringify([projection?.sessionId, pendingApproval.approvalId])} mode={showDetails ? 'hidden' : 'visible'}>
             <GitHubPluginAccount inline chinese={language === 'zh-CN'} deferResume={resumeGitHubRead && submitting}
               onConnected={resumeGitHubRead ? () => { if (!approvalAnswered.current) void answerApproval('allow'); } : undefined} />
           </Activity>}
           {!showDetails && <>
             {pendingApproval.preview.review && <ApprovalReviewReason review={pendingApproval.preview.review} language={language} />}
-            <div className="local-agent__decision-actions">
+            {recovery ? cancelRun && <div className="local-agent__decision-actions">
+              <div className="local-agent__approval-primary">
+                <Button {...identity.action('stop-run', 'click')} size="compact" disabled={submitting}
+                  onClick={() => void cancelRun().catch(() => { /* Store displays failures. */ })}>
+                  {t(language, 'agent.approval.stopRun')}
+                </Button>
+                {recovery === 'reassess' && reassessRun && <Button {...identity.action('reassess', 'click')} size="compact" variant="primary"
+                  className="local-agent__decision-allow" disabled={submitting}
+                  onClick={() => void reassessRun().catch(() => { /* Store displays failures. */ })}>
+                  {t(language, 'agent.approval.reassess')}
+                </Button>}
+              </div>
+            </div> : <div className="local-agent__decision-actions">
               {(allowHostRun || allowSession) &&
                 <div className="local-agent__approval-extended" role="group"
                   aria-label={t(language, 'agent.approval.extended')}>
@@ -414,7 +435,7 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
                   onClick={() => void answerApproval('allow', primaryScope)}
                 ><span>{allowLabel}</span><kbd aria-hidden="true">↵</kbd></button>
               </div>
-            </div>
+            </div>}
           </>}
         </section>
       )}

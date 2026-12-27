@@ -133,4 +133,61 @@ export async function checkSendEcho({ navigate, evaluate, until, frame, click, k
     const bounds=await evaluate(`(()=>{const r=${q(local)}.getBoundingClientRect(),b=${q(body)}.getBoundingClientRect();return {visible:r.bottom>b.top&&r.top<b.bottom,overflow:document.documentElement.scrollWidth-innerWidth,within:r.left>=0&&r.right<=innerWidth+1}})()`);
     await record('send-narrow-transcript',bounds,bounds.visible&&bounds.within&&bounds.overflow===0);
   } finally {await cmd('Emulation.setDeviceMetricsOverride',{width:1200,height:900,deviceScaleFactor:1,mobile:false});}
+
+  // Delay only the pasted PNG, so a real sidebar switch or Session creation
+  // can happen while the browser is still reading its bytes.
+  const pasteLater = async () => {
+    await evaluate(`(()=>{
+      const data = new DataTransfer();
+      const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII='), c => c.charCodeAt(0));
+      data.items.add(new File([bytes], 'sample.png', {type:'image/png'}));
+      const read = FileReader.prototype.readAsDataURL;
+      FileReader.prototype.readAsDataURL = function(blob) {
+        (window.imageReads ??= []).push({ finish:()=>read.call(this, blob), fail:()=>this.onerror() });
+      };
+      try { ${q(input)}.dispatchEvent(new ClipboardEvent('paste', { clipboardData:data, bubbles:true, cancelable:true })); }
+      finally { FileReader.prototype.readAsDataURL = read; }
+    })()`);
+    await frame();
+  };
+  const draftStatus = () => evaluate(`({ disabled:${q(send)}.disabled, draft:${q(input)}.value,
+    error:${q('.local-agent__error-content')}?.innerText, images:${count('.local-agent__image-attachment')} })`);
+  const primary = '[data-ui-action="navigation.sidebar.open-session"][data-ui-target*=echo]';
+  await open('switch');
+  await type(input, 'A 草稿 Draft');
+  await pasteLater();
+  assert.equal((await draftStatus()).disabled, true, 'A must wait for its pending image');
+  await click(other); await until(`${f}.selected()==='session:other'`);
+  await type(input, 'B 草稿 Draft');
+  const waiting = await draftStatus();
+  await evaluate('imageReads.shift().fail()'); await frame();
+  const settled = await draftStatus();
+  await record('paste-other-draft-unaffected', { waiting, settled },
+    [waiting, settled].every(d => !d.disabled && !d.error && !d.images && d.draft === 'B 草稿 Draft'));
+  await click(primary); await until(`${f}.selected()==='session:echo'`); await frame();
+  const failed = await draftStatus();
+  await record('paste-error-returns-with-draft', failed,
+    !failed.disabled && failed.draft === 'A 草稿 Draft' && failed.error?.includes('clipboard_image_read_failed'));
+  await pasteLater(); await pasteLater();
+  await click(other); await until(`${f}.selected()==='session:other'`);
+  await evaluate('imageReads.pop().finish()'); await frame();
+  const background = await draftStatus();
+  await click(primary); await until(`${f}.selected()==='session:echo'`);
+  await until(`${count('.local-agent__image-attachment')}===1`);
+  const partial = await draftStatus();
+  await evaluate('imageReads.pop().finish()'); await until(`${count('.local-agent__image-attachment')}===2`);
+  const complete = await draftStatus();
+  await record('paste-two-reads-one-owner', {background, partial, complete},
+    !background.disabled && !background.images && partial.disabled && !complete.disabled && !complete.error);
+
+  await open('new'); await submit('First 首条'); await until(q(local));
+  await type(input, 'Second 跟进'); await pasteLater();
+  await evaluate(`${f}.create()`); await until(`${f}.command()`);
+  await evaluate(`${f}.commit();${f}.reply()`); await until(q(committed)); await frame();
+  const created = await draftStatus();
+  await evaluate('imageReads.pop().finish()'); await until(`!${q(send)}.disabled`);
+  const followUp = await draftStatus();
+  const blank = await evaluate("JSON.parse(sessionStorage.getItem('achbit:composer:new:independent'))");
+  await record('paste-follows-session-creation', { created, followUp, blankText:blank?.draft, blankImages:blank?.pastedImages.length },
+    created.disabled && followUp.draft === 'Second 跟进' && followUp.images === 1 && !blank?.draft && !blank?.pastedImages.length);
 }

@@ -1,6 +1,7 @@
 //! Debug-only Host adapter. Execution facts remain in Kernel / Session / GUI.
 mod metrics;
 
+use crate::session_service::{request_service, PendingDebugSubscription};
 use crate::ReadyState;
 use crate::{ApiResponse, AppState};
 use axum::{
@@ -21,19 +22,20 @@ use std::{
 struct Control {
     id: String,
     workspace: String,
+    subscriptions: Subscriptions,
     // A crashed GUI may leave a stale native registration. Keep only one
     // spare receive allocation for the lifetime of this control session.
     metrics: crate::browser_tools::MetricBuffer,
 }
 #[derive(Clone)]
 struct Subscription {
-    control_id: String,
     session_id: String,
     receiver: Arc<tokio::sync::Mutex<crate::session_service::DebugObservationReceiver>>,
 }
 static CONTROL: LazyLock<Mutex<Option<Control>>> = LazyLock::new(|| Mutex::new(None));
-static SUBSCRIPTIONS: LazyLock<Mutex<HashMap<String, Subscription>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+// Taking the table closes admission for every in-flight clone of that
+// control. A later attach always owns a new table.
+type Subscriptions = Arc<Mutex<Option<HashMap<String, Subscription>>>>;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -59,13 +61,22 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 fn control(params: &Value) -> Result<Control, String> {
     let requested = text(params, "controlId")?;
-    CONTROL
+    let selected = CONTROL
         .lock()
         .map_err(|_| "debug_control_lock_failed")?
         .as_ref()
         .filter(|entry| entry.id == requested)
         .cloned()
-        .ok_or_else(|| "debug_control_not_attached".into())
+        .ok_or("debug_control_not_attached")?;
+    if selected
+        .subscriptions
+        .lock()
+        .map_err(|_| "debug_observation_lock_failed")?
+        .is_none()
+    {
+        return Err("debug_control_not_attached".into());
+    }
+    Ok(selected)
 }
 fn data(reply: Json<ApiResponse>) -> Result<Value, String> {
     if reply.0.ok {
@@ -191,6 +202,7 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Re
             id: id("control")?,
             workspace: path.to_string_lossy().into_owned(),
             metrics: Default::default(),
+            subscriptions: Arc::new(Mutex::new(Some(HashMap::new()))),
         };
         let reply = json!({"controlId":next.id,"workspace":next.workspace,"instanceId":crate::host_process_identity().instance_id});
         *attached = Some(next);
@@ -205,25 +217,7 @@ async fn dispatch(state: AppState, method: &str, mut params: Value) -> Result<Re
     let selected = control(&params)?;
     if method == "detach" {
         crate::debug_tools::dispatch(&state, "control.release", params.clone()).await?;
-        let ids: Vec<_> = SUBSCRIPTIONS
-            .lock()
-            .map_err(|_| "debug_observation_lock_failed")?
-            .iter()
-            .filter(|(_, s)| s.control_id == selected.id)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for sub in ids {
-            SUBSCRIPTIONS
-                .lock()
-                .map_err(|_| "debug_observation_lock_failed")?
-                .remove(&sub);
-            let service = state.session_service.clone();
-            tokio::task::spawn_blocking(move || service.debug_unsubscribe(&sub))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(service_error)?;
-        }
-        *CONTROL.lock().map_err(|_| "debug_control_lock_failed")? = None;
+        detach_subscriptions(state.session_service, selected.clone()).await?;
         return Ok(success(json!({"detached":true,"controlId":selected.id})));
     }
     if let Some(workspace) = params.get("workspace") {
@@ -255,10 +249,8 @@ async fn dispatch_controlled(
 ) -> Result<Value, String> {
     if method == "result.read" && params["sessionId"].is_string() {
         task_scope(&state, text(&params, "sessionId")?, &selected.workspace)?;
-        let service = state.session_service.clone();
-        return tokio::task::spawn_blocking(move || service.request("debug.resultRead", params))
+        return request_service(state.session_service, "debug.resultRead", params)
             .await
-            .map_err(|e| e.to_string())?
             .map_err(service_error);
     }
     if method.starts_with("tools.")
@@ -274,25 +266,12 @@ async fn dispatch_controlled(
         task_scope(&state, &session, &selected.workspace)?;
         let run = params["runId"].as_str().map(str::to_owned);
         let budget = params["inputBudgetTokens"].as_u64();
-        let service = state.session_service.clone();
-        let session_id = session.clone();
-        let (subscription_id, receiver) = tokio::task::spawn_blocking(move || {
-            service.debug_subscribe(&session, run.as_deref(), budget)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(service_error)?;
-        SUBSCRIPTIONS
-            .lock()
-            .map_err(|_| "debug_observation_lock_failed")?
-            .insert(
-                subscription_id.clone(),
-                Subscription {
-                    control_id: selected.id,
-                    session_id,
-                    receiver: Arc::new(tokio::sync::Mutex::new(receiver)),
-                },
-            );
+        let pending = state
+            .session_service
+            .debug_subscribe(&session, run.as_deref(), budget)
+            .await
+            .map_err(service_error)?;
+        let subscription_id = publish_subscription(&selected, session, pending)?;
         return Ok(json!({"subscriptionId":subscription_id,"delivery":"future-events"}));
     }
     if method == "task.submit" {
@@ -314,14 +293,12 @@ async fn dispatch_controlled(
                 text(&projection, "sessionId")?.to_string()
             }
         };
-        let service = state.session_service.clone();
-        let session = session_id.clone();
         let budget = params["inputBudgetTokens"].as_u64();
-        let (subscription_id, receiver) =
-            tokio::task::spawn_blocking(move || service.debug_subscribe(&session, None, budget))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(service_error)?;
+        let pending = state
+            .session_service
+            .debug_subscribe(&session_id, None, budget)
+            .await
+            .map_err(service_error)?;
         let mut command = json!({"schemaVersion":"achbit.command.v3","type":"message.submit","commandId":id("debug-input")?,"sessionId":session_id,"text":message});
         for field in ["profileId", "pluginSelections", "guidanceReferences"] {
             if let Some(value) = params.get(field) {
@@ -338,32 +315,13 @@ async fn dispatch_controlled(
         );
         match submitted {
             Ok(reply) if reply["status"] != "rejected" => {
-                SUBSCRIPTIONS
-                    .lock()
-                    .map_err(|_| "debug_observation_lock_failed")?
-                    .insert(
-                        subscription_id.clone(),
-                        Subscription {
-                            control_id: selected.id,
-                            session_id: session_id.clone(),
-                            receiver: Arc::new(tokio::sync::Mutex::new(receiver)),
-                        },
-                    );
+                let subscription_id = publish_subscription(&selected, session_id.clone(), pending)?;
                 return Ok(
                     json!({"sessionId":session_id,"subscriptionId":subscription_id,"submission":reply}),
                 );
             }
-            result => {
-                let service = state.session_service.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    service.debug_unsubscribe(&subscription_id)
-                })
-                .await;
-                return match result {
-                    Err(error) => Err(error),
-                    Ok(reply) => Err(format!("debug_task_rejected: {}", reply["error"])),
-                };
-            }
+            Err(error) => return Err(error),
+            Ok(reply) => return Err(format!("debug_task_rejected: {}", reply["error"])),
         }
     }
     if method == "task.message" || method == "task.cancel" || method == "task.respond" {
@@ -405,15 +363,77 @@ async fn dispatch_controlled(
     }
     if method == "observe.status" {
         let subscription = text(&params, "subscriptionId")?.to_string();
-        let service = state.session_service.clone();
-        return tokio::task::spawn_blocking(move || {
-            service.debug_observation_status(&subscription)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(service_error);
+        return state
+            .session_service
+            .debug_observation_status(&subscription)
+            .await
+            .map_err(service_error);
     }
     Err(format!("debug_method_unknown: {method}"))
+}
+
+async fn detach_subscriptions(
+    service: crate::SessionServiceProcess,
+    selected: Control,
+) -> Result<(), String> {
+    let mut entries = selected
+        .subscriptions
+        .lock()
+        .map_err(|_| "debug_observation_lock_failed")?
+        .take()
+        .ok_or("debug_control_not_attached")?;
+    // Once claimed, finish cleanup even if the HTTP caller disconnects.
+    tokio::spawn(async move {
+        let mut failures = Vec::new();
+        for id in entries.keys().cloned().collect::<Vec<_>>() {
+            match service.debug_unsubscribe(&id).await {
+                Ok(_) => {
+                    entries.remove(&id);
+                }
+                Err(error) => failures.push(service_error(error)),
+            }
+        }
+        if !failures.is_empty() {
+            *selected
+                .subscriptions
+                .lock()
+                .map_err(|_| "debug_observation_lock_failed")? = Some(entries);
+            let message = failures.join("\n");
+            eprintln!("debug_detach_failed: {message}");
+            return Err(message);
+        }
+        let mut current = CONTROL.lock().map_err(|_| "debug_control_lock_failed")?;
+        if current
+            .as_ref()
+            .is_some_and(|owner| Arc::ptr_eq(&owner.subscriptions, &selected.subscriptions))
+        {
+            *current = None;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn publish_subscription(
+    selected: &Control,
+    session_id: String,
+    pending: PendingDebugSubscription,
+) -> Result<String, String> {
+    let mut table = selected
+        .subscriptions
+        .lock()
+        .map_err(|_| "debug_observation_lock_failed")?;
+    let entries = table.as_mut().ok_or("debug_control_not_attached")?;
+    let (id, receiver) = pending.publish();
+    entries.insert(
+        id.clone(),
+        Subscription {
+            session_id,
+            receiver: Arc::new(tokio::sync::Mutex::new(receiver)),
+        },
+    );
+    Ok(id)
 }
 
 #[derive(Deserialize)]
@@ -426,6 +446,7 @@ pub(crate) struct ObserveRequest {
     wait_ms: Option<u64>,
 }
 struct SubscriptionGuard {
+    subscriptions: Subscriptions,
     service: crate::SessionServiceProcess,
     id: String,
     close: bool,
@@ -435,13 +456,21 @@ impl Drop for SubscriptionGuard {
         if !self.close {
             return;
         }
-        if let Ok(mut entries) = SUBSCRIPTIONS.lock() {
-            entries.remove(&self.id);
+        if let Ok(mut table) = self.subscriptions.lock() {
+            if table
+                .as_mut()
+                .and_then(|entries| entries.remove(&self.id))
+                .is_none()
+            {
+                return; // Detach already owns the subscription.
+            }
         }
         let service = self.service.clone();
         let id = self.id.clone();
-        tokio::task::spawn_blocking(move || {
-            let _ = service.debug_unsubscribe(&id);
+        tokio::spawn(async move {
+            if let Err(error) = service.debug_unsubscribe(&id).await {
+                eprintln!("debug_subscription_cleanup_failed: {error:?}");
+            }
         });
     }
 }
@@ -449,18 +478,19 @@ pub(crate) async fn observe(
     ReadyState(state): ReadyState,
     Json(request): Json<ObserveRequest>,
 ) -> Response {
-    let result = (|| -> Result<Subscription, String> {
-        control(&json!({"controlId":request.control_id}))?;
-        let entries = SUBSCRIPTIONS
+    let result = (|| -> Result<(Subscriptions, Subscription), String> {
+        let selected = control(&json!({"controlId":request.control_id}))?;
+        let subscription = selected
+            .subscriptions
             .lock()
-            .map_err(|_| "debug_observation_lock_failed")?;
-        entries
-            .get(&request.subscription_id)
-            .filter(|subscription| subscription.control_id == request.control_id)
+            .map_err(|_| "debug_observation_lock_failed")?
+            .as_ref()
+            .and_then(|entries| entries.get(&request.subscription_id))
             .cloned()
-            .ok_or_else(|| "debug_subscription_not_available".into())
+            .ok_or("debug_subscription_not_available")?;
+        Ok((selected.subscriptions, subscription))
     })();
-    let subscription = match result {
+    let (subscriptions, subscription) = match result {
         Ok(s) => s,
         Err(e) => return ApiResponse::error("debug_observe_failed", e).into_response(),
     };
@@ -476,6 +506,7 @@ pub(crate) async fn observe(
     };
     let wait = Duration::from_millis(request.wait_ms.unwrap_or(180_000).clamp(1, 180_000));
     let guard = SubscriptionGuard {
+        subscriptions,
         service: state.session_service.clone(),
         id: request.subscription_id.clone(),
         close: request.follow,
@@ -487,16 +518,21 @@ pub(crate) async fn observe(
                 Ok(Some(value))=>value,
                 Ok(None)=> {
                     let service=state.session_service.clone(); let id=request.subscription_id.clone();
-                    let status=tokio::task::spawn_blocking(move||service.debug_observation_status(&id)).await;
-                    let status=match status{Ok(Ok(value))=>value,Ok(Err(e))=>json!({"status":"failed","error":e.code,"message":e.message}),Err(e)=>json!({"status":"failed","error":e.to_string()})};
+                    let status=match service.debug_observation_status(&id).await {
+                        Ok(value)=>value,
+                        Err(e)=>json!({"status":"failed","error":e.code,"message":e.message}),
+                    };
                     guard.close=true;
                     yield Ok::<_,std::io::Error>(bytes::Bytes::from(format!("{}\n",json!({"type":"observation.closed","subscriptionId":request.subscription_id,"state":status}))));
                     break;
                 },
                 Err(_)=> {
                     let service=state.session_service.clone();let session=subscription.session_id.clone();
-                    let snapshot=tokio::task::spawn_blocking(move||service.request("snapshot",json!({"sessionId":session}))).await;
-                    let status=match snapshot {Ok(Ok(value))=>json!({"run":value["run"],"revision":value["revision"]}),Ok(Err(e))=>json!({"error":e.code,"message":e.message}),Err(e)=>json!({"error":e.to_string()})};
+                    let snapshot=request_service(service,"snapshot",json!({"sessionId":session})).await;
+                    let status=match snapshot {
+                        Ok(value)=>json!({"run":value["run"],"revision":value["revision"]}),
+                        Err(e)=>json!({"error":e.code,"message":e.message}),
+                    };
                     json!({"type":"observation.wait_timeout","subscriptionId":request.subscription_id,"state":status,"modelInput":false})
                 }
             };
@@ -511,4 +547,97 @@ pub(crate) async fn observe(
         axum::body::Body::from_stream(stream),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod subscription_tests {
+    use super::*;
+    use crate::session_service::tests::{held_reads_service, wait_for_requests};
+
+    fn attach(id: &str) -> Control {
+        let owner = Control {
+            id: id.to_owned(),
+            workspace: "/fixture".into(),
+            metrics: Default::default(),
+            subscriptions: Arc::new(Mutex::new(Some(HashMap::new()))),
+        };
+        let previous = CONTROL.lock().unwrap().replace(owner.clone());
+        assert!(previous.is_none());
+        owner
+    }
+
+    async fn pending(service: &crate::SessionServiceProcess) -> PendingDebugSubscription {
+        let subscriber = service.clone();
+        let registration = tokio::spawn(async move {
+            subscriber
+                .debug_subscribe("session:test", None, None)
+                .await
+                .unwrap()
+        });
+        wait_for_requests(service, 1).await;
+        service.request("release", json!({})).unwrap();
+        registration.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn detach_fences_late_registration_preserves_failures_and_leaves_the_new_owner_alone() {
+        let service = held_reads_service();
+        let old = attach("old");
+        publish_subscription(&old, "session:test".into(), pending(&service).await).unwrap();
+        let late = pending(&service).await;
+        service
+            .request("closeMode", json!({"mode":"hold"}))
+            .unwrap();
+        let close = tokio::spawn(detach_subscriptions(service.clone(), old.clone()));
+        wait_for_requests(&service, 1).await;
+        let rejected = publish_subscription(&old, "session:test".into(), late);
+        service.request("release", json!({})).unwrap();
+        close.await.unwrap().unwrap();
+        assert!(
+            rejected.is_err(),
+            "Subscription registered after detach took ownership"
+        );
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while service.request("subscriptions", json!({})).unwrap()["count"] != 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("Late subscription must release its capture");
+        let next = attach("next");
+        publish_subscription(&next, "session:test".into(), pending(&service).await).unwrap();
+        assert!(detach_subscriptions(service.clone(), old).await.is_err());
+        assert!(control(&json!({"controlId":"next"})).is_ok());
+        service
+            .request("closeMode", json!({"mode":"fail"}))
+            .unwrap();
+        let failure = detach_subscriptions(service.clone(), next.clone())
+            .await
+            .unwrap_err();
+        assert!(
+            failure.contains("fixture_close_failed: original close error"),
+            "{failure}"
+        );
+        assert!(control(&json!({"controlId":"next"})).is_ok());
+        service
+            .request("closeMode", json!({"mode":"hold"}))
+            .unwrap();
+        let retry = tokio::spawn(detach_subscriptions(service.clone(), next));
+        wait_for_requests(&service, 1).await;
+        retry.abort();
+        assert!(retry.await.unwrap_err().is_cancelled());
+        service.request("release", json!({})).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while CONTROL.lock().unwrap().is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("Detach cleanup stopped when the HTTP caller left");
+        assert_eq!(
+            service.request("subscriptions", json!({})).unwrap()["count"],
+            0
+        );
+        service.shutdown().unwrap();
+    }
 }

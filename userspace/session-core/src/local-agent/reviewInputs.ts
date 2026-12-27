@@ -13,7 +13,10 @@ export function reviewInputs(snapshot: LoopSnapshot, runId: string, planRunId?: 
   const current = starts.findIndex(event => event.runId === runId);
   const selected = starts.filter((event, index) => event.runId === runId || event.runId === planRunId || index === current - 1);
   const inputs = new Set(selected.map(event => event.payload.inputMessageId));
-  const runs = new Set([runId, ...selected.map(event => event.runId)]);
+  // A continuation or reassessment reuses the original input. Keep its user
+  // corrections even when more than one run has resumed that same request.
+  const runs = new Set([runId]);
+  for (const start of starts) if (inputs.has(start.payload.inputMessageId)) runs.add(start.runId);
   return messages.flatMap(({ sequence, runId, payload: { messageId, content, filesystemReferences } }) => {
     const assignment = inputs.has(messageId);
     if (!assignment && (runId === undefined || !runs.has(runId))) return [];

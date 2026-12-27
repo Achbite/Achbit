@@ -6,7 +6,7 @@ import {
 } from '@achbit/protocol';
 import type { ProviderToolCodec } from './providerToolCodec.js';
 import type {
-  AgentLoopDeps, ProviderTurn, DecodedProviderOutputBlock, ProviderTurnCompletion,
+  AgentLoopDeps, LoopSnapshot, ProviderTurn, DecodedProviderOutputBlock, ProviderTurnCompletion,
   ProviderDispatchCall, ProviderControlRejection,
 } from './loopTypes.js';
 import type { SessionCapabilities } from './plugins.js';
@@ -28,6 +28,28 @@ import { installedControls } from './loopCapabilities.js';
 import { SessionControlError, type SessionControlCall, agentTurnPolicy } from './sessionControls.js';
 
 
+const holdsReplayId = (outcome?: ModelToolOutcome) => outcome === 'completed' || outcome === 'indeterminate';
+
+// Compaction can hide a result. Reserve only IDs of calls that completed or
+// whose effects remain unknown in the requested run and its source chain.
+export function replayCallIds(snapshot: LoopSnapshot, sourceRunId: string) {
+  const seenCalls = new Set<string>();
+  for (let i = snapshot.events.length - 1; i >= 0; i--) {
+    const event = snapshot.events[i]!;
+    if ((event.type === 'tool.completed' && holdsReplayId(event.payload.record.outcome)
+      || (event.type === 'agent.control.completed' || event.type === 'agent.capacity.settled') && event.payload.result.executed !== false
+      || event.type === 'tool.interrupted' || event.type === 'session.plugins.activated'
+      || event.type === 'session.plugins.failed' && event.payload.outcome === 'indeterminate') && event.runId === sourceRunId) {
+      seenCalls.add(snapshot.state.providerCallFacts[event.callId]!.providerCallId);
+    } else if (event.type === 'run.started' && event.runId === sourceRunId) {
+      const source = event.payload.continuation?.runId ?? event.payload.reassessedRunId;
+      if (!source) break;
+      sourceRunId = source;
+    }
+  }
+  return seenCalls;
+}
+
 export async function consumeProvider(
   request: ProviderRequest,
   toolCodec: ProviderToolCodec,
@@ -37,9 +59,11 @@ export async function consumeProvider(
   controls: Pick<NonNullable<SessionCapabilities['controls']>, 'decode'> | undefined,
   continuing = false,
   project = false,
+  sourceCallIds?: ReadonlySet<string>,
 ): Promise<ProviderTurn> {
   return withProviderAttempts(request, deps, signal, (attempt, onCompleted, onEvent) => (
-    consumeProviderOutput(attempt, toolCodec, runId, deps, signal, onCompleted, controls, onEvent, continuing || (attempt.attempt ?? 1) > 1, project)
+    consumeProviderOutput(attempt, toolCodec, runId, deps, signal, onCompleted, controls, onEvent,
+      continuing || (attempt.attempt ?? 1) > 1, project, sourceCallIds)
   ));
 }
 
@@ -54,6 +78,7 @@ async function consumeProviderOutput(
   onEvent: (event: ProviderEvent) => void,
   replaying: boolean,
   project: boolean,
+  sourceCallIds?: ReadonlySet<string>,
 ): Promise<ProviderTurn> {
   const activity = trackProviderActivity(request, deps);
   const truncatedCalls = new TruncatedCallCollector();
@@ -397,24 +422,8 @@ async function consumeProviderOutput(
       block.kind === 'toolCallRejected'
     ),
   );
-  const seenCalls = new Set<string>();
+  const seenCalls = replaying ? replayCallIds(await deps.readSnapshot(), runId) : new Set<string>();
   if (replaying) {
-    // Compaction can hide the result. A replay must not assign a fresh logical ID to work
-    // known to have completed or whose effects remain unknown in this run or its continuation chain.
-    const holdsReplayId = (outcome?: ModelToolOutcome) => outcome === 'completed' || outcome === 'indeterminate';
-    const snapshot = await deps.readSnapshot();
-    let sourceRunId = runId;
-    for (let i = snapshot.events.length - 1; i >= 0; i--) {
-      const event = snapshot.events[i]!;
-      if ((event.type === 'tool.completed' && holdsReplayId(event.payload.record.outcome)
-        || event.type === 'tool.interrupted' || event.type === 'session.plugins.activated'
-        || event.type === 'session.plugins.failed' && event.payload.outcome === 'indeterminate') && event.runId === sourceRunId) {
-        seenCalls.add(snapshot.state.providerCallFacts[event.callId]!.providerCallId);
-      } else if (event.type === 'run.started' && event.runId === sourceRunId) {
-        if (!event.payload.continuation) break;
-        sourceRunId = event.payload.continuation.runId;
-      }
-    }
     for (const message of request.messages) {
       if (message.role === 'tool' && holdsReplayId(message.toolOutcome) && message.providerCallId) {
         seenCalls.add(message.providerCallId);
@@ -422,7 +431,7 @@ async function consumeProviderOutput(
     }
   }
   for (const call of [...providerCalls, ...rejectedCalls]) {
-    if (!call.providerCallId || seenCalls.has(call.providerCallId)) {
+    if (!call.providerCallId || seenCalls.has(call.providerCallId) || sourceCallIds?.has(call.providerCallId)) {
       throw new LoopFailure(
         'provider_tool_call_duplicate',
         'Empty or duplicate provider tool call ID.',

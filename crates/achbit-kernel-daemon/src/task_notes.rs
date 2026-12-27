@@ -556,13 +556,11 @@ fn session_busy(activity: &Value) -> Result<bool, String> {
 }
 
 async fn busy(state: &AppState) -> Result<bool, String> {
-    let session = state.session_service.clone();
-    let activity = tokio::task::spawn_blocking(move || {
-        session.request("activity", json!({"includeExecution":true}))
-    })
-    .await
-    .map_err(err)?
-    .map_err(|e| format!("{}: {}", e.code, e.message))?;
+    let activity = state
+        .session_service
+        .activity(true)
+        .await
+        .map_err(|e| format!("{}: {}", e.code, e.message))?;
     if session_busy(&activity)? {
         return Ok(true);
     }

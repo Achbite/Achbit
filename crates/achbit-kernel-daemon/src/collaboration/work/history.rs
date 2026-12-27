@@ -302,7 +302,7 @@ fn direct_delivery(
     let Some(task) = read_json(
         db,
         "SELECT data FROM collab_tasks WHERE project=? AND id=? AND member=?",
-        params![p, wake, id(source, "deliverTo")?],
+        params![p, wake, identity_field(source, "deliverTo")?],
     )?
     else {
         return Ok(result);
@@ -310,7 +310,7 @@ fn direct_delivery(
     if task["inboxWake"] != true
         || task["userRequest"] != source["userRequest"]
         || task["ownerSessionId"] != source["ownerSessionId"]
-        || !enabled_member(db, p, id(source, "deliverTo")?)
+        || !enabled_member(db, p, identity_field(source, "deliverTo")?)
             .is_ok_and(|target| authorized(&task, viewer, &target))
     {
         return Ok(result);

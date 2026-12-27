@@ -507,7 +507,7 @@ export function ResourcePreview({
                   <span>{tab.target.kind === 'diff' ? readerFilename(tab.target.file.path) : tabName(tab, language)}</span>
                   {tab.target.kind === 'diff' && <small className="reader-tab__kind">· {t(language, 'reader.tab.diff')}</small>}
                 </button>
-                <CloseButton size="compact"
+                <CloseButton size="compact" onMouseDown={keepDraftFocus}
                   onClick={() => void preview.closeTab(tab.id)}
                   aria-label={t(language, 'preview.closeTab', { name: tabName(tab, language) })}
                 />
@@ -615,6 +615,11 @@ export function ResourcePreview({
   );
 }
 
+/** Closing a side-by-side preview need not interrupt an active draft. */
+function keepDraftFocus(event: React.MouseEvent<HTMLButtonElement>) {
+  if (event.button === 0 && document.activeElement?.matches('.local-agent__composer > textarea')) event.preventDefault();
+}
+
 /** Shared header controls stay mounted at the same position in split and expanded views. */
 export function ReaderControls({ sessionId, language, preview, disabled }: {
   sessionId: string | null;
@@ -629,7 +634,7 @@ export function ReaderControls({ sessionId, language, preview, disabled }: {
     {sessionId && preview.visible && preview.tabs.find(tab => tab.id === preview.activeId)?.target.kind !== 'agent' && <IconButton icon="folder" {...identity.action('toggle-tree', 'click')} className="reader-icon-button" aria-label={t(language, 'preview.tree')} aria-pressed={preview.treeVisible} onClick={preview.toggleTree} />}
     {preview.visible && <IconButton icon={preview.expanded ? 'collapse' : 'expand'} {...identity.action('toggle-expanded', 'click')} className="reader-icon-button" onClick={preview.expand} aria-label={expandLabel} />}
     <SshConnection language={language} />
-    <IconButton icon="sidebar" {...identity.action('toggle', 'click')} className="reader-icon-button" disabled={disabled} aria-label={sidebarLabel} aria-pressed={preview.visible} onClick={preview.toggle} />
+    <IconButton icon="sidebar" {...identity.action('toggle', 'click')} className="reader-icon-button" disabled={disabled} aria-label={sidebarLabel} aria-pressed={preview.visible} onMouseDown={preview.visible ? keepDraftFocus : undefined} onClick={preview.toggle} />
   </>;
 }
 

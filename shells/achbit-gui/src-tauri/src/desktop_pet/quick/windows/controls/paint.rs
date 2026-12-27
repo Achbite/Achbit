@@ -36,9 +36,9 @@ unsafe fn label(
     height: i32,
     weight: i32,
     color: u32,
-    centered: bool,
+    symbol: bool,
 ) {
-    let face = if centered && !value.is_ascii() {
+    let face = if symbol {
         w!("Segoe MDL2 Assets")
     } else if value.chars().any(|c| c > '\u{2e80}') {
         w!("Microsoft YaHei UI")
@@ -69,11 +69,7 @@ unsafe fn label(
         text.as_ptr(),
         text.len() as i32,
         &mut rect,
-        DT_VCENTER
-            | DT_SINGLELINE
-            | DT_NOPREFIX
-            | DT_END_ELLIPSIS
-            | if centered { DT_CENTER } else { DT_LEFT },
+        DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | DT_CENTER,
     );
     SelectObject(dc, old);
     DeleteObject(font);
@@ -273,7 +269,7 @@ impl Controls {
                     fill(dc, rim, WHITE, px(15));
                     fill(dc, dot, BLUE, px(13));
                     dot.bottom -= 1;
-                    label(dc, dot, &activity.badge, px(9), 650, WHITE, true);
+                    label(dc, dot, &activity.badge, px(9), 650, WHITE, false);
                 }
             }
         }

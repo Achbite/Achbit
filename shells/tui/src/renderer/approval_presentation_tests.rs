@@ -23,6 +23,43 @@ fn terminal_approval_tui_displays_commands_for_each_human_route_only() {
 }
 
 #[test]
+fn terminal_approval_recovery_preserves_the_operation_and_replaces_only_actions() {
+    let mut p = crate::conversation_input::fixtures::approval_projection(&["one"]);
+    p.pending_approvals.as_mut().unwrap()[0]
+        .preview
+        .authorization_scope = Some("sessionBrowser".into());
+    for locale in [Language::EnUs, Language::ZhCn] {
+        let browser_hint = locale.text("tui.browserAuthorizationScope");
+        p.run.as_mut().unwrap().approval_recovery = None;
+        assert!(decision_details(locale, Some(&p)).contains(browser_hint));
+        p.run.as_mut().unwrap().approval_recovery =
+            Some(achbit_kernel_client::ApprovalRecovery::Reassess);
+        assert_eq!(run_label(locale, Some(&p)), locale.text("tui.waiting"));
+        for display in [
+            decision_details(locale, Some(&p)),
+            decision_lines(locale, Some(&p))
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ] {
+            assert!(
+                display.contains("Operation one")
+                    && display.contains("/reassess")
+                    && display.contains("/cancel"),
+                "{display}"
+            );
+            assert!(
+                !display.contains("/reply")
+                    && display.contains(locale.text("agent.approval.reassess"))
+            );
+            assert!(!display.contains(browser_hint));
+            assert!(!display.contains(locale.text("tui.inputQueuedHint")));
+        }
+    }
+}
+
+#[test]
 fn model_review_and_user_decision_have_distinct_actions_and_exact_details() {
     let mut projection: SessionProjection = serde_json::from_value(json!({
         "schemaVersion":achbit_kernel_client::SESSION_PROJECTION_VERSION,"sessionId":"session:test","revision":1,
@@ -87,6 +124,12 @@ fn terminal_approval_github_login_keeps_the_operation_and_reply_in_both_language
             assert_eq!(text.matches(command).count(), 1);
         }
     }
+    p.run.as_mut().unwrap().approval_recovery =
+        Some(achbit_kernel_client::ApprovalRecovery::Reassess);
+    let recovered = decision_details(Language::ZhCn, Some(&p));
+    assert!(recovered.contains("original {0}") && recovered.contains("github.search"));
+    assert!(recovered.contains("/reassess") && !recovered.contains(command));
+    p.run.as_mut().unwrap().approval_recovery = None;
     let legacy = format!("Warning {{0}}. Run {command} on the Host.");
     p.pending_approval.as_mut().unwrap().preview.summary = legacy.clone();
     let details = decision_details(Language::ZhCn, Some(&p));

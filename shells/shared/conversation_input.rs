@@ -3,8 +3,8 @@ use crate::i18n::Language;
 use achbit_kernel_client::{
     approval_response_command, focus_command, interaction_response_command,
     message_command_with_profile_and_plugins, plan_confirm_command, plan_revision_command,
-    FilesystemReference, HttpKernelClient, InteractionProjection, PendingAgentDecision,
-    PluginSelectionInput, SessionProjection,
+    ApprovalRecovery, FilesystemReference, HttpKernelClient, InteractionProjection,
+    PendingAgentDecision, PluginSelectionInput, SessionProjection,
 };
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -103,7 +103,7 @@ pub fn is_session_setting(text: &str) -> bool {
 
 /// Pending plugin selections apply to task input, not replies or Session settings.
 pub fn consumes_plugin_selections(text: &str) -> bool {
-    !is_session_setting(text) && !matches!(slash_command(text), Some(("reply", _)))
+    !is_session_setting(text) && !matches!(slash_command(text), Some(("reply" | "reassess", _)))
 }
 
 /// Replying from the parent keeps the original child decision identity and command owner.
@@ -233,7 +233,13 @@ pub fn check_reply_refresh(
     after: &SessionProjection,
     text: &str,
 ) -> Result<(), String> {
-    let Some(("reply", response)) = slash_command(text) else {
+    let command = slash_command(text);
+    if let Some(("reassess", _)) = command {
+        if before.session_id != after.session_id || before.run != after.run {
+            return Err(language.text("tui.childDecisionChanged").into());
+        }
+    }
+    let Some(("reply", response)) = command else {
         return Ok(());
     };
     #[derive(PartialEq)]
@@ -341,7 +347,33 @@ pub fn contextual_input_command(
             json!({"schemaVersion":"achbit.command.v3", "type":"approval.revoke", "commandId":command_id, "sessionId":projection.session_id, "runId":grant.run_id, "authorityId":grant.authority_id}),
         );
     }
+    if let Some(("reassess", argument)) = command {
+        if !argument.is_empty() {
+            return Err(language.format("terminal.noArguments", &["reassess".into()]));
+        }
+        if !selections.is_empty() || !filesystem_references.is_empty() {
+            return Err(language.text("tui.replyReferencesUnsupported").into());
+        }
+        let run = projection
+            .run
+            .as_ref()
+            .filter(|run| {
+                matches!(
+                    run.approval_recovery,
+                    Some(ApprovalRecovery::Reassess | ApprovalRecovery::Retry)
+                )
+            })
+            .ok_or_else(|| language.text("tui.noPendingReply"))?;
+        return Ok(achbit_kernel_client::reassess_command(
+            &projection.session_id,
+            command_id,
+            &run.run_id,
+        ));
+    }
     if let Some(("reply", response)) = command {
+        if let Some(recovery) = projection.approval_recovery() {
+            return Err(crate::terminal_approval::recovery_hint(language, recovery));
+        }
         if response.is_empty() {
             return Err(language.text("tui.replyUsage").to_string());
         }
@@ -584,6 +616,38 @@ mod tests {
 
     fn reply(p: &SessionProjection, text: &str) -> Result<serde_json::Value, String> {
         contextual_input_command(Language::EnUs, p, text, "command:reply", None, &[], &[])
+    }
+
+    #[test]
+    fn terminal_approval_recovery_targets_only_the_displayed_run() {
+        let mut p = approval_projection(&["human"]);
+        assert!(reply(&p, "/reassess").is_err());
+        p.run.as_mut().unwrap().approval_recovery = Some(ApprovalRecovery::Reassess);
+        for stale in [
+            "/reply 1",
+            "/reply 2",
+            "/reply --approval approval:human 1",
+            "/reassess yes",
+        ] {
+            assert!(reply(&p, stale).is_err(), "{stale}");
+        }
+        let cmd = reply(&p, "/reassess").unwrap();
+        assert_eq!(
+            cmd,
+            json!({"type":"run.reassess","sessionId":p.session_id,
+            "commandId":"command:reply","schemaVersion":"achbit.command.v3","runId":"run:test"})
+        );
+        let mut updated = p.clone();
+        updated.run.as_mut().unwrap().run_id = "run:other".into();
+        assert!(check_reply_refresh(Language::EnUs, &p, &updated, "/reassess").is_err());
+        p.run.as_mut().unwrap().approval_recovery = Some(ApprovalRecovery::Stop);
+        assert!(reply(&p, "/reassess").is_err());
+        let run = p.run.as_mut().unwrap();
+        run.status = "cancelled".into();
+        run.approval_recovery = Some(ApprovalRecovery::Retry);
+        p.pending_approval = None;
+        p.pending_approvals = None;
+        assert_eq!(reply(&p, "/reassess").unwrap(), cmd);
     }
 
     #[test]

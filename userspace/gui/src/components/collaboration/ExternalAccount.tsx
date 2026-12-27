@@ -86,6 +86,7 @@ function AccountDisclosure({ entry, language, target }: AccountProps) {
   const [copied, setCopied] = useState(false);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
+  const logoutTarget = receipt?.logoutTarget;
   const run = useCallback(async (action: ExternalAccountAction, attemptId?: string) => {
     active.current?.abort();
     const request = new AbortController();
@@ -94,21 +95,23 @@ function AccountDisclosure({ entry, language, target }: AccountProps) {
     setError('');
     setConfirm(false);
     try {
-      const next = await collaboration.account(entry.id, action, request.signal, attemptId, target);
+      const next = await collaboration.account(entry.id, action, request.signal, attemptId, target,
+        action === 'logout' ? logoutTarget : undefined);
       if (request.signal.aborted) return;
       if (next.registrationId !== entry.id || next.provider !== entry.kind || !Object.hasOwn(states, next.state)) throw new Error();
       setReceipt(previous => next.state === 'pending' && !next.login && previous?.state === 'pending'
         ? { ...next, login: previous.login } : next);
       setError(accountErrorKey(next.error));
-    } catch {
+    } catch (cause) {
       if (!request.signal.aborted) {
         setReceipt(previous => previous?.state==='pending' ? previous : undefined);
-        setError('accountReadError');
+        setError(cause instanceof Error && cause.message.endsWith(':external_account_registration_mismatch')
+          ? 'problem.changed' : 'accountReadError');
       }
     } finally {
       if (!request.signal.aborted) setBusy(false);
     }
-  }, [entry.id, entry.kind, target]);
+  }, [entry.id, entry.kind, target, logoutTarget]);
   const attempt = receipt?.login?.attemptId;
   useEffect(() => {
     if (!expanded || receipt?.state !== 'pending' || busy || error) return;
@@ -152,7 +155,8 @@ function AccountDisclosure({ entry, language, target }: AccountProps) {
         {attempt && <Button size="compact" disabled={busy} onClick={() => void run('cancel', attempt)}>{tr('accountCancel')}</Button>}
       </> : !error && receipt?.state === 'signedIn' ? <>
         <Button size="compact" variant="secondary" disabled={busy} onClick={() => void run('usage')}>{tr(entry.kind === 'codex' ? 'accountUsage' : 'accountWallet')}</Button>
-        {receipt.canSignOut !== false && <Button size="compact" disabled={busy} onClick={() => confirm ? void run('logout') : setConfirm(true)}>{tr(confirm ? 'confirmLogout' : 'accountLogout')}</Button>}
+        {receipt.canSignOut !== false && !logoutTarget && <small>{tr('accountUpdateHost')}</small>}
+        {receipt.canSignOut !== false && logoutTarget && <Button size="compact" disabled={busy} onClick={() => confirm ? void run('logout') : setConfirm(true)}>{tr(confirm ? 'confirmLogout' : 'accountLogout')}</Button>}
         {confirm && <Button size="compact" onClick={() => setConfirm(false)}>{tr('cancel')}</Button>}
       </> : !error && receipt?.state === 'signedOut' && <Button size="compact" variant="secondary" disabled={busy} onClick={() => { setCopied(false); void run('login'); }}>{tr('accountLogin')}</Button>}
     </div>

@@ -2,7 +2,57 @@ mod bindings;
 use super::*;
 use bindings::*;
 
+fn validate_identity(field: &str, value: &str) -> Result<(), RunPreparationError> {
+    if !achbit_kernel_abi::valid_session_identity(value) {
+        return Err(RunPreparationError::new(
+            "run_runtime_identity_invalid",
+            format!("Invalid identifier in {field}."),
+        ));
+    }
+    Ok(())
+}
+
 impl LocalAgentRuntime {
+    pub(super) fn approval_state(
+        &self,
+        request: ApprovalStateRequest,
+    ) -> Result<&'static str, RunPreparationError> {
+        validate_identity("sessionId", &request.session_id)?;
+        validate_identity("runId", &request.run_id)?;
+        let catalog = request.kernel_catalog_snapshot_ref;
+        validate_identity("kernelCatalogSnapshotRef", &catalog)?;
+        let key = PreparedRunKey {
+            session_id: request.session_id,
+            run_id: request.run_id,
+        };
+        // The initial view identifies the prepared run even after its tool
+        // catalog retires. Restoration separately checks the active view.
+        let prepared = self.lock_prepared_runs()?.get(&key).map(|views| {
+            views
+                .first()
+                .is_some_and(|view| view.kernel_catalog_snapshot_ref == catalog)
+        });
+        match prepared {
+            Some(true) => {
+                let stopped = self
+                    .journal
+                    .has_stop_or_finish(&key.session_id, &key.run_id)
+                    .map_err(|error| RunPreparationError::new(error.code, error.message))?;
+                Ok(if stopped { "blocked" } else { "live" })
+            }
+            Some(false) => Ok("missing"),
+            None => self
+                .kernel
+                .previous_approval_state(
+                    key.session_id,
+                    key.run_id,
+                    catalog,
+                    request.check_evidence,
+                )
+                .map_err(RunPreparationError::from),
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn prepare_run_runtime(
         &self,
@@ -20,17 +70,8 @@ impl LocalAgentRuntime {
         mut request: PrepareRunRuntimeRequest,
         host: Option<crate::host_runtime::PluginHost>,
     ) -> Result<Value, RunPreparationError> {
-        for (field, value) in [
-            ("sessionId", request.session_id.as_str()),
-            ("runId", request.run_id.as_str()),
-        ] {
-            if !achbit_kernel_abi::valid_session_identity(value) {
-                return Err(RunPreparationError::new(
-                    "run_runtime_identity_invalid",
-                    format!("Invalid identifier in {field}."),
-                ));
-            }
-        }
+        validate_identity("sessionId", &request.session_id)?;
+        validate_identity("runId", &request.run_id)?;
         // Admission precedes the first journal read: after a committed deletion, even
         // a racing preparation must read the missing creation fact, not a stale recipe.
         let key = PreparedRunKey {
@@ -46,12 +87,7 @@ impl LocalAgentRuntime {
         })?;
         // Recovery is an identity lookup, never registration discovery or instance creation.
         if request.restore_environment {
-            let runs = self.prepared_runs.lock().map_err(|_| {
-                RunPreparationError::new(
-                    "prepared_run_registry_lock_failed",
-                    "Prepared run registry lock poisoned.",
-                )
-            })?;
+            let runs = self.lock_prepared_runs()?;
             return runs
                 .get(&key)
                 .and_then(|views| match &request.restore_tool_view_ref {
@@ -106,12 +142,7 @@ impl LocalAgentRuntime {
         let gui = gui.lock().map_err(|_| {
             RunPreparationError::new("gui_state_lock_failed", "GUI state lock poisoned.")
         })?;
-        let prepared_runs = self.prepared_runs.lock().map_err(|_| {
-            RunPreparationError::new(
-                "prepared_run_registry_lock_failed",
-                "Prepared run registry lock poisoned.",
-            )
-        })?;
+        let prepared_runs = self.lock_prepared_runs()?;
         let previous = prepared_runs
             .get(&key)
             .and_then(|views| views.iter().rev().find(|view| view.mcp.is_some()))
@@ -619,12 +650,7 @@ impl LocalAgentRuntime {
         let _transition = self.runtime_transition().map_err(|message| {
             RunPreparationError::new("runtime_transition_lock_failed", message)
         })?;
-        let mut prepared_runs = self.prepared_runs.lock().map_err(|_| {
-            RunPreparationError::new(
-                "prepared_run_registry_lock_failed",
-                "Prepared run registry lock poisoned.",
-            )
-        })?;
+        let mut prepared_runs = self.lock_prepared_runs()?;
         if previous.is_none() {
             let mut active_settings = self.active_runtime_settings.lock().map_err(|_| {
                 RunPreparationError::new(
@@ -735,6 +761,9 @@ impl LocalAgentRuntime {
                 })
             }
         }
+        let legacy_key = request
+            .legacy_model_context
+            .map(|legacy| legacy.key_for(&provider_binding));
         prepared_runs
             .entry(key)
             .or_default()
@@ -753,6 +782,9 @@ impl LocalAgentRuntime {
                 encountered_skill_uris: encountered,
                 mcp: Some(mcp),
             });
+        if let Some(key) = legacy_key {
+            response["legacyContinuationKey"] = json!(key);
+        }
         Ok(response)
     }
 }

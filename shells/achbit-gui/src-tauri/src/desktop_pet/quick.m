@@ -58,6 +58,7 @@ static BOOL still(void) { return NSWorkspace.sharedWorkspace.accessibilityDispla
 - (void)drawRect:(NSRect)rect {
     NSRect box=NSInsetRect(self.bounds,17,10);
     NSMutableParagraphStyle *style=[NSMutableParagraphStyle new];
+    style.alignment=NSTextAlignmentCenter;
     style.lineBreakMode=NSLineBreakByTruncatingTail;
     [activity[@"title"] drawInRect:NSMakeRect(box.origin.x,NSMinY(box),box.size.width,18)
         withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:14 weight:NSFontWeightSemibold],

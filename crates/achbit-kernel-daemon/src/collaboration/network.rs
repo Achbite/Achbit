@@ -210,24 +210,22 @@ fn stop(db: &Connection, key: &str, status: &str, note: &str) -> R<()> {
     Ok(())
 }
 
-// A synthetic assignment/continuation also commits a user-role message. Resolve provenance against
-// run.started, as for planner model configuration. Queued human steering invalidates an outstanding lease immediately.
+// A continuation reuses its original input. Only the first run to claim that message
+// can establish its provenance. Queued steering invalidates an outstanding lease immediately.
 pub(super) const HUMAN_INPUTS:&str="WITH human AS (
  SELECT i.sequence seq, i.run_id run, i.event_type kind,json_extract(i.payload_json,'$.messageId') message,
         coalesce(json_extract(i.payload_json,'$.content'),json_extract(i.payload_json,'$.text')) text FROM journal.session_events i
  WHERE i.session_id=?1 AND (i.event_type='input.queued' OR (i.event_type='message.committed' AND json_extract(i.payload_json,'$.role')='user'))
  AND NOT EXISTS(SELECT 1 FROM journal.session_events child WHERE child.session_id=i.session_id AND child.event_type='session.created'
       AND json_type(child.payload_json,'$.agentContext')='object')
- AND (i.event_type='input.queued' OR EXISTS(SELECT 1 FROM journal.session_events q WHERE q.session_id=i.session_id
-    AND q.event_type IN ('input.queued','input.accepted') AND q.sequence<i.sequence
-    AND json_extract(q.payload_json,'$.messageId')=json_extract(i.payload_json,'$.messageId'))
-  OR EXISTS(SELECT 1 FROM journal.session_events s WHERE s.session_id=i.session_id AND s.event_type='run.started'
-     AND coalesce(json_extract(s.payload_json,'$.runtimeSnapshot.projectAssignment'),0)=0
-     AND ((s.run_id=i.run_id AND i.sequence>s.sequence) OR (i.event_type='message.committed'
-          AND json_type(s.payload_json,'$.continuation') IS NULL AND json_extract(s.payload_json,'$.inputMessageId')=json_extract(i.payload_json,'$.messageId')))))
- AND NOT EXISTS(SELECT 1 FROM journal.session_events f WHERE f.session_id=i.session_id AND f.event_type='run.started'
-     AND (coalesce(json_extract(f.payload_json,'$.runtimeSnapshot.projectAssignment'),0)=1 OR json_type(f.payload_json,'$.continuation') IS NOT NULL)
-     AND json_extract(f.payload_json,'$.inputMessageId')=json_extract(i.payload_json,'$.messageId'))
+ AND coalesce((SELECT coalesce(f.payload_json->>'$.runtimeSnapshot.projectAssignment',0)=0 AND json_type(f.payload_json,'$.continuation') IS NULL
+      FROM journal.session_events f WHERE f.session_id=i.session_id AND f.event_type='run.started'
+      AND f.payload_json->>'$.inputMessageId'=i.payload_json->>'$.messageId' ORDER BY f.sequence LIMIT 1),
+    i.event_type='input.queued' OR EXISTS(SELECT 1 FROM journal.session_events q WHERE q.session_id=i.session_id
+      AND q.event_type IN ('input.queued','input.accepted') AND q.sequence<i.sequence
+      AND q.payload_json->>'$.messageId'=i.payload_json->>'$.messageId')
+    OR EXISTS(SELECT 1 FROM journal.session_events s WHERE s.session_id=i.session_id AND s.event_type='run.started'
+      AND s.run_id=i.run_id AND s.sequence<i.sequence AND coalesce(s.payload_json->>'$.runtimeSnapshot.projectAssignment',0)=0))
 )";
 
 pub(super) fn input_sequence(db: &Connection, origin: &Value) -> R<i64> {

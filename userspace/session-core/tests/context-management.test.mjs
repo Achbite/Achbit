@@ -11,7 +11,7 @@ import { ownOverview } from '../dist/local-agent/transcriptOverview.js';
 import { readConversation } from '../dist/local-agent/conversationRead.js';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
 import { actorWith, createSession, emptyKernel, fakeRunPreparation, completedExecutionReply,
-  messageCommand, providerEvent, readEvents, runtimeSnapshot, waitForProjection, waitUntil, workspaceBinding } from './local-agent-fixtures.mjs';
+  messageCommand, providerEvent, readEvents, runtimeSnapshot, waitForAbort, waitForProjection, waitUntil, workspaceBinding } from './local-agent-fixtures.mjs';
 
 const answer = (request, text) => providerEvent(request.requestId, 'text.delta', { text });
 const done = request => providerEvent(request.requestId, 'completed', {});
@@ -91,6 +91,91 @@ test('a new run and journal replay keep sub-500k calibration without issuing a s
   assert.equal(runs[0].payload.runtimeSnapshot.provider.inputTokenCalibrationKey, runs[1].payload.runtimeSnapshot.provider.inputTokenCalibrationKey);
   assert.equal(events.filter(event => event.type === 'context.compaction.requested').length, 0);
   assert.deepEqual(requests.map(request => request.purpose), ['agent', 'agent']);
+});
+
+test('unmeasured turns retain compatible input calibration through cancellation and replay until a pressure checkpoint', async t => {
+  const sessionId = 'session:resume-budget', journal = new InMemoryCommandJournal();
+  await createSession(journal, sessionId);
+  const contextWindowTokens = 872_000;
+  const preparation = fakeRunPreparation({ apiSurface: 'responses', contextWindowTokens, maxOutputTokens: 128_000,
+    contextManagement: { enabled: false, thresholdTokens: 500_000 } });
+  const port = { ...preparation.port, async prepare(input) {
+    const prepared = await preparation.port.prepare(input);
+    Object.assign(prepared.runtimeSnapshot.provider, {
+      providerRuntimeRef: 'provider-runtime:' + input.runId, contextTargetTokens: 512_000,
+      minimumOutputTokens: 128_000, inputTokenCalibrationKey: 'input-token-calibration:same-model',
+    });
+    return prepared;
+  } };
+  const requests = [];
+  let pending;
+  const provider = { async *stream(request, signal) {
+    requests.push(request);
+    if (request.purpose === 'contextCompaction') {
+      yield answer(request, 'Summary of the prior work.');
+      yield done(request);
+      return;
+    }
+    const input = request.messages.at(-1).content;
+    if (input === 'Pause here.') {
+      pending = request.runId;
+      await waitForAbort(signal);
+      throw signal.reason;
+    }
+    if (input === 'Fail here.') {
+      yield providerEvent(request.requestId, 'failed', { code: 'provider_http_failed', message: 'Fixture failure.' });
+      return;
+    }
+    yield answer(request, 'Original answer.');
+    const inputTokens = requests.length === 1 ? 386_976 : input === 'Cross the threshold.' ? 499_924 : undefined;
+    yield providerEvent(request.requestId, 'completed', inputTokens ? { usage: {
+      inputTokens, outputTokens: 76, contextWindowTokens, cacheReadInputTokens: 380_000, cacheMissInputTokens: inputTokens - 380_000,
+    } } : {});
+  } };
+  const open = prefix => actorWith(journal, sessionId, provider, emptyKernel(), port, prefix);
+  let actor = open('first');
+  t.after(() => actor.dispose());
+  const send = (id, text) => actor.submit(messageCommand(sessionId, 'command:' + id, text));
+  await send('start', oldText.repeat(18));
+  const first = await completed(actor);
+  const shape = first.contextCompositions[0].partitions.reduce((sum, p) => sum + p.requestShapeUnits, 0);
+  assert.ok(Math.ceil(shape / 3) > 500_000);
+  await send('pause', 'Pause here.');
+  await waitUntil(() => pending, 'agent waiting for cancellation');
+  await actor.submit({ schemaVersion: 'achbit.command.v3', type: 'run.cancel', sessionId,
+    commandId: 'command:cancel', runId: pending });
+  const cancelled = await waitForProjection(actor, p => p.run?.status === 'cancelled');
+  assert.equal(cancelled.contextUsage, null);
+  assert.equal(cancelled.totalTokenUsage.inputTokens, 386_976);
+  await actor.dispose();
+  actor = open('restored');
+  await send('fail', 'Fail here.');
+  const failed = await waitForProjection(actor, p => p.run?.status === 'failed');
+  assert.equal(failed.terminalError.code, 'provider_http_failed');
+  assert.deepEqual(requests.map(r => r.purpose), ['agent', 'agent', 'agent']);
+  await send('unreported', 'Continue without usage.');
+  const unreported = await completed(actor);
+  assert.equal(unreported.contextUsage, null);
+  assert.equal(unreported.totalTokenUsage.inputTokens, 386_976);
+  assert.equal(unreported.totalTokenUsage.reportedCallCount, 1);
+  await send('cross', 'Cross the threshold.');
+  const crossed = await completed(actor);
+  assert.equal(crossed.contextUsage.inputTokens + crossed.contextUsage.outputTokens, 500_000);
+  assert.deepEqual(requests.map(r => r.purpose), Array(5).fill('agent'));
+  assert.ok(requests.at(-1).messages.some(m => m.content === 'Original answer.'));
+  await send('resume', 'Use the summary.');
+  await completed(actor);
+  await send('after', 'Keep going.');
+  await completed(actor);
+  assert.deepEqual(requests.slice(5).map(r => r.purpose), ['contextCompaction', 'agent', 'agent']);
+  assert.ok(requests[6].messages.some(m => m.content.includes('Summary of the prior work.')));
+  assert.ok(requests[6].messages.some(m => m.content === 'Use the summary.'));
+  assert.ok(requests.every(r => r.maxOutputTokens === 128_000));
+  const events = await readEvents(journal, sessionId);
+  assert.deepEqual(events.filter(e => e.type === 'context.compacted').map(e => e.payload.trigger), ['pressure']);
+  assert.equal(events.filter(e => e.type === 'context.updated').length, 2);
+  assert.equal(events.filter(e => e.type === 'run.started' && e.payload.contextStart).length, 0);
+  assert.equal(events.filter(e => e.type === 'run.runtime.released').length, 7);
 });
 
 test('a tool burst can narrow one request without rewriting the model ceiling or discarding the prefix', async t => {

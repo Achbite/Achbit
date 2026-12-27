@@ -25,7 +25,7 @@ export interface AgentSessionRuntime {
   reconcileCapacityStart(reservation: CapacityReservation): Promise<string | null>;
   capacityEvidence(quote: CapacityQuote): Promise<readonly {content:string}[]>;
   /** Restore result delivery, without joining children or changing an inbox wait's wake conditions. */
-  reattach(runId: string, tasks: readonly AgentTaskSummary[]): void;
+  reattach(runId: string, tasks: readonly AgentTaskSummary[]): Promise<void>;
   cancel(runId: string, owner?: SessionActor): Promise<void>;
 }
 
@@ -38,7 +38,7 @@ export interface AgentManagementSnapshot extends AgentLifecycleState {
 export interface AgentSessionAccess {
   withActor<T>(sessionId: string, operation: (actor: SessionActor) => Promise<T>, purpose?: 'stop'): Promise<T>;
   read(sessionId: string): Promise<AgentManagementSnapshot>;
-  readCapacityStart(reservation: CapacityReservation): Promise<string | null>;
+  readTaskStart(reservation: CapacityReservation, capacity: boolean): Promise<string | null>;
 }
 
 type TaskLease = {
@@ -87,15 +87,13 @@ export class AgentManager {
       wait: (runId, signal, acceptedWait) => acceptedWait?.project
         ? this.waitForProjectReply(sessionId, runId, signal, acceptedWait, acceptedWait.project)
         : this.wait(sessionId, runId, acceptedWait?.taskIds, signal, acceptedWait),
-      reattach: (runId, tasks) => {
-        for (const task of tasks) {
-          if (task.parentRunId === runId && task.status === 'running' && task.childRunId) this.track(sessionId, task);
-        }
+      reattach: async (runId, tasks) => {
+        await this.trackPending(sessionId, runId, tasks);
       },
       cancel: (runId, owner) => this.cancelRun(sessionId, runId, owner),
       reconcileCapacityStart: reservation => this.admit(sessionId, reservation.runId, () => {
         if (reservation.sessionId !== sessionId) throw new Error('agent_capacity_owner_mismatch');
-        return this.reconcileCapacityStart(reservation);
+        return this.reconcileStart(reservation, true);
       }),
       capacityEvidence: async quote => {
         const caller = await this.snapshot(sessionId);
@@ -610,12 +608,9 @@ export class AgentManager {
   private async wait(sessionId: string, runId: string, ids?: string[], signal?: AbortSignal, acceptedWait?: ControlWait): Promise<void> {
     const tasks = (await this.sessions.read(sessionId)).agentTasks?.filter(task => task.parentRunId === runId) ?? [];
     if (ids?.some(taskId => !tasks.some(task => task.taskId === taskId))) throw new Error('agent_task_not_owned');
-    const pending = tasks.filter(task => (task.status === 'running' || this.#leases.has(task.taskId)) && (!ids || ids.includes(task.taskId)));
-    const leases = pending.map(task => {
-      if (!task.childRunId) throw new Error('agent_task_start_incomplete');
-      return this.track(sessionId, task).completion;
-    });
-    if (!pending.length) return;
+    const pending = tasks.filter(task => !ids || ids.includes(task.taskId));
+    const leases = await this.trackPending(sessionId, runId, pending);
+    if (!leases.length) return;
     // Waiting for tasks must also admit a child's question or an independent reminder.
     const controller = new AbortController();
     const onAbort = () => controller.abort(signal?.reason);
@@ -623,7 +618,7 @@ export class AgentManager {
     else signal?.addEventListener('abort', onAbort, { once: true });
     const input = this.sessions.withActor(sessionId, actor => actor.waitForInput(runId, controller.signal, undefined,
       snapshot => pending.every(task => snapshot.state.agentTasks.find(item => item.taskId === task.taskId)?.status !== 'running'), acceptedWait));
-    try { await Promise.race([abortable(Promise.all(leases).then(() => undefined), controller.signal), input]); }
+    try { await Promise.race([abortable(Promise.all(leases.map(lease => lease.completion)).then(() => undefined), controller.signal), input]); }
     finally {
       controller.abort();
       signal?.removeEventListener('abort', onAbort);
@@ -631,38 +626,64 @@ export class AgentManager {
     }
   }
 
-  private async reconcileCapacityStart(reservation: CapacityReservation, owner?: SessionActor): Promise<string | null> {
+  private async trackPending(sessionId: string, runId: string, tasks: readonly AgentTaskSummary[]): Promise<TaskLease[]> {
+    const leases: TaskLease[] = [];
+    for (const task of tasks) {
+      if (task.parentRunId !== runId) continue;
+      const existing = this.#leases.get(task.taskId);
+      if (existing) leases.push(existing);
+      else if (task.status === 'running') {
+        // Serialize only an interrupted handoff with live admission. A child may
+        // still be accepting its input between the two parent journal writes.
+        const started = task.childRunId ? task : await this.admit(sessionId, runId, async () => {
+          const current = (await this.sessions.read(sessionId)).agentTasks.find(t => t.taskId === task.taskId);
+          if (!current) throw new Error('agent_task_not_owned');
+          if (current.status === 'running') return this.resolveStart(sessionId, current);
+        });
+        if (started) leases.push(this.track(sessionId, started));
+      }
+    }
+    return leases;
+  }
+
+  private async resolveStart(sessionId: string, task: AgentTaskSummary, owner?: SessionActor) {
+    if (task.childRunId) return task;
+    const { reservation, capacity } = await this.withParent(sessionId, owner, parent =>
+      parent.taskReservation(task.parentRunId, task.taskId));
+    const childRunId = await this.reconcileStart(reservation, capacity, owner);
+    return childRunId ? { ...task, childRunId } : undefined;
+  }
+
+  private async reconcileStart(reservation: CapacityReservation, capacity: boolean, owner?: SessionActor): Promise<string | null> {
     const { taskId, agentSessionId, createsAgent } = reservation.payload;
     const { sessionId, runId } = reservation;
     try {
-      const childRunId = await this.sessions.readCapacityStart(reservation);
+      const childRunId = await this.sessions.readTaskStart(reservation, capacity);
       await this.withParent(sessionId, owner, parent => parent.recordAgentEvents(childRunId
         ? [{ type: 'agent.task.started', sessionId, runId, payload: { taskId, childRunId } }]
         : [{ type: 'agent.task.completed', sessionId, runId, payload: { taskId, result: { outcome: 'failed', error: {
-          code: 'agent_capacity_not_started', message: 'Dispatch interrupted before the child accepted the task. No assignment was repeated.',
+          code: capacity ? 'agent_capacity_not_started' : 'agent_task_not_started', message: 'Dispatch interrupted before the child accepted the task. No assignment was repeated.',
         } } } }, ...(createsAgent ? [{ type: 'agent.closed' as const, sessionId, payload: { agentSessionId } }] : [])]));
       return childRunId;
-    } catch (error) { throw new CapacityStartUnknown(taskId, error); }
+    } catch (error) {
+      if (capacity) throw new CapacityStartUnknown(taskId, error);
+      throw error;
+    }
   }
 
   private async cancelTask(sessionId: string, task: AgentTaskSummary, owner?: SessionActor): Promise<void> {
     if (task.status !== 'running') { await this.#leases.get(task.taskId)?.completion; return; }
-    if (!task.childRunId) {
-      const reserved = await this.withParent(sessionId, owner, parent => parent.capacityReservation(task.parentRunId, task.taskId));
-      if (!reserved) throw new Error('agent_task_start_incomplete');
-      const childRunId = await this.reconcileCapacityStart(reserved, owner);
-      if (!childRunId) return;
-      task = { ...task, childRunId };
-    }
-    const childRunId = task.childRunId!;
-    const member = task;
+    const member = await this.resolveStart(sessionId, task, owner);
+    if (!member) return;
+    const childRunId = member.childRunId!;
     await this.sessions.withActor(member.agentSessionId, async child => {
       const existing = this.#leases.get(member.taskId);
       if (existing?.cancellation) return existing.cancellation;
       const stopped = (async () => {
         const { run } = await child.agentSnapshot();
-        if (!run || run.runId !== childRunId) throw new Error('agent_child_run_mismatch');
-        if (!terminal(run.status)) accepted(await child.submit({ schemaVersion: CONVERSATION_COMMAND_VERSION,
+        // An earlier assignment can already be settled. Collect its exact receipt
+        // below without cancelling a newer run on the same member.
+        if (run?.runId === childRunId && !terminal(run.status)) accepted(await child.submit({ schemaVersion: CONVERSATION_COMMAND_VERSION,
           type: 'run.cancel', sessionId: child.sessionId, runId: childRunId, commandId: id('agent-cancel') }));
       })();
       const lease = this.track(sessionId, member, owner, { child, stopped });

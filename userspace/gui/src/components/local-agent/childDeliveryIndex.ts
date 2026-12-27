@@ -19,14 +19,19 @@ export class ChildDeliveryIndex {
   connection(ready: boolean) {
     this.observing = ready;
     this.entries.clear();
-    for (const observer of this.observers) observer(null);
+    this.notify(null);
   }
 
   changed(id: string) {
     for (const [key, entry] of this.entries) {
       if (id === key || entry.children.has(id) || !entry.parent.deref()) this.entries.delete(key);
     }
-    for (const observer of this.observers) observer(id);
+    this.notify(id);
+  }
+
+  private notify(id: string | null) {
+    // A refresh started by this notification observes subsequent changes only.
+    for (const observer of [...this.observers]) observer(id);
   }
 
   get(parent: SessionProjection, members?: Set<string>) {

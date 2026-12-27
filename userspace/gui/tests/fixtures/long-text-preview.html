@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>正文渲染检查 · Reading test</title>
+<style>
+  :root { color-scheme: light dark; background: Canvas; color: CanvasText; font: 15px/1.65 system-ui, sans-serif; --accent: light-dark(#1364ae, #8ac5ff); }
+  body { margin: auto; max-width: 42rem; padding: 1rem; overflow-wrap: anywhere; }
+  summary { cursor: pointer; font-weight: 600; color: var(--accent); }
+  details + details { margin-top: .6rem; }
+  th, td { padding: .2rem .75rem .2rem 0; text-align: start; vertical-align: top; }
+  th { white-space: nowrap; }
+  table { width: 100%; margin-top: .5rem; }
+  dt { font-weight: 600; }
+  dd { margin-left: 1rem; }
+  label { display: grid; grid-template-columns: 4em 1fr 3em; align-items: center; gap: .5rem; }
+  progress, meter { min-width: 0; width: 100%; accent-color: var(--accent); }
+  kbd { font: inherit; background: color-mix(in srgb, CanvasText 8%, Canvas); padding: .1rem .3rem; border-radius: .25rem; }
+</style>
+<body>
+  <details id="checklist">
+    <summary>渲染检查清单 · Checklist</summary>
+    <ol>
+      <li>用 <kbd>Tab</kbd> 选中标题，按 <kbd>Enter</kbd> 展开或收起。</li>
+      <li>收窄窗口 Narrow view，核对下方表格、注音和数值。</li>
+      <li>收起两块内容 Collapse all，检查正文是否跟随卡片高度变化。</li>
+    </ol>
+    <dl>
+      <dt>注音与缩写</dt>
+      <dd><ruby>渲染<rp>(</rp><rt>xuàn rǎn</rt><rp>)</rp></ruby>、
+        <ruby>漢字<rp>(</rp><rt>かんじ</rt><rp>)</rp></ruby>、
+        <abbr title="HyperText Markup Language">HTML</abbr> 和
+        <abbr title="Cascading Style Sheets">CSS</abbr></dd>
+      <dt>上下标与修订</dt>
+      <dd>H<sub>2</sub>O、x<sup>2</sup>、<del>旧版</del> <ins>新版</ins>、<mark>当前版本</mark></dd>
+    </dl>
+  </details>
+  <details id="states" open>
+    <summary>状态对照 · States</summary>
+    <table>
+      <thead><tr><th>区域</th><th>首次打开时的状态 · Initial state</th></tr></thead>
+      <tbody>
+        <tr><th>清单</th><td>收起 Closed，只显示标题。</td></tr>
+        <tr><th>对照</th><td>展开 Open，表格与两项数值均可见。</td></tr>
+      </tbody>
+    </table>
+    <label>进度 <progress max="100" value="72">72%</progress> 72%</label>
+    <label>评分 <meter min="0" max="100" value="86" low="40" high="80" optimum="95">86</meter> 86 分</label>
+  </details>
+</body>
+</html>

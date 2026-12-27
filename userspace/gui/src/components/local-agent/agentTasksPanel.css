@@ -33,7 +33,9 @@
 .agent-tasks__event small { flex:none; color:var(--ac-muted); }
 .agent-tasks__page { position:relative; height:100%; min-width:0; display:flex; flex-direction:column; min-height:0; }
 .agent-tasks__page[hidden] { display:none; }
-.agent-tasks__child-body { overflow:auto; flex:1; min-width:0; padding:0 22px 20px; }
+/* Member histories also share this edge with the scrollbar and floating chat launcher. */
+.agent-tasks__page > .local-agent__jump-latest { right:15px; bottom:60px; }
+.agent-tasks__child-body { overflow:auto; flex:1; min-width:0; padding:0 52px 20px 22px; }
 .agent-tasks__transcript { display:flow-root; min-width:0; container-type:inline-size; }
 .agent-tasks__transcript .conversation-markdown pre:not(.conversation-code pre) { max-width:100%; overflow-x:auto; }
 .agent-tasks__conversation { margin:0; }

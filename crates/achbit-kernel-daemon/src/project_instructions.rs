@@ -38,30 +38,37 @@ pub(crate) fn read_directories(directories: &[PathBuf]) -> Result<Vec<ProjectIns
     let mut instructions = Vec::new();
     let mut sources = HashSet::new();
     for directory in directories {
-        if let Some(instruction) = read_directory(directory)? {
-            if sources.insert(instruction.path.clone()) {
-                instructions.push(instruction);
-            }
+        if let Some(instruction) = read_directory(directory, &mut sources)? {
+            instructions.push(instruction);
         }
     }
     Ok(instructions)
 }
 
-fn read_directory(directory: &Path) -> Result<Option<ProjectInstruction>, String> {
+fn read_directory(
+    directory: &Path,
+    sources: &mut HashSet<PathBuf>,
+) -> Result<Option<ProjectInstruction>, String> {
     let boundary = WorkspaceBoundary::new(directory);
     for name in ["AGENTS.md", "Agents.md"] {
         let source = directory.join(name);
         let target = boundary
             .resolve_read(name)
             .map_err(|error| format!("{}: {error}", source.display()))?;
+        // A selected alias still takes precedence over the alternate spelling.
+        if sources.contains(&target) {
+            return Ok(None);
+        }
         match std::fs::read_to_string(&target) {
             Ok(text) => {
-                return Ok((!text.trim().is_empty()).then(|| ProjectInstruction {
+                let instruction = (!text.trim().is_empty()).then(|| ProjectInstruction {
                     path: achbit_kernel_runtime::file_access::process_visible_path(&target)
                         .to_string_lossy()
                         .into_owned(),
                     text,
-                }));
+                });
+                sources.insert(target);
+                return Ok(instruction);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("{}: {error}", source.display())),

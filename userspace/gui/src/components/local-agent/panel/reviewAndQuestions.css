@@ -113,7 +113,7 @@
 .local-agent :is(.local-agent__question-options, .local-agent__interaction-options) button:enabled:active { background: var(--ac-surface-active); }
 /* Inside a scroll clip, the marker can keep its full focus ring. */
 .local-agent button:focus-visible > :is(.local-agent__question-option-marker, .local-agent__interaction-option-marker) {
-  outline: 2px solid var(--ac-accent); color: var(--ac-accent); background: var(--ac-surface-raised);
+  outline: 2px solid var(--ac-focus-ring); color: var(--ac-accent); background: var(--ac-surface-raised);
 }
 .local-agent__question-form, .local-agent .agent-tasks__revision {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 6px 8px; min-width: 0;
@@ -166,7 +166,9 @@
   opacity: 0;
   pointer-events: none;
 }
-.local-agent__image-attachment:is(:hover, :focus-within) > .local-agent__image-attachment-remove { opacity: 1; pointer-events: auto; }
+/* After a lightbox closes the pointer may still be over the trigger, without
+   re-entering the tile. Keep its remove action reachable in either case. */
+.local-agent__image-attachment:is(:hover, :focus-within, :has(> button:hover)) > .local-agent__image-attachment-remove { opacity: 1; pointer-events: auto; }
 @media (hover: none) { .local-agent__image-attachment > .local-agent__image-attachment-remove { opacity: 1; pointer-events: auto; } }
 .local-agent__image-attachment > .conversation-image-review__open:disabled { opacity: 1; cursor: default; }
 .local-agent__image-attachment-status {

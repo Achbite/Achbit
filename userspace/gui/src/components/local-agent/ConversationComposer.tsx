@@ -285,7 +285,8 @@ export function ConversationComposer({
   useLayoutEffect(() => observeComposerTextareaWidth(textareaRef.current), [inputMode, textareaRef, childInline]);
 
   return (
-    <UiRegion slot="composer.layout" data={regionData} actions={regionActions} debugActions={debugActions}><footer ref={setComposerShell} className={`local-agent__composer-shell${stacked || pendingPlan || pendingInteraction || pendingApproval || childInline
+    <UiRegion slot="composer.layout" data={regionData} actions={regionActions} debugActions={debugActions}><footer ref={setComposerShell} data-message-editor={inputMode === 'message' && !readerInputCollapsed ? (hasAccessory ? 'stacked' : 'single') : undefined}
+      className={`local-agent__composer-shell${stacked || pendingPlan || pendingInteraction || pendingApproval || childInline
       ? ' local-agent__composer-shell--decision'
       : ''}${canCollapseInput ? ' local-agent__composer-shell--reader' : ''}${readerInputCollapsed ? ' local-agent__composer-shell--collapsed' : ''}`} onKeyDown={(event) => {
           if (event.target instanceof Element && event.target.closest('.project-questions')) return;
@@ -323,7 +324,14 @@ export function ConversationComposer({
         </Button>
       </div>}
       {projectQuestions}
-      <HostRebind run={current?.run ?? null} />
+      {!current?.run?.approvalRecovery && <HostRebind run={current?.run ?? null} />}
+      {current?.run?.approvalRecovery === 'retry' && <div className="local-agent__continuity-line">
+        <span role="status">{t(language, 'agent.approval.retry')}</span>
+        <Button size="compact" variant="secondary" disabled={submitting} {...identity.action('retry-reassess', 'click')}
+          onClick={() => void composer.reassessRun().catch(() => { /* Store displays failures. */ })}>
+          {t(language, 'agent.approval.reassess')}
+        </Button>
+      </div>}
       {composer.failedDrafts.map((failed, index) => <details className="local-agent__failed-draft" key={index}>
         <DisclosureSummary>{t(language, 'conversation.conversationComposer.unsentDraftSaved')}</DisclosureSummary>
         <pre>{[failed.draft, ...failed.pastedTexts.map((item) => item.text)].filter(Boolean).join('\n\n')}</pre>
@@ -406,9 +414,16 @@ export function ConversationComposer({
             playPressFeedback();
             return;
           }
+          // Keep the draft as the native dialog's return target. Keyboard activation
+          // still starts at the thumbnail, and controls inside the viewer own focus.
+          if (document.activeElement === textarea && !target.closest('dialog')
+            && (attachmentSummary.current?.contains(target) || (attachmentRail.current?.contains(target) && target.closest('button')))) {
+            event.preventDefault();
+            return;
+          }
           if (!isComposerInputTarget(target, textarea)) return;
           event.preventDefault();
-          textarea.focus();
+          textarea.focus({ preventScroll: true });
           playPressFeedback();
         }}
       >
@@ -593,7 +608,7 @@ export function ConversationComposer({
             : commandSuggestions.length && commandActiveIndex >= 0 ? `${commandMenuId}-${commandActiveIndex}` : undefined}
           rows={compactInput || readerInputCollapsed ? 1 : 3}
           wrap={readerInputCollapsed ? 'off' : 'soft'}
-          placeholder={t(language, pendingPlan ? 'agent.composer.placeholder.plan'
+          placeholder={t(language, composer.draftOnly ? 'agent.approval.draftOnly' : pendingPlan ? 'agent.composer.placeholder.plan'
             : stacked && !showApproval ? 'agent.decision.queueDuringQuestion' : stacked || showMessage ? 'agent.decision.queueMessage' : 'agent.composer.placeholder.task')}
           disabled={Boolean(composer.editingMessage && submitting)}
           onChange={(event) => {
@@ -738,7 +753,7 @@ export function ConversationComposer({
                     ? t(language, 'agent.composer.sending')
                     : pendingPlan ? t(language, 'conversation.conversationComposer.requestChanges')
                       : t(language, composer.editingMessage ? 'agent.message.regenerate' : 'agent.composer.send')}
-                title={t(language, 'agent.composer.sendEnter')}
+                title={t(language, composer.draftOnly ? 'agent.approval.draftOnly' : 'agent.composer.sendEnter')}
                 disabled={!canSend}
                 onClick={event => void submitDraft(event?.nativeEvent)}
               >

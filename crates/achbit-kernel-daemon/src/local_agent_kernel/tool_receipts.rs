@@ -221,14 +221,14 @@ pub(super) fn approval_reply(
 ) -> Result<Value, LocalAgentKernelError> {
     let mut preview = prepared.preview(&prepared.operation);
     if let Some(authority) = &request.non_workspace_authority {
-        let reason = kernel
-            .call_authority_invalidation(request, prepared)?
-            .ok_or_else(|| {
-                LocalAgentKernelError::new(
-                    "approval_no_progress",
-                    "Approval requested again for an operation with a valid grant. The operation was not reviewed or executed again.",
-                )
-            })?;
+        let super::admission::CheckedGrant::Invalidated(reason) =
+            kernel.check_call_grant(request, prepared, authority)?
+        else {
+            return Err(LocalAgentKernelError::new(
+                "approval_no_progress",
+                "Approval requested again for an operation with a valid grant. The operation was not reviewed or executed again.",
+            ));
+        };
         preview["revalidation"] = json!({"authorityId":authority.authority_id,"reason":reason});
     }
     let (subject, mode) = prepared.review_policy();

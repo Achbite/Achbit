@@ -36,6 +36,8 @@ const SESSION_SERVICE_TOKEN_HEADER: &str = "x-achbit-session-service-token";
 #[cfg(unix)]
 type CommandReadRoots = fn(&FsPath) -> std::io::Result<Vec<PathBuf>>;
 
+type PreparedRuns = HashMap<PreparedRunKey, Vec<PreparedRunRecord>>;
+
 #[derive(Clone)]
 pub(crate) struct LocalAgentRuntime {
     token: Arc<str>,
@@ -49,7 +51,7 @@ pub(crate) struct LocalAgentRuntime {
     // Keep separately committed edits in order until their new-root defaults are published.
     pub(crate) conversation_preferences: Arc<tokio::sync::Mutex<()>>,
     run_transitions: Arc<Mutex<HashMap<PreparedRunKey, std::sync::Weak<Mutex<()>>>>>,
-    prepared_runs: Arc<Mutex<HashMap<PreparedRunKey, Vec<PreparedRunRecord>>>>,
+    prepared_runs: Arc<Mutex<PreparedRuns>>,
     active_runtime_settings: Arc<Mutex<Value>>,
     session_store_path: Arc<std::path::PathBuf>,
     tool_record_store_path: Arc<std::path::PathBuf>,
@@ -107,6 +109,17 @@ impl LocalAgentRuntime {
         self.runtime_transition
             .lock()
             .map_err(|_| "Agent runtime transition lock poisoned.".to_string())
+    }
+
+    fn lock_prepared_runs(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, PreparedRuns>, RunPreparationError> {
+        self.prepared_runs.lock().map_err(|_| {
+            RunPreparationError::new(
+                "prepared_run_registry_lock_failed",
+                "Prepared run registry lock poisoned.",
+            )
+        })
     }
 
     // Wait for a run only before acquiring shared state. Independent runs must not
@@ -212,6 +225,16 @@ struct PreparedRunRecord {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ApprovalStateRequest {
+    session_id: String,
+    run_id: String,
+    kernel_catalog_snapshot_ref: String,
+    #[serde(default)]
+    check_evidence: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RetireToolViewsRequest {
     session_id: String,
     run_id: String,
@@ -266,6 +289,7 @@ pub(crate) struct PrepareRunRuntimeRequest {
     encountered_skill_uris: Option<Vec<String>>,
     profile_id: Option<String>,
     reasoning_effort_override: Option<String>,
+    legacy_model_context: Option<crate::local_agent_provider_runtime::LegacyModelContext>,
     environment: Option<Value>,
     host_binding: Option<Value>,
     rebind_host: Option<RebindHostRequest>,
@@ -729,6 +753,22 @@ pub(crate) async fn local_agent_run_runtime_prepare(
         Ok(Ok(prepared)) => ApiResponse::ok(prepared),
         Ok(Err(error)) => ApiResponse::error(error.code, error.message),
         Err(error) => ApiResponse::error("run_runtime_prepare_failed", error.to_string()),
+    }
+}
+
+pub(crate) async fn local_agent_approval_state(
+    ReadyState(state): ReadyState,
+    headers: HeaderMap,
+    Json(body): Json<ApprovalStateRequest>,
+) -> Json<ApiResponse> {
+    if let Err(response) = require_session_service(&state, &headers) {
+        return response;
+    }
+    let runtime = state.local_agent.clone();
+    match tokio::task::spawn_blocking(move || runtime.approval_state(body)).await {
+        Ok(Ok(state)) => ApiResponse::ok(json!({ "state": state })),
+        Ok(Err(error)) => ApiResponse::error(error.code, error.message),
+        Err(error) => ApiResponse::error("approval_state_read_failed", error.to_string()),
     }
 }
 

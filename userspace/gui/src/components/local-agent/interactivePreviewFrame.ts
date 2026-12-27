@@ -43,6 +43,29 @@ function installLocalPreviewForms() {
   };
 }
 
+function installPreviewTheme(plain: boolean) {
+  // WebKit can use the system appearance inside srcdoc even when the shell
+  // selects another theme. Only choose a scheme the document supports.
+  let appearance: HTMLStyleElement | undefined;
+  addEventListener('message', event => {
+    if (event.source !== parent || event.data?.type !== 'achbit:preview-theme') return;
+    const theme = event.data.theme;
+    if (theme !== 'dark' && theme !== 'light') return;
+    appearance?.remove();
+    const root = getComputedStyle(document.documentElement);
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+    const schemes = (root.colorScheme === 'normal' && meta ? meta.content : root.colorScheme).split(/\s+/);
+    if (!plain && !(schemes.includes('light') && schemes.includes('dark'))) return;
+    // Leave painted documents alone, including backgrounds propagated from body.
+    const transparent = [root, getComputedStyle(document.body)].every(style =>
+      style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.backgroundImage === 'none');
+    appearance = document.createElement('style');
+    appearance.textContent = `:root { color-scheme: ${theme}; }` +
+      (transparent ? ':where(html) { background-color: Canvas; }' : '');
+    document.head.append(appearance);
+  });
+}
+
 /** Runs inside the preview frame. No Host APIs, settings or model messages cross this bridge. */
 function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typeof import('html-to-image').toSvg, rasterize: typeof rasterizeSvg, inline: boolean) {
   const send = (message: Record<string, unknown>) => parent.postMessage({ type: 'achbit:preview', ...message }, '*');
@@ -68,7 +91,8 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
   }
   let scheduled = 0, previous = '';
   let minimumWidth = 0, pendingWidth = false;
-  let lastHeight: { width: number; viewport: number; content: number } | undefined, useRoomHeight = false;
+  let lastHeight: { width: number; clientWidth: number; viewport: number; content: number } | undefined;
+  let useRoomHeight = false, holdingHeight = false;
   let slotWidth = 0, lastViewport = 0, lastNatural = 0, measuredAt = 0, preferredWidth = 0, followSlot = false;
   let responsiveDocument = false, awaitSlot = false, verifyAtSlot: { natural: number; sampled: boolean } | undefined;
   // Only the host knows the width *before* fitting the iframe. A fit changes
@@ -148,7 +172,8 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
     // that height back as intrinsic content permanently pins the initial frame.
     const viewport = clipped && (Math.abs(bodyHeight - innerHeight) <= 1 || bodyHeight === 0);
     const extent = Math.max(body.scrollHeight, root.scrollHeight);
-    const height = Math.max(box, extent > innerHeight + 1 ? extent : 0);
+    const clientWidth = root.clientWidth;
+    let height = Math.max(box, extent > innerHeight + 1 ? extent : 0);
     // A temporary max-content width can shorten a responsive document and
     // permanently clamp its scroll offset. Keep reporting real height changes
     // while reading, and negotiate width again once back at the origin.
@@ -192,14 +217,19 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
     // Detect a flow document echoing a fraction or offset of its own fitted
     // height. Keep its horizontal policy independent. Real content changes at
     // unchanged viewport geometry must still be allowed to grow or shrink.
-    if (viewport || !lastHeight || lastHeight.width !== innerWidth) useRoomHeight = false;
+    if (viewport || holdingHeight || !lastHeight || lastHeight.width !== innerWidth) useRoomHeight = false;
     else if (lastHeight.content !== height) {
       if (lastHeight.viewport === innerHeight) useRoomHeight = false;
       else if (Math.abs(innerHeight - lastHeight.content) <= 1 &&
         (Math.abs((height - innerHeight) - (lastHeight.content - lastHeight.viewport)) <= 1 ||
          Math.abs(height - innerHeight * lastHeight.content / lastHeight.viewport) <= 1)) useRoomHeight = true;
     }
-    lastHeight = viewport ? undefined : { width: innerWidth, viewport: innerHeight, content: height };
+    // A scrollbar can wrap a line, then disappear once the frame grows. Keep
+    // the fit that removed it if shrinking would restore the exact clipped size.
+    holdingHeight = !viewport && lastHeight?.width === innerWidth && clientWidth > lastHeight.clientWidth
+      && lastHeight.content === innerHeight && lastHeight.viewport === height && height < innerHeight;
+    if (holdingHeight) height = innerHeight;
+    else lastHeight = viewport ? undefined : { width: innerWidth, clientWidth, viewport: innerHeight, content: height };
     const next = [viewport ? 'viewport' : useRoomHeight ? 'room' : height, preferredWidth, minimumWidth].join(':');
     if (next !== previous && (viewport || height > 0)) {
       previous = next; send({ kind: 'resize', viewport, useRoomHeight, height, viewportHeight: innerHeight, preferredWidth, minimumWidth });
@@ -221,7 +251,7 @@ function installPreviewBridge(exportElement: typeof renderElementPng, toSvg: typ
     let deferred = 0;
     const content = new MutationObserver(() => {
       clearTimeout(deferred);
-      if (lastHeight && lastHeight.content > lastHeight.viewport + 1) deferred = window.setTimeout(schedule, 150);
+      if (!holdingHeight && lastHeight && lastHeight.content > lastHeight.viewport + 1) deferred = window.setTimeout(schedule, 150);
       else schedule();
     });
     const atOrigin = () => { if (pendingWidth && !scrollX && !scrollY) schedule(); };
@@ -260,8 +290,11 @@ function installDesignView() {
 export function interactivePreviewDocument(content: string, inline = false) {
   const document = new DOMParser().parseFromString(content, 'text/html');
   const design = parsePreviewDesign(document.querySelector('script[type="application/json"]#achbit-preview-design')?.textContent);
+  // Inspect the original markup before width probes leave inline styles behind.
+  const plain = !document.querySelector('style, link[rel~="stylesheet"], [style], [bgcolor], [text], [color], meta[name="color-scheme"]');
   const bridge = document.createElement('script');
   bridge.textContent = imageRenderer + ';\n(' + installPreviewBridge.toString() + ')(' + renderElementPng.toString() + ',htmlToImage.toSvg,' + rasterizeSvg.toString() + ',' + inline + ');';
+  bridge.textContent += ';(' + installPreviewTheme.toString() + ')(' + plain + ');';
   bridge.textContent += ';(' + installLocalPreviewForms.toString() + ')();';
   bridge.textContent += ';(' + installPreviewChecks.toString() + ')(' + previewControlLimit + ');';
   if (design) bridge.textContent += ';(' + installDesignView.toString() + ')();';

@@ -33,6 +33,26 @@ export async function checkArtifactOpening({ navigate, click, key, cmd, evaluate
     await cmd('Input.dispatchMouseEvent',{type:'mouseReleased',...p,button:'left',buttons:0,clickCount:1});await frame();
   };
   await until(`document.querySelector(${JSON.stringify(link('review-v1'))})?.textContent.includes('体验多窗口实时预览')`);
+  if (!actualSample) {
+    for (const theme of ['light', 'dark']) {
+      await evaluate(`document.documentElement.dataset.theme='${theme}'`);
+      await frame();
+      const ink=await evaluate(`(() => {
+        const md=document.querySelector('.local-agent__transcript');
+        const sample=md.appendChild(document.createElement('span'));
+        sample.style.color='var(--ac-accent)';
+        const accent=getComputedStyle(sample).color;
+        sample.remove();
+        const links=['a[data-artifact-link]','a[href^="workspace:"]'].map(selector=>{
+          const a=md.querySelector(selector), style=getComputedStyle(a);
+          return {color:style.color, decoration:style.textDecorationLine, icon:a.querySelector('svg') && getComputedStyle(a.querySelector('svg')).color};
+        });
+        return {accent,links};
+      })()`);
+      await record('reading-links-'+theme,ink,ink.links.every(a=>a.color===ink.accent && a.decoration==='none' && (!a.icon || a.icon===ink.accent)));
+    }
+    await evaluate("document.documentElement.dataset.theme='light'");
+  }
   await click(link('review-v1'));const opened=await waitForVersion('review-v1');
   assert.deepEqual(opened.reads,['artifact:review-v1']);assert.deepEqual(opened.fileReads,[]);
   const isolation = await frameContent(iframe, `({origin:self.origin,host:!!window.__TAURI__,parentReadable:(()=>{try{void parent.document;return true}catch{return false}})()})`);

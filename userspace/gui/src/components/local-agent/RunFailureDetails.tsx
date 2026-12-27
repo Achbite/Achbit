@@ -96,12 +96,12 @@ export function StoppedRunStatus({ projection, language, onError }: {
   if (run?.status !== 'cancelled' || projection.terminalError || projection.failureSnapshot?.error) return null;
   return <aside className="local-agent__continuity-line local-agent__stopped-status local-agent__run-note" role="status">
     <UiIcon name="stop" size={15} /><span>{t(language, 'conversation.runFailureDetails.stopped')}</span>
-    <Button size="compact" variant="outline" className="local-agent__recovery" disabled={busy} onClick={() => {
+    {run.approvalRecovery !== 'retry' && <Button size="compact" variant="outline" className="local-agent__recovery" disabled={busy} onClick={() => {
       const store = useLocalAgentStore.getState();
       if (store.sessionId !== projection.sessionId) return;
       void store.continueRun(projection.sessionId, run.runId, t(language, 'agent.continue.input'))
         .then(() => onError(null), error => onError(String(error)));
-    }}>{t(language, 'conversation.runFailureDetails.continue')}</Button>
+    }}>{t(language, 'conversation.runFailureDetails.continue')}</Button>}
   </aside>;
 }
 
@@ -127,7 +127,7 @@ export function RunFailureDetails({ projection, language, onError }: {
   const finishing = run?.status === 'releasing' || run?.status === 'releaseFailed';
   // A completed handoff is published as a transient notice; it is not a state this panel keeps.
   if (!run || (!error && !switching && !finishing && !['failed', 'indeterminate'].includes(run.status))) return null;
-  const canContinue = Boolean(error) && ['failed', 'cancelled'].includes(run.status);
+  const canContinue = run.approvalRecovery !== 'retry' && Boolean(error) && ['failed', 'cancelled'].includes(run.status);
   const label = switching ? (t(language, 'conversation.runFailureDetails.readingPreviousWork'))
     : run.status === 'releasing' ? (t(language, 'conversation.runFailureDetails.finishingTheRun'))
     : run.status === 'releaseFailed' ? (t(language, 'conversation.runFailureDetails.resourceReleaseFailed'))

@@ -9,7 +9,7 @@
 
 .achbit-sidebar-edit { display: grid; flex: 1; min-width: 0; padding: 2px 4px; }
 .achbit-sidebar-edit input { box-sizing: border-box; width: 100%; min-width: 0; height: 28px; margin: 0; padding: 3px 7px; border: 0; border-radius: 5px; background: var(--ac-surface-active); color: var(--ac-foreground-strong); font: inherit; }
-.achbit-sidebar-edit input:focus { outline: 1px solid var(--ac-accent-border); outline-offset: -1px; }
+.achbit-sidebar-edit input:focus { outline: 1px solid var(--ac-focus-ring); outline-offset: -1px; }
 .achbit-sidebar-edit small, .achbit-move-list small { color: var(--ac-danger); overflow-wrap: anywhere; }
 .achbit-menu-rule { height: 1px; margin: 4px 7px; background: var(--ac-border); }
 .achbit-move-chevron, .achbit-move-list button svg { margin-inline-start: auto; }

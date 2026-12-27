@@ -1,10 +1,13 @@
 import type { ProviderRuntimeSnapshot, SessionEvent, ToolExecutionRecord } from '@achbit/protocol';
 
 /** Native continuation is opt-in by resolved identity, never inferred from a protocol name. */
-export function sameModelContext(previous: ProviderRuntimeSnapshot, next: ProviderRuntimeSnapshot): boolean {
+export function sameModelContext(
+  previous: ProviderRuntimeSnapshot, next: ProviderRuntimeSnapshot, legacyKey?: string,
+): boolean {
   if (previous.profileId !== next.profileId || previous.apiSurface !== next.apiSurface) return false;
   if (previous.continuationKey || next.continuationKey) {
-    return Boolean(previous.continuationKey && previous.continuationKey === next.continuationKey);
+    return Boolean(previous.continuationKey && next.continuationKey
+      && (previous.continuationKey === next.continuationKey || previous.continuationKey === legacyKey));
   }
   // An identical live binding is known; missing provenance across bindings is not.
   return previous.providerRuntimeRef === next.providerRuntimeRef

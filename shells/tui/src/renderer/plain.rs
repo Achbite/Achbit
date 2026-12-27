@@ -121,7 +121,7 @@ impl Renderer {
                     }
                 }
             }
-            if projection.pending_approval.is_some() {
+            if projection.pending_approval.is_some() || projection.approval_recovery().is_some() {
                 output.push_str(&decision_details(language, Some(projection)));
                 output.push('\n');
             }

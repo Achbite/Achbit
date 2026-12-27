@@ -26,6 +26,7 @@ const COMMANDS: &[&str] = &[
     "/fullloop",
     "/plan",
     "/reply",
+    "/reassess",
     "/decision",
     "/focus",
     "/attach",

@@ -136,6 +136,8 @@ export type PreparedRequestToolView = Pick<RunRuntimeSnapshot,
   | 'toolPromptContributions' | 'providerToolAliases' | 'selectedPlugins' | 'skillReferences'>;
 
 export interface PrepareRunRuntimeRequest {
+  /** Only old histories used request effort as part of the model identity. */
+  legacyModelContext?: Pick<ProviderRuntimeSnapshot, 'reasoningEffort'>;
   /** Session-owned wire names; consumed by the preparation adapter, never sent to Kernel. */
   previousProviderToolAliases?: readonly ProviderToolAlias[];
   /** Same-run activation, rebind or recovery keeps captured instructions and encoding. Never sent to Kernel. */
@@ -173,6 +175,8 @@ export interface PrepareRunRuntimeRequest {
 }
 
 export interface PreparedRunRuntime {
+  /** Calculated with the current binding and the historical effort. Never journalled. */
+  legacyContinuationKey?: string;
   runtimeSnapshot: RunRuntimeSnapshot;
 }
 

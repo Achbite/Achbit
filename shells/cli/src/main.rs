@@ -85,15 +85,41 @@ fn print_help() {
         language().text("cli.collaborationUsage"),
         language().text("terminal.launchHelp")
     );
-    for key in ["cli.manageUsage", "cli.configUsage", "cli.chatManagement"] {
+    for key in [
+        "cli.pluginsUsage",
+        "cli.manageUsage",
+        "cli.configUsage",
+        "cli.chatManagement",
+    ] {
         println!("{}", language().text(key));
     }
+}
+
+// Host selectors may precede a command. Help must work without opening the
+// selected Host, reading a recipe or treating an ordinary message as a command.
+fn offline_help_topic(args: &[String]) -> Option<&str> {
+    let mut help = args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"));
+    let mut words = args.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        match word {
+            "--api" | "--host-data-dir" => {
+                words.next();
+            }
+            "--no-auto-start-kernel" => continue,
+            "help" | "--help" | "-h" => help = true,
+            topic => return help.then_some(topic),
+        }
+    }
+    help.then_some("")
 }
 
 fn command_help(topic: &str) {
     let key = match topic.trim_start_matches('/') {
         "plugins" => return println!("{}", plugins::USAGE),
         "auth" => "cli.authUsage",
+        "plugins" => "cli.pluginsUsage",
         "config" | "settings" => "cli.configUsage",
         "session" | "sessions" | "list" | "new" | "resume" | "fork" | "rename" | "delete"
         | "move" | "status" => "cli.manageUsage",
@@ -193,18 +219,8 @@ async fn main() {
         println!("achbit-cli {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    if values.first().is_some_and(|v| v == "help")
-        || values
-            .iter()
-            .any(|value| matches!(value.as_str(), "--help" | "-h"))
-    {
-        command_help(
-            values
-                .iter()
-                .find(|v| !matches!(v.as_str(), "help" | "-h" | "--help"))
-                .map(String::as_str)
-                .unwrap_or(""),
-        );
+    if let Some(topic) = offline_help_topic(&values) {
+        command_help(topic);
         return;
     }
     let args = match Args::parse(values) {
@@ -1240,8 +1256,12 @@ fn model_only_approval_wait(projection: &SessionProjection) -> bool {
         && projection.pending_interaction.is_none()
 }
 
+fn approval_action_required(projection: &SessionProjection) -> bool {
+    projection.approval_recovery().is_some() || projection.human_approvals().next().is_some()
+}
+
 fn outcome_for_projection(projection: &SessionProjection) -> Option<Outcome> {
-    if projection.human_approvals().next().is_some()
+    if approval_action_required(projection)
         || projection
             .pending_agent_decisions
             .iter()

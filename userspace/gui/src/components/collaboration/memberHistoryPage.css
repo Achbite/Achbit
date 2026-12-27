@@ -1,6 +1,6 @@
 .local-agent .project-member-page { background: var(--ac-surface); }
 .project-member-page .project-member-history {
-  padding: clamp(16px, 3vw, 32px) clamp(14px, 3vw, 28px) 52px;
+  padding: clamp(16px, 3vw, 32px) 52px 52px clamp(14px, 3vw, 28px);
   scrollbar-gutter: stable both-edges;
   color: var(--ac-foreground);
   font: 400 var(--ac-font-reading-size,var(--ac-font-body))/var(--ac-line-reading,1.65) var(--ac-font-reading,var(--ac-font-ui));

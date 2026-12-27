@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
-import { finishPointerFocus, returnFocusTo, useInteractionFocus } from './interactionFocus';
+import { finishPointerFocus, isInteractionAction, returnFocusTo, useInteractionFocus } from './interactionFocus';
 
 export type LayerDismissReason = 'pointer-outside' | 'focus-outside' | 'escape';
 interface LayerBoundary {
@@ -7,6 +7,8 @@ interface LayerBoundary {
   regions: readonly (HTMLElement | null)[];
   /** Non-focusable hover help handles Escape before its parent panel. */
   escapeCapture?: boolean;
+  /** Cancel an outstanding opening without consuming the visible parent's Escape. */
+  pending?: boolean;
   dismiss(reason: LayerDismissReason): void;
 }
 
@@ -23,8 +25,8 @@ export function installDismissibleLayer(owner: Document, current: () => LayerBou
     if (blockedByDialog(regions) || event.composedPath().some(target => inside(regions, target))) return;
     const active = owner.activeElement;
     dismiss('pointer-outside');
-    // A cancelled blank-space text selection may leave a hidden layer's action focused.
-    if (active instanceof HTMLElement && inside(regions, active)) finishPointerFocus(active, true);
+    // Release a stale action, not an editor that also anchors a suggestion list.
+    if (active instanceof HTMLElement && inside(regions, active) && isInteractionAction(active)) finishPointerFocus(active, true);
   };
   const focus = (event: FocusEvent) => {
     tabNavigation = false;
@@ -42,10 +44,10 @@ export function installDismissibleLayer(owner: Document, current: () => LayerBou
   const key = (event: KeyboardEvent) => {
     tabNavigation = event.key === 'Tab' && !event.defaultPrevented && !event.isComposing;
     if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing) return;
-    const { regions, dismiss } = current();
+    const { regions, dismiss, pending } = current();
     if (blockedByDialog(regions)) return;
     // Local page navigation, nested menus and tooltips handle Escape before this bubble listener.
-    event.preventDefault(); event.stopPropagation();
+    if (!pending) { event.preventDefault(); event.stopPropagation(); }
     dismiss('escape');
   };
   const escapeCapture = current().escapeCapture ?? false;
@@ -67,6 +69,7 @@ export function useDismissibleLayer(options: {
   roots: readonly RefObject<HTMLElement | null>[];
   trigger?: RefObject<HTMLElement | null>;
   escapeCapture?: boolean;
+  pending?: boolean;
   onDismiss(reason: LayerDismissReason): void;
 }) {
   const interaction = useInteractionFocus();
@@ -79,11 +82,12 @@ export function useDismissibleLayer(options: {
     return installDismissibleLayer(owner, () => ({
       regions: latest.current.roots.map(root => root.current),
       escapeCapture: latest.current.escapeCapture,
+      pending: latest.current.pending,
       dismiss(reason) {
         const { roots, trigger, onDismiss } = latest.current;
         const closing = roots.find(root => owner.activeElement && root.current?.contains(owner.activeElement))?.current;
         onDismiss(reason);
-        if (reason === 'escape' && trigger) returnFocusTo(trigger.current, interaction, closing);
+        if (reason === 'escape' && trigger && !latest.current.pending) returnFocusTo(trigger.current, interaction, closing);
       },
     }));
   }, [options.open, options.escapeCapture, interaction]);

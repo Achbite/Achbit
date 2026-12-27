@@ -325,12 +325,31 @@ fn resolved_context_window(
     })
 }
 
+// The previous format included a request budget. Recreate its key only when
+// opening that history so upgrading a minimal session never needs session.read.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct LegacyModelContext {
+    reasoning_effort: Option<String>,
+}
+
+impl LegacyModelContext {
+    pub(crate) fn key_for(&self, binding: &ProviderRuntimeBinding) -> String {
+        let mut identity = continuation_identity(&binding.profile);
+        identity["reasoningEffort"] = json!(self.reasoning_effort);
+        format!(
+            "model-context:{:x}",
+            Sha256::digest(identity.to_string().as_bytes())
+        )
+    }
+}
+
 // Native objects belong to a resolved service/account/model, not merely an API surface.
 // No credential is serialized into the snapshot. API-key replacement may change
 // accounts under the same connection/ref; use its opaque digest only. OAuth uses
 // account identity instead of short-lived access/refresh tokens.
-fn continuation_key(profile: &ResolvedLlmProfile) -> String {
-    let identity = json!({
+fn continuation_identity(profile: &ResolvedLlmProfile) -> Value {
+    json!({
         "connectionId": profile.connection.id,
         "adapterId": profile.connection.adapter_id,
         "credentialKind": profile.connection.credential_kind,
@@ -340,11 +359,13 @@ fn continuation_key(profile: &ResolvedLlmProfile) -> String {
         "baseUrl": profile.base_url.as_deref().unwrap_or(&profile.connection.base_url).trim_end_matches('/'),
         "kind": profile.kind, "providerFlavor": profile.provider_flavor,
         "model": profile.model, "thinking": profile.thinking,
-        "reasoningEffort": profile.reasoning_effort,
-    });
+    })
+}
+
+fn continuation_key(profile: &ResolvedLlmProfile) -> String {
     format!(
-        "model-context:{:x}",
-        Sha256::digest(identity.to_string().as_bytes())
+        "model-context-v2:{:x}",
+        Sha256::digest(continuation_identity(profile).to_string().as_bytes())
     )
 }
 
@@ -382,7 +403,6 @@ fn selected_profile_id(gui: &GuiState, requested: Option<&str>) -> Result<String
     if profile_id.is_empty() || profile_id.trim() != profile_id {
         return Err("Invalid LLM profile ID.".to_string());
     }
-    selected_profile(gui, profile_id)?;
     Ok(profile_id.to_string())
 }
 
@@ -471,6 +491,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn changing_reasoning_effort_retains_the_model_context_and_applies_the_new_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let mut gui = GuiState::open_at(root.path()).unwrap();
+        let mut settings = crate::llm_profiles::fixture_profiles();
+        settings["profiles"][0]["reasoningEffort"] = json!("medium");
+        gui.llm_profiles = crate::llm_profiles::LlmProfileStore::Ready(settings.clone());
+        let first = ProviderRuntimeRegistry::prepare(&gui, None, None).unwrap();
+        let next = ProviderRuntimeRegistry::prepare(&gui, None, Some("high")).unwrap();
+        assert_eq!(first.snapshot().reasoning_effort.as_deref(), Some("medium"));
+        assert_eq!(next.snapshot().reasoning_effort.as_deref(), Some("high"));
+        assert_ne!(
+            first.snapshot().input_token_calibration_key,
+            next.snapshot().input_token_calibration_key
+        );
+        assert_eq!(
+            first.snapshot().continuation_key,
+            next.snapshot().continuation_key
+        );
+        let previous = LegacyModelContext {
+            reasoning_effort: Some("medium".into()),
+        };
+        let mut old = next.clone();
+        old.profile.api_key = None;
+        assert_eq!(
+            previous.key_for(&old),
+            "model-context:95c1253632767e1838b89b5607240d2938754d75d460a615a0ad836576618340"
+        );
+        let legacy = previous.key_for(&old);
+        old.profile.account_id = Some("a different account".into());
+        assert_ne!(legacy, previous.key_for(&old));
+        settings["profiles"][0]["reasoningEffort"] = json!("low");
+        gui.llm_profiles = crate::llm_profiles::LlmProfileStore::Ready(settings);
+        let edited = ProviderRuntimeRegistry::prepare(&gui, None, None).unwrap();
+        assert_eq!(edited.snapshot().reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(
+            first.snapshot().continuation_key,
+            edited.snapshot().continuation_key
+        );
+    }
+
+    #[test]
     fn native_continuation_identity_tracks_service_account_and_model_not_display_or_budget() {
         let base = configured_profile();
         let key = continuation_key(&base);
@@ -478,7 +539,7 @@ mod tests {
         renamed.connection.name = "Renamed".into();
         renamed.max_output_tokens = Some(256);
         assert_eq!(key, continuation_key(&renamed));
-        for change in 0..7 {
+        for change in 0..8 {
             let mut other = base.clone();
             match change {
                 0 => other.model = "other-model".into(),
@@ -487,6 +548,7 @@ mod tests {
                 3 => other.account_id = Some("other-account".into()),
                 4 => other.kind = "responses".into(),
                 5 => other.connection.credential_ref = Some("local-secret:other".into()),
+                6 => other.thinking = Some("disabled".into()),
                 _ => other.api_key = Some("fixture-secret-only".into()),
             }
             let changed = continuation_key(&other);
@@ -896,17 +958,4 @@ mod tests {
             Some("disabled")
         );
     }
-}
-
-fn selected_profile<'a>(gui: &'a GuiState, profile_id: &str) -> Result<&'a Value, String> {
-    gui.llm_profiles
-        .usable()?
-        .get("profiles")
-        .and_then(Value::as_array)
-        .and_then(|profiles| {
-            profiles
-                .iter()
-                .find(|profile| profile.get("id").and_then(Value::as_str) == Some(profile_id))
-        })
-        .ok_or_else(|| format!("LLM profile not found: {profile_id}"))
 }

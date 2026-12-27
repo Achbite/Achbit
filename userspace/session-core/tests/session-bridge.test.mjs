@@ -155,6 +155,19 @@ test('the real Session bridge persists model commands and passes effort through 
     assert.deepEqual(reply.error, { code: 'fixture_prepare_boundary', message: 'Preparation reached; no Provider is started.' });
   }
   assert.deepEqual(prepared.map((request) => [request.profileId, request.reasoningEffortOverride]), [['profile:wire', 'low'], ['profile:wire', 'low']]);
+  const file = { referenceId: 'ref:emoji', workspaceId: 'workspace:emoji', kind: 'file',
+    logicalPath: 'example.txt', displayName: '😀'.repeat(41) + 'a'.repeat(75) + '.txt', byteLength: 7, mediaType: 'text/plain' };
+  const plugin = { selectionId: 'selection:emoji', uri: 'plugin://notes@local', label: '📓'.repeat(160) };
+  const withInput = (commandId, extra) => send('submit', { command: { ...messageCommand(sessionId, commandId, 'Inspect.'), ...extra } });
+  const valid = await withInput('unicode-valid', { filesystemReferences: [file], pluginSelections: [plugin] });
+  assert.equal(valid.error?.code, 'fixture_prepare_boundary');
+  assert.deepEqual(prepared.at(-1).pluginSelections, [plugin]);
+  for (const [index, extra] of [
+    { filesystemReferences: [{ ...file, displayName: 'a'.repeat(121) }] },
+    { filesystemReferences: [{ ...file, source: 'guessed' }] },
+    { pluginSelections: [{ ...plugin, label: plugin.label + 'x' }] },
+  ].entries()) assert.equal((await withInput('invalid-' + index, extra)).error?.code, 'conversation_command_invalid');
+  assert.equal(prepared.length, 3);
   const heldSessionId = 'session:bridge-held';
   assert.equal((await send('createSession', { sessionId: heldSessionId, displayTitle: 'Held preparation', workspaceBindings: [] })).ok, true);
   child.stdin.write(`${JSON.stringify({ protocolVersion: 'achbit.local-agent', requestId: 'bridge-held', operation: 'submit',
@@ -223,6 +236,26 @@ test('first request reserves output budget before calling a Provider and preserv
   assert.equal(projection.messages[0].content, original);
   assert.equal((await readEvents(journal, sessionId)).some((event) => event.type === 'context.compacted'), false);
   await actor.dispose();
+});
+
+test('direct Session input counts Unicode code points and replays the original attachment name', async t => {
+  const journal = new InMemoryCommandJournal(), sessionId = 'session:reference-boundary';
+  await createSession(journal, sessionId, [workspaceBinding]);
+  const provider = { async *stream(request) {
+    yield providerEvent(request.requestId, 'assistant.message', { messageId: 'reply', content: 'OK' });
+    yield providerEvent(request.requestId, 'completed', {});
+  } };
+  const actor = actorWith(journal, sessionId, provider, emptyKernel(), fakeRunPreparation().port, 'references');
+  t.after(() => actor.dispose());
+  const submit = (id, displayName) => actor.submit({ ...messageCommand(sessionId, id, 'Read this.'),
+    filesystemReferences: [{ referenceId: 'ref:emoji', workspaceId: 'workspace:emoji', kind: 'file',
+      logicalPath: 'example.txt', displayName, byteLength: 7, mediaType: 'text/plain' }] });
+  const displayName = '😀'.repeat(41) + 'a'.repeat(75) + '.txt';
+  assert.equal((await submit('valid', displayName)).status, 'accepted');
+  await waitForProjection(actor, state => state.run?.status === 'completed');
+  assert.equal((await submit('invalid', 'a'.repeat(121))).error?.code, 'message_filesystem_reference_invalid');
+  const messages = projectSession(recoverSession(sessionId, await readEvents(journal, sessionId))).messages;
+  assert.deepEqual(messages.filter(item => item.role === 'user').map(item => item.filesystemReferences[0].displayName), [displayName]);
 });
 
 test('new file inputs preserve the existing Provider prefix and keep historical files readable', async () => {

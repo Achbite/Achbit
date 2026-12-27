@@ -114,7 +114,7 @@ fn finish(
         && task_data.get("reviewWake").is_none()
         && task_data.get("opinionFor").is_none()
         && task_data.get("inboxWake").is_none()
-        && task_data["classic"]["stage"] != "review"
+        && !workflow::independent(task_data)
     {
         attempt_data["review"] =
             json!({"decisionId":random_id(db)?,"status":"pending","ownerId":null});

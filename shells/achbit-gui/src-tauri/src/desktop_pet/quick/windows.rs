@@ -542,6 +542,7 @@ mod tests {
                     id: id.into(),
                     label: "Review".into(),
                     heading: Some(status.into()),
+                    card_title: None,
                 }]);
                 refresh(false);
             };
@@ -592,6 +593,7 @@ mod tests {
                 id: "sample".into(),
                 label: "Review the plan".into(),
                 heading: Some("Running".into()),
+                card_title: Some("Review the plan".into()),
             }]);
             p.show_trigger();
             assert_eq!(IsWindowVisible(ui.card), 0);

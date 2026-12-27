@@ -86,7 +86,7 @@
 .interactive-preview--inline[data-viewport-page] { --preview-ideal-width: 1280px; }
 @container conversation (min-width: 828px) {
   .local-agent__message--assistant .conversation-markdown > .interactive-preview--inline {
-    --preview-width: min(1280px, calc(100cqi - 48px));
+    --preview-width: min(1280px, calc(100cqi - 2 * var(--conversation-gutter, 24px)));
     width: var(--preview-width); max-width: none;
     margin-inline: calc((100% - var(--preview-width)) / 2);
   }

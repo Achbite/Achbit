@@ -93,7 +93,9 @@ test('pending approvals sit above the ordinary input and preserve its separate d
   t.after(() => { if (previousSelf === undefined) delete globalThis.self; else globalThis.self = previousSelf; });
   const { createElement } = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');
-  const { ConversationComposer } = await loadGuiModule(t, '/src/components/local-agent/ConversationComposer.tsx');
+  const [{ ConversationComposer }, { StoppedRunStatus }] = await loadGuiModules(t, [
+    '/src/components/local-agent/ConversationComposer.tsx', '/src/components/local-agent/RunFailureDetails.tsx',
+  ]);
   const composer = {
     pendingApproval: { approvalId: 'approval:one', preview: { summary: 'Write the requested file', effects: [], logicalTargets: [] } },
     projection: { contextCompositions:[], queuedInputs: [{ commandId: 'queued:one', text: 'Keep the public API unchanged', status: 'queued', filesystemReferences: [] }] },
@@ -113,6 +115,17 @@ test('pending approvals sit above the ordinary input and preserve its separate d
   assert.match(html, /aria-label="允许" aria-keyshortcuts="Enter"/);
   const resumed = renderToStaticMarkup(createElement(ConversationComposer, { language: 'zh-CN', composer: { ...composer, pendingApproval: null }, uiActionError: null }));
   assert.match(resumed, /<textarea[^>]*>Second request<\/textarea>/);
+  const retry = renderToStaticMarkup(createElement(ConversationComposer, { language: 'zh-CN', composer: { ...composer, pendingApproval: null,
+    projection: { ...composer.projection, run: { runId: 'run:one', status: 'cancelled', approvalRecovery: 'retry' } },
+  }, uiActionError: null }));
+  assert.match(retry, /composer.controls.retry-reassess[\s\S]*重新检查并继续[\s\S]*<textarea[^>]*>Second request<\/textarea>/);
+  assert.doesNotMatch(retry, /composer.decision.(allow|deny|stop-run)/);
+  const stopped = approvalRecovery => renderToStaticMarkup(createElement(StoppedRunStatus, {
+    language: 'zh-CN', projection: { run: { status: 'cancelled', approvalRecovery } },
+  }));
+  assert.match(stopped(), /已停止.*继续/);
+  assert.match(stopped('retry'), /已停止/);
+  assert.doesNotMatch(stopped('retry'), /继续/);
   const browser = renderToStaticMarkup(createElement(ConversationComposer, { language: 'zh-CN', composer: { ...composer,
     pendingApproval: { ...composer.pendingApproval, preview: { ...composer.pendingApproval.preview, authorizationScope: 'sessionBrowser' } },
   }, uiActionError: null }));
@@ -412,6 +425,12 @@ test('GUI ordinary input queues during a decision without answering it or changi
   const store = await loadGuiModelStore(t);
   store.setState({ sessionId, projection: waiting, catalog,
     selectedProfileId: 'profile:next-run', reasoningEffortOverride: 'high', profiles: [] });
+  for (const approvalRecovery of ['reassess', 'stop']) {
+    store.setState({ projection: { ...waiting, run: { ...waiting.run, approvalRecovery } } });
+    await assert.rejects(store.getState().sendMessage('Hold this file.', [{ kind: 'file', path: '/project/notes.txt' }]), /run_binding_lost/);
+  }
+  assert.equal(commands.length, 0);
+  store.setState({ projection: waiting });
   await store.getState().sendMessage('Keep the original file layout.');
   assert.equal(commands.length, 1);
   assert.equal(commands[0].type, 'message.submit');

@@ -333,6 +333,27 @@ fn internal_preview_is_allowed_and_external_control_respects_user_policy() {
         std::fs::read_to_string(root.0.join("preview.html")).unwrap(),
         "<h1>Input</h1>"
     );
+    let (writer, write, _) = kernel_with_request(
+        root.clone(),
+        "fs.write",
+        json!({"workspaceId":"workspace:test","path":"preview.html","content":"changed"}),
+    );
+    let rejected = writer.execute(write.clone()).unwrap();
+    assert_eq!(rejected["status"], "inputRejected");
+    assert_eq!(
+        rejected["rejection"]["error"]["code"],
+        "input_resource_read_only"
+    );
+    assert_eq!(
+        rejected["rejection"]["error"]["issues"][0]["rule"],
+        "readOnlyInput"
+    );
+    assert_eq!(rejected["rejection"]["input"], write.input);
+    assert!(writer.records.read(&write.call_id).unwrap().is_none());
+    assert_eq!(
+        std::fs::read_to_string(root.0.join("preview.html")).unwrap(),
+        "<h1>Input</h1>"
+    );
     request.tool_name = "browser.service".into();
     request.tool_binding_ref = catalog["tools"]
         .as_array()
@@ -369,6 +390,27 @@ fn internal_preview_is_allowed_and_external_control_respects_user_policy() {
         kernel.admit(&request, &configured).unwrap(),
         Admission::ApprovalRequired
     ));
+    // The Session policy determines admission. Shell selects the reviewer when
+    // external access requires a decision, independent of the generation default.
+    for mode in ["allow", "deny", "ask"] {
+        kernel.journal.append(&json!({
+            "type":"session.permissions.updated","sessionId":request.session_id,
+            "payload":{"commandId":format!("browser:{mode}"), "patches":{"agent.permissions.external":mode}}
+        })).unwrap();
+        let effective = kernel.prepare_tool(&request).unwrap();
+        assert_eq!(effective.review_policy(), ("shell", "ask"));
+        match (mode, kernel.admit(&request, &effective).unwrap()) {
+            ("allow", Admission::Allowed(fact)) => assert_eq!(
+                fact["authorityId"],
+                "user-setting:agent.permissions.external"
+            ),
+            ("deny", Admission::Denied { error, .. }) => {
+                assert_eq!(error["code"], "tool_effect_denied_by_setting")
+            }
+            ("ask", Admission::ApprovalRequired) => {}
+            _ => panic!("unexpected browser service admission for {mode}"),
+        }
+    }
     assert!(configured.preview("browser.service")["summary"]
         .as_str()
         .unwrap()

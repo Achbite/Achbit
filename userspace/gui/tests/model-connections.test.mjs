@@ -53,6 +53,7 @@ test('creating a Kimi connection saves a custom first model with its provider be
   const [{ path, method, connection, profile }] = writes;
   assert.equal(path, '/api/llm/connections');
   assert.equal(method, 'PATCH');
+  assert.equal(writes[0].expectedConnection, null);
   assert.equal(connection.adapterId, 'moonshot');
   assert.equal(profile.connectionId, connection.id);
   assert.equal(profile.name, customId);
@@ -63,6 +64,36 @@ test('creating a Kimi connection saves a custom first model with its provider be
   assert.equal(profile.maxOutputTokens, 16000);
   assert.equal(profile.imageInput, undefined);
   assert.equal(profile.thinking, undefined);
+});
+
+test('a connection form submits the original settings separately from the draft', async t => {
+  const { ConnectionDetail } = await loadGuiModule(t, '/src/components/settings-center/sections/LlmSection.tsx');
+  const adapter = { id: 'custom', billingModes: ['metered'], authMethods: ['apiKey'], models: [] };
+  const original = { id: 'demo', name: 'Local', adapterId: 'custom', billingMode: 'metered',
+    credentialKind: 'apiKey', baseUrl: 'http://127.0.0.1:1/v1' };
+  const current = { ...original, credentialRef: 'local-secret:fixture', authStatus: 'ready' };
+  const writes = [];
+  installGuiFetch(t, (_url, init) => {
+    writes.push(JSON.parse(init.body));
+    return Response.json({ ok: false, error: 'connection_changed' });
+  });
+  let form, reloads = 0;
+  function Rename() {
+    const panel = ConnectionDetail({ current, adapters: [adapter], profiles: [], mode: 'metered',
+      async onSaved() { reloads++; }, onBack() {} });
+    form = findReactElement(panel, node => node.type === 'form');
+    const field = findReactElement(form, node => node.type === 'input' && !node.props.type);
+    if (field.props.value === original.name) field.props.onChange({ target: { value: '草稿 Draft' } });
+    return null;
+  }
+  renderToStaticMarkup(createElement(Rename));
+  form.props.onSubmit({ preventDefault() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reloads, 0);
+  assert.deepEqual(writes, [{
+    connection: { ...original, name: '草稿 Draft' },
+    expectedConnection: { ...original, credentialRef: current.credentialRef },
+  }]);
 });
 
 test('context budgets use a single number input and preserve saved, custom and preset values', async t => {

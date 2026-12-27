@@ -84,7 +84,7 @@ pub(crate) fn working_indicator(app: &TuiApp, tick: usize) -> Option<String> {
     }
     let projection = app.projection()?;
     let run = projection.run.as_ref()?;
-    if !matches!(run.status.as_str(), "running" | "releasing") {
+    if !app.is_run_pending() {
         return None;
     }
     let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -233,6 +233,9 @@ fn run_label(language: Language, projection: Option<&SessionProjection>) -> Stri
     let Some(run) = &projection.run else {
         return language.text("tui.ready").into();
     };
+    if run.approval_recovery.is_some() && matches!(run.status.as_str(), "running" | "waiting") {
+        return language.text("tui.waiting").into();
+    }
     if projection.human_approvals().next().is_none()
         && projection.current_approvals().next().is_some()
         && projection.pending_plan.is_none()

@@ -459,7 +459,7 @@ fn activate(
     let t = id(task, "id")?;
     let member = id(task, "memberId")?;
     let guide = if case["ownerRole"] == "specialist" {
-        format!("Keep the investigation and its conclusion in your own member history. If you need a decision beyond your mandate, use projectSend to {} with type failure.escalated; give the cause or what remains unknown, impact, attempted recovery, required decision, and the source task/attempt in the user's language.",id(case,"coordinatorId")?)
+        format!("Keep the investigation and its conclusion in your own member history. If you need a decision beyond your mandate, use projectSend to {} with type failure.escalated; give the cause or what remains unknown, impact, attempted recovery, required decision, and the source task/attempt in the user's language.",identity_field(case,"coordinatorId")?)
     } else {
         "When a user decision is needed, use the user-question interaction tool in the user's language. Summarize the known cause or uncertainty, impact, and the exact decision requested. Cite the task and attempt as technical evidence.".to_owned()
     };

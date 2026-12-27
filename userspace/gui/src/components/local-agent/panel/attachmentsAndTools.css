@@ -315,14 +315,6 @@
 .local-agent__tool-resources a {
   color: var(--ac-accent);
   cursor: pointer;
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--ac-accent) 38%, transparent);
-  text-underline-offset: 2px;
-}
-
-.local-agent .local-agent__tool-resources button:hover,
-.local-agent__tool-resources a:hover {
-  text-decoration-color: currentColor;
 }
 
 .local-agent__shell-result {

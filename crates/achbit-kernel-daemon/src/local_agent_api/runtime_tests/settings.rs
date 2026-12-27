@@ -38,6 +38,88 @@ fn settings_patch_requires_an_explicit_object() {
 }
 
 #[test]
+fn mcp_server_changes_match_one_snapshot_and_keep_other_connections() {
+    let fixture = Fixture::new();
+    let key = "mcp.servers";
+    let original =
+        json!({"id":"demo","name":"示例 Demo","command":"fixture","args":"--one","enabled":false});
+    let mut edited = original.clone();
+    edited["name"] = json!("重命名 Demo");
+    let mut other = original.clone();
+    other["id"] = json!("Demo");
+    let change = |expected: &Value, replacement: &Value| {
+        fixture.publish_settings(
+            json!({"mcpServerChange":{ "expected":expected, "replacement":replacement }}),
+        )
+    };
+    let set_all = |list: Value| {
+        assert!(
+            fixture
+                .publish_settings(json!({"patches":{(key):list.to_string()}}))
+                .ok
+        );
+    };
+    set_all(json!([original]));
+    assert!(change(&Value::Null, &other).ok);
+    let mut updated = other.clone();
+    updated["args"] = json!("--two");
+    assert!(change(&other, &updated).ok);
+    let saved = change(&original, &edited).data.unwrap();
+    assert_eq!(saved["activation"], "nextRequest");
+    assert_eq!(saved["changedKeys"], json!([key]));
+    let current = json!([edited, updated]).to_string();
+    assert_eq!(saved["settings"][key], current);
+    let (path, changes) = {
+        let gui = fixture.gui.lock().unwrap();
+        (
+            gui.paths.settings_path.clone(),
+            gui.settings_changes.subscribe(),
+        )
+    };
+    let before = std::fs::read(&path).unwrap();
+    let mut toggled = other.clone();
+    toggled["enabled"] = json!(true);
+    let mut stale = other.clone();
+    stale["name"] = json!("过期 Draft");
+    for reply in [
+        change(&other, &stale),
+        change(&other, &toggled),
+        change(&other, &Value::Null),
+        change(&Value::Null, &other),
+    ] {
+        assert_eq!(reply.error.as_deref(), Some("mcp_server_changed"));
+    }
+    for malformed in [
+        json!({"mcpServerChange":{"expected":edited}}),
+        json!({"mcpServerChange":{"expected":edited,"replacement":null},"patches":{}}),
+        json!({"mcpServerChange":{"expected":edited,"replacement":other}}),
+    ] {
+        assert!(!fixture.publish_settings(malformed).ok);
+    }
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(fixture.gui.lock().unwrap().user_settings[key], current);
+    assert_eq!(
+        fixture.runtime.active_runtime_settings().unwrap()[key],
+        current
+    );
+    assert!(change(&updated, &Value::Null).ok);
+    assert_eq!(
+        fixture.runtime.active_runtime_settings().unwrap()[key],
+        json!([edited]).to_string()
+    );
+    assert_eq!(
+        change(&updated, &other).error.as_deref(),
+        Some("mcp_server_changed")
+    );
+    set_all(json!([edited, edited]));
+    assert_eq!(
+        change(&edited, &Value::Null).error.as_deref(),
+        Some("mcp_server_changed")
+    );
+}
+
+#[test]
 fn project_environment_patch_preserves_the_encoded_settings_contract() {
     let fixture = Fixture::new();
     let key = "agent.projectEnvironments";

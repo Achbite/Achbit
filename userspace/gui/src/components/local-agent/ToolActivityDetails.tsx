@@ -60,13 +60,13 @@ export const ToolActivityGroup: React.FC<ToolActivityGroupProps> = ({
 }) => {
   const tools = activities.filter(activity => !activity.agent);
   const blocks = hostedDraft?.blocks ?? [];
-  const liveRunId = run && ['running', 'waiting'].includes(run.status) ? run.runId : undefined;
+  const liveRunId = run && !run.approvalRecovery && ['running', 'waiting'].includes(run.status) ? run.runId : undefined;
   const live = tools.filter(a => liveRunId && a.runId === liveRunId && a.kind !== 'approval' && !a.notExecuted);
   const foreground = (a: ActivityProjection) => foregroundShells.some(f => f.activityId === a.activityId && f.runId === a.runId);
   const running = live.filter(a => a.status === 'active' && !foreground(a));
   const active = running.length;
   const pending = live.filter(a => a.status === 'requested' || a.status === 'waiting');
-  const decisions = pendingApprovals ?? (pendingApproval ? [pendingApproval] : []);
+  const decisions = run?.approvalRecovery ? [] : pendingApprovals ?? (pendingApproval ? [pendingApproval] : []);
   const approvalFor = (activity: ActivityProjection) => decisions.find(item =>
     item.runId === activity.runId && item.callId === activity.callId);
   const reviewing = (activity: ActivityProjection) => pendingApprovals
@@ -135,7 +135,7 @@ export const ToolActivityGroup: React.FC<ToolActivityGroupProps> = ({
         </span>
       </button></UiRegion>}</div>
       {expanded && hasTools && (
-        <UiRegion slot="activity.detail" data={regionData(tools)} actions={{ setExpanded: changeExpanded }}><div className="local-agent__tool-group-items">
+        <UiRegion slot="activity.detail" data={regionData(tools)} actions={{ setExpanded: changeExpanded }}><div className="local-agent__tool-group-items" data-help-group="">
           {[...tools.map((activity) => (
             activity.providerHosted ? hostedEntry(hostedKeys?.get(activity.activityId) ?? activity.activityId, activity.providerHosted, activity.status)
               : activity.kind === 'approval' ? <ApprovalActivity key={activity.activityId} activity={activity} language={language}
@@ -281,7 +281,7 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
   const filePath = file?.path ?? readFile?.logicalPath;
   const hintPath = readFile && /^(?:[a-z]:[\\/]|[\\/])/iu.test(readFile.label)
     && !readFile.workspaceId?.startsWith('input-workspace-') ? readFile.label : filePath;
-  const fileHint = useFilePathHint(sessionId);
+  const fileHint = useFilePathHint(sessionId, file ? files : undefined);
   const link = hintPath && sessionId ? fileHint(readFile?.workspaceId ?? file!.changes.at(-1)!.change.workspaceId, hintPath) : undefined;
   const toggleExpanded = (event: React.MouseEvent<HTMLButtonElement>) => {
     onExpand(event.currentTarget);

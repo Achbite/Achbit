@@ -15,6 +15,50 @@ bool ac_quick_submit(uint32_t request, const char *text, size_t length) {
     return length > 0;
 }
 
+// Render one line of the actual button onto transparency. Measure glyphs, not the card background.
+static NSRange cardInk(NSString *key, NSString *text) {
+    NSRect bounds = accessory.card.bounds;
+    NSInteger width = NSWidth(bounds), height = NSHeight(bounds);
+    NSBitmapImageRep *image = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+        pixelsWide:width pixelsHigh:height bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES
+        isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:image];
+    NSRectFillUsingOperation(bounds, NSCompositingOperationClear);
+    NSDictionary *saved = activity;
+    activity = @{key: text};
+    [accessory.card drawRect:bounds];
+    activity = saved;
+    [NSGraphicsContext restoreGraphicsState];
+    NSInteger left = width, right = 0;
+    for (NSInteger x = 0; x < width; x++) {
+        for (NSInteger y = 0; y < height; y++) {
+            if ([image colorAtX:x y:y].alphaComponent <= .1) continue;
+            left = MIN(left, x);
+            right = x + 1;
+            break;
+        }
+    }
+    assert(right > left);
+    return NSMakeRange(left, right - left);
+}
+
+static void checkCardText(void) {
+    CGFloat width = NSWidth(accessory.card.bounds);
+    assert(width == 332);
+    NSString *title = @"检查桌面会话标题与状态的居中布局";
+    NSFont *font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
+    CGFloat measured = [title sizeWithAttributes:@{NSFontAttributeName:font}].width;
+    assert(measured > 12 * 14 && measured < width - 34);
+    NSRange full = cardInk(@"title", title), status = cardInk(@"status", @"运行中");
+    assert(fabs(full.length - measured) <= 4);
+    assert(fabs(full.location + full.length / 2. - width / 2.) <= 2);
+    assert(fabs(status.location + status.length / 2. - width / 2.) <= 2);
+    NSRange longTitle = cardInk(@"title", [title stringByAppendingString:title]);
+    assert(longTitle.location >= 17 && NSMaxRange(longTitle) <= width - 17);
+    assert(longTitle.length >= width - 34 - 2 * font.pointSize);
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -29,6 +73,9 @@ int main(void) {
         assert(accessory.bell.enabled && accessory.card.hidden);
         [accessory.bell performClick:nil];
         assert(expanded && !accessory.card.hidden);
+        checkCardText();
+        for (PetButton *button in @[accessory.trigger, accessory.list, accessory.bell])
+            assert(!NSIntersectsRect(button.frame, accessory.card.frame));
         accessory.insidePet=accessory.insidePanel=NO;
         [accessory hideIfAway];
         assert(accessory.panel.visible && !accessory.card.hidden && accessory.bell.hidden);
@@ -47,6 +94,8 @@ int main(void) {
         [accessory.bell performClick:nil];
         [accessory.trigger performClick:nil];
         assert(accessory.panel.writing && !accessory.card.hidden);
+        assert(!NSIntersectsRect(accessory.close.frame, accessory.card.frame));
+        assert(!NSIntersectsRect(accessory.send.frame, accessory.card.frame));
         assert(!accessory.send.enabled);
         [accessory.input setMarkedText:@"拼" selectedRange:NSMakeRange(1,0) replacementRange:NSMakeRange(NSNotFound,0)];
         assert(accessory.input.hasMarkedText);

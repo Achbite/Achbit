@@ -735,12 +735,14 @@ fn desktop_without_gui_is_callable_and_embedded_browser_is_explicitly_blocked() 
     )
     .unwrap();
     let view = catalog.provider_view();
+    let mut names = std::collections::BTreeSet::new();
     for tool in view
         .as_array()
         .unwrap()
         .iter()
         .filter(|tool| tool["pluginUri"] == "plugin://computer-use@builtin")
     {
+        names.insert(tool["name"].as_str().unwrap());
         if tool["name"] == "computer.control" {
             assert_eq!(tool["availability"], "callable");
             assert_eq!(tool["runtimeStatus"]["platform"], "native-test");
@@ -755,6 +757,16 @@ fn desktop_without_gui_is_callable_and_embedded_browser_is_explicitly_blocked() 
                 "This run has no GUI window for embedded browser tools."
             );
         }
+    }
+    for name in [
+        "computer.control",
+        "browser.open",
+        "browser.page",
+        "browser.service",
+        "browser.observe",
+        "browser.capture",
+    ] {
+        assert!(names.contains(name), "missing {name}");
     }
     catalog.dispose().unwrap();
 }

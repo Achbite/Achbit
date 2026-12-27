@@ -111,6 +111,18 @@ pub(super) fn decision_lines(
     let Some(projection) = projection else {
         return vec![];
     };
+    if let Some(recovery) = projection.approval_recovery() {
+        let mut lines = crate::terminal_approval::recovery_hint(language, recovery)
+            .lines()
+            .map(|s| Line::from(s.to_owned()))
+            .collect::<Vec<_>>();
+        lines.extend(
+            projection
+                .current_approvals()
+                .map(|a| Line::from(a.preview.summary.clone())),
+        );
+        return lines;
+    }
     let approvals = displayed_approvals(projection);
     if approvals.len() > 1 {
         let mut lines = Vec::new();
@@ -209,19 +221,20 @@ pub(crate) fn decision_details(
     let Some(projection) = projection else {
         return language.text("tui.sessionNotInitialized").into();
     };
+    if let Some(recovery) = projection.approval_recovery() {
+        let mut details = crate::terminal_approval::recovery_hint(language, recovery);
+        for approval in projection.current_approvals() {
+            details.push_str("\n\n");
+            details.push_str(&approval_details(language, approval, projection, false));
+        }
+        return details;
+    }
     let approvals = displayed_approvals(projection);
     if !approvals.is_empty() {
         let multiple = approvals.len() > 1;
         return approvals
             .into_iter()
-            .map(|approval| {
-                approval_details(
-                    language,
-                    approval,
-                    approval.is_model_reviewing(projection.run.as_ref()),
-                    multiple,
-                )
-            })
+            .map(|approval| approval_details(language, approval, projection, multiple))
             .collect::<Vec<_>>()
             .join("\n\n");
     }
@@ -231,16 +244,21 @@ pub(crate) fn decision_details(
 fn approval_details(
     language: Language,
     approval: &achbit_kernel_client::ApprovalProjection,
-    reviewing: bool,
+    projection: &SessionProjection,
     multiple: bool,
 ) -> String {
+    let reviewing = approval.is_model_reviewing(projection.run.as_ref());
     let mut text = language.format(
         if reviewing {
             "tui.authorizationReviewingDetails"
         } else {
             "tui.authorizationDetails"
         },
-        &[approval_summary(language, &approval.preview)],
+        &[if projection.approval_recovery().is_some() {
+            approval.preview.summary.clone()
+        } else {
+            approval_summary(language, &approval.preview)
+        }],
     );
     if let Some(operation) = &approval.preview.operation {
         text.push_str(&format!(
@@ -285,7 +303,9 @@ fn approval_details(
     for target in &approval.preview.logical_targets {
         text.push_str(&format!("\n{target}"));
     }
-    if approval.preview.authorization_scope.as_deref() == Some("sessionBrowser") {
+    if projection.approval_recovery().is_none()
+        && approval.preview.authorization_scope.as_deref() == Some("sessionBrowser")
+    {
         text.push_str(language.text("tui.browserAuthorizationScope"));
     }
     text.push('\n');
@@ -294,7 +314,9 @@ fn approval_details(
             "{} · {} · {}\n",
             approval.run_id, approval.call_id, approval.approval_id
         ));
-        text.push_str(&approval_actions(language, approval, multiple));
+        if projection.approval_recovery().is_none() {
+            text.push_str(&approval_actions(language, approval, multiple));
+        }
     }
     text
 }

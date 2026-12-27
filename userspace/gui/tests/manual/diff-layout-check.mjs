@@ -34,7 +34,11 @@ export async function checkDiffLayout({ navigate, cmd, evaluate, until, frame, c
     return {sides:pane.querySelectorAll('.cm-editor').length, removed:removed?.textContent, added:added?.textContent,
       font:getComputedStyle(node('.cm-scroller')).fontFamily, collapsed:node('.cm-collapsedLines')?.innerText,
       minus:sign('div.cm-deletedLine,.cm-merge-a .cm-changedLine'),plus:sign('.cm-merge-b .cm-changedLine'),
+      mixed: pane.textContent.includes('背景模糊 Blur'),
       flat:[added,removed].every(el=>el && getComputedStyle(el).backgroundImage==='none'),
+      partial:[added,removed].every(el=>el && getComputedStyle(el).backgroundColor!=='rgba(0, 0, 0, 0)'),
+      whole:[...pane.querySelectorAll('.cm-merge-b .cm-changedLine')].filter(el=>el.textContent.includes('font-family:')).map(el=>
+        [...el.querySelectorAll('.cm-changedText')].every(mark=>getComputedStyle(mark).backgroundColor==='rgba(0, 0, 0, 0)')),
       reads:readerWorkbench.changeReads(), overflow:pane.scrollWidth-pane.clientWidth,
       editable:!!node('[contenteditable="true"].cm-content')};
   })()`);
@@ -43,8 +47,8 @@ export async function checkDiffLayout({ navigate, cmd, evaluate, until, frame, c
     await frame();
     const view=await details();
     await record('diff-'+layout,view,view.sides===(layout==='split'?2:1) && view.reads===1 && !view.editable &&
-      view.font.includes('monospace') && view.flat && view.minus.includes('−') && view.plus.includes('+') &&
-      view.added!==view.removed && view.collapsed.includes('未更改') && view.overflow===0);
+      view.font.includes('monospace') && view.mixed && view.flat && view.minus.includes('−') && view.plus.includes('+') &&
+      view.partial && view.whole.length===1 && view.whole[0] && view.added!==view.removed && view.collapsed.includes('未更改') && view.overflow===0);
   }
   await click(root+' .reader-diff__toolbar button:last-child');
   await until(`document.querySelector('${root} .cm-merge-b .cm-diff-target')?.textContent.includes('20px')`);
@@ -81,6 +85,7 @@ export async function checkDiffLayout({ navigate, cmd, evaluate, until, frame, c
   await size(1280);
   await open('changes','en-US');
   assert.match((await details()).collapsed,/unchanged lines/);
+  assert.ok((await details()).mixed);
   await record('diff-dark-english',await details(),await evaluate(`document.querySelector('${root} .cm-editor').classList.contains('cm-merge-b') && document.documentElement.dataset.theme==='dark'`));
   // Change only the code role, independently of the UI label size and system monospace stack.
   await evaluate(`document.documentElement.style.setProperty('--ac-font-code', 'Courier, monospace');
@@ -100,8 +105,53 @@ export async function checkDiffLayout({ navigate, cmd, evaluate, until, frame, c
     await open(example);
     const changed = await evaluate(`!!document.querySelector('${root} .cm-changedLine, ${root} .cm-deletedChunk')`);
     assert.equal(changed,example!=='equal');
-    await mode('split');
-    assert.equal(await evaluate(`document.querySelectorAll('${root} .cm-editor').length`),2);
+    if (example==='remove') {
+      const removedLines = () => evaluate(`(() => {
+        const pane=document.querySelector('${root}'), split=pane.querySelector('.cm-mergeView');
+        const box=(split ?? pane.querySelector('.cm-scroller')).getBoundingClientRect();
+        const rows=split ? pane.querySelectorAll('.cm-merge-a .cm-lineNumbers .cm-gutterElement')
+          : pane.querySelectorAll('div.cm-deletedLine');
+        return Array.from(rows,(el,i)=>{
+          const r=el.getBoundingClientRect();
+          return r.height>0 && r.bottom>box.top && r.top<box.bottom && getComputedStyle(el).visibility==='visible'
+            ? (split ? Number(el.textContent) : i+1) : 0;
+        }).filter(Boolean);
+      })()`);
+      assert.equal((await removedLines())[0],1);
+      await evaluate(`(() => {const s=document.querySelector('${root} .cm-scroller');s.scrollTop=(s.scrollHeight-s.clientHeight)/2})()`);
+      await frame();
+      const start=await removedLines(), line=start[Math.floor(start.length/2)];
+      assert.ok(line>100 && line<230);
+      await mode('split'); await frame(); await frame();
+      const split=await removedLines();
+      await mode('inline'); await frame(); await frame();
+      const back=await removedLines();
+      await record('diff-removed-reading-position',{line,split,back},split.includes(line) && back.includes(line));
+      for (const button of ['button:last-child','.reader-diff__previous']) {
+        await evaluate(`document.querySelector('${root} .cm-scroller').scrollTop=2200`);
+        await frame();
+        await click(root+' .reader-diff__toolbar '+button);
+        await frame();
+        assert.equal((await removedLines())[0],1,'whole-file deletion navigation reveals its first line');
+      }
+    }
+    for (const layout of ['inline','split']) {
+      if (layout==='split') await mode('split');
+      assert.equal(await evaluate(`document.querySelectorAll('${root} .cm-editor').length`), layout==='inline'?1:2);
+      if (example==='equal') continue;
+      await frame();
+      const paint=await evaluate(`(() => {
+        const pane=document.querySelector('${root}');
+        const active=s=>[...pane.querySelectorAll(s)].filter(el=>el.offsetHeight>0 && getComputedStyle(el).visibility!=='hidden');
+        const added=active('.cm-merge-b .cm-changedLine'), removed=active('.cm-merge-a .cm-changedLine,.cm-deletedChunk');
+        const visible=[...added,...removed];
+        return { added:added.length, removed:removed.length,
+          filled:visible.every(el=>getComputedStyle(el).backgroundColor!=='rgba(0, 0, 0, 0)'),
+          double:active('.cm-changedText,.cm-deletedText').some(el=>getComputedStyle(el).backgroundColor!=='rgba(0, 0, 0, 0)' || getComputedStyle(el).backgroundImage!=='none') };
+      })()`);
+      await record('diff-'+example+'-'+layout,paint,paint.filled && !paint.double &&
+        (example==='add' ? paint.added>0 && !paint.removed : paint.removed>0 && !paint.added));
+    }
   }
 }
 

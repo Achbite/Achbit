@@ -127,7 +127,9 @@ pub(crate) fn command(
     );
     let mut readable = files.read.clone();
     readable.sort();
-    readable.dedup();
+    // A parent bind already exposes its children. Binding a visible symlink
+    // again (such as /bin/sh under /bin) fails in Bubblewrap.
+    readable.dedup_by(|path, parent| path.starts_with(parent.as_path()));
     for path in readable {
         command.extend([
             OsString::from("--ro-bind"),

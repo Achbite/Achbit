@@ -29,8 +29,9 @@ export function mountReaderTreeReplay(container: HTMLElement, host: Conversation
         if (session.endsWith('0')) signal?.throwIfAborted();
         return [{ kind: 'file', name: 'stale', resource: { workspaceId: session, logicalPath: 'stale' } }];
       }
-      const name = session + '.md';
-      return [{ kind: 'file', name, resource: { workspaceId: session, logicalPath: name } }];
+      return [session + '.md', '阅读指南-Guide-v2.md'].map(name => ({
+        kind: 'file' as const, name, resource: { workspaceId: session, logicalPath: name },
+      }));
     },
     async watchResources() {},
   };

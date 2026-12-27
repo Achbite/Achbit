@@ -220,21 +220,14 @@ async fn observe_host_lifetime(state: &HostState, data_root: &Path) -> Result<()
             continue;
         };
         let active = if let Some(services) = services {
-            let service = services.session_service;
-            let result =
-                tokio::task::spawn_blocking(move || service.request("activity", json!({}))).await;
-            let active = match result {
-                Ok(Ok(value)) => match value.get("active").and_then(Value::as_bool) {
-                    Some(active) => active,
-                    None => {
-                        return Err("host_lifecycle_activity_invalid".into());
-                    }
-                },
-                error => {
-                    return Err(format!("host_lifecycle_activity_failed: {error:?}"));
-                }
-            };
-            active
+            services
+                .session_service
+                .activity(false)
+                .await
+                .map_err(|error| format!("host_lifecycle_activity_failed: {error:?}"))?
+                .get("active")
+                .and_then(Value::as_bool)
+                .ok_or("host_lifecycle_activity_invalid")?
         } else {
             false
         };

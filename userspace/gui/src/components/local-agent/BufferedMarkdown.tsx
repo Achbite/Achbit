@@ -33,7 +33,7 @@ function useFootnoteScope(text: string) {
   return text.includes('[^') ? `achbit-md-${id}-` : undefined;
 }
 
-const MarkdownBlockScope = createContext<{ key: string; start: number | undefined; streaming: boolean; copyPending: boolean; previewPending?: boolean } | null>(null);
+const MarkdownBlockScope = createContext<{ key: string; start: number | undefined; streaming: boolean; copyPending: boolean; previewPending?: boolean; reveal?: Reveal } | null>(null);
 
 /** Nested tables/fences share a parsed block, but have distinct source positions within it. */
 function MarkdownNodeScope({ node, children }: { node?: Element; children: React.ReactNode }) {
@@ -133,18 +133,47 @@ function ScopedMarkdownLink({ href, children, node, ...attributes }: React.Compo
   </a>;
 }
 
-// Only a growing literal paragraph receives a short fade. Rich inline nodes
-// retain their original links, ranges and Markdown ownership.
-function StreamingParagraph({ children, node: _node, ...attributes }: React.ComponentPropsWithoutRef<'p'> & { node?: Element }) {
-  const text = typeof children === 'string' ? children : '';
-  const previous = useRef(text);
-  const prefix = previous.current;
-  useLayoutEffect(() => { previous.current = text; }, [text]);
-  return <p {...attributes}>{prefix && text.length > prefix.length && text.startsWith(prefix)
-    ? <>{prefix}<span key={prefix.length} className="local-agent__arrival">{text.slice(prefix.length)}</span></>
-    : children}</p>;
+// Keep successive arrivals mounted together. Replacing the previous span on
+// each frame cuts its transition short, especially on a fast stream.
+const FADE_MS = 180;
+interface Arrival { start: number; at: number }
+interface Reveal { source: string; arrivals: readonly Arrival[] }
+
+function revealText(text: string, offset: number, { source, arrivals }: Reveal) {
+  const end = offset + text.length;
+  if (end <= arrivals[0].start || !source.startsWith(text, offset)) return text;
+  const parts: React.ReactNode[] = [text.slice(0, Math.max(0, arrivals[0].start - offset))];
+  for (let i = 0; i < arrivals.length; i++) {
+    const start = Math.max(offset, arrivals[i].start);
+    const until = Math.min(end, arrivals[i + 1]?.start ?? end);
+    if (start < until) parts.push(<span key={start} className="local-agent__arrival"
+      style={{ animationDuration: `${FADE_MS}ms` }}>{text.slice(start - offset, until - offset)}</span>);
+  }
+  return parts;
 }
-const STREAMING_COMPONENTS = { ...COMPONENTS, p: StreamingParagraph };
+
+// Only decorate literal prose with matching source positions. Markdown still
+// owns the links, code, formulae and lists, including any rewritten labels.
+function StreamingProse({ children, node, ...attributes }: React.HTMLAttributes<HTMLElement> & { node?: Element }) {
+  const block = useContext(MarkdownBlockScope);
+  if (!node) return <>{children}</>;
+  const tag = node.tagName;
+  if (!block?.reveal || block.start === undefined) return React.createElement(tag, attributes, children);
+  const { reveal } = block;
+  // The parser rebases the live tail; the block key retains its document offset.
+  const base = Number(block.key) - block.start;
+  const content = (Array.isArray(children) ? children : [children]).map((child, index) => {
+    const literal = node.children[index];
+    const offset = literal?.position?.start.offset;
+    return typeof child === 'string' && literal?.type === 'text' && offset !== undefined
+      ? revealText(child, base + offset, reveal) : child;
+  });
+  return React.createElement(tag, attributes, content);
+}
+const STREAMING_COMPONENTS = {
+  ...COMPONENTS, p: StreamingProse, li: StreamingProse, strong: StreamingProse, em: StreamingProse,
+  h1: StreamingProse, h2: StreamingProse, h3: StreamingProse, h4: StreamingProse, h5: StreamingProse, h6: StreamingProse,
+};
 
 // Cached documents can be reopened or shown twice. Reuse each immutable block's
 // path layout, but assign footnote IDs and action owners separately on each mount.
@@ -158,19 +187,23 @@ function readingTree(tree: Root, scope?: string) {
   return scopeFootnotes(reading, scope);
 }
 
-const RenderedBlock = memo(function RenderedBlock({ block, provisional }: { block: MarkdownBlock; provisional: boolean }) {
+const RenderedBlock = memo(function RenderedBlock({ block, provisional, reveal }: { block: MarkdownBlock; provisional: boolean; reveal?: Reveal }) {
   const scope = useContext(FootnoteScope);
   const tree = useMemo(() => readingTree(block.tree, scope), [block.tree, scope]);
+  // A fading paragraph may contain a focused link. Keep its element type
+  // stable when it leaves the live tail or its last animation ends.
+  const [components] = useState(() => block.streaming || reveal ? STREAMING_COMPONENTS : COMPONENTS);
   return <MarkdownBlockScope.Provider value={{ key: block.key, start: block.tree.children[0]?.position?.start.offset,
-    streaming: block.streaming, copyPending: provisional && block.streaming, previewPending: block.previewPending }}>
-    {toJsxRuntime(tree, { Fragment, jsx, jsxs, components: block.streaming ? STREAMING_COMPONENTS : COMPONENTS, passNode: true })}
+    streaming: block.streaming, copyPending: provisional && block.streaming, previewPending: block.previewPending, reveal }}>
+    {toJsxRuntime(tree, { Fragment, jsx, jsxs, components, passNode: true })}
   </MarkdownBlockScope.Provider>;
 });
 
-interface MarkdownContentProps { children: string; streaming?: boolean; decisionProse?: boolean; active?: boolean; documentPreview?: boolean }
+interface MarkdownContentProps { children: string; streaming?: boolean; decisionProse?: boolean; active?: boolean; documentPreview?: boolean; reveal?: Reveal }
 
-function MarkdownBlocks({ blocks, provisional = false }: { blocks: MarkdownBlock[]; provisional?: boolean }) {
-  return <>{blocks.map(block => <RenderedBlock key={block.key} block={block} provisional={provisional} />)}</>;
+function MarkdownBlocks({ blocks, provisional = false, reveal }: { blocks: MarkdownBlock[]; provisional?: boolean; reveal?: Reveal }) {
+  return <>{blocks.map((block, index) => <RenderedBlock key={block.key} block={block} provisional={provisional}
+    reveal={reveal && (index === blocks.length - 1 || Number(blocks[index + 1].key) > reveal.arrivals[0].start) ? reveal : undefined} />)}</>;
 }
 
 function MarkdownStatus({ math = false }: { math?: boolean }) {
@@ -202,14 +235,14 @@ function DocumentMarkdownBlocks({ text, decisionProse, blocks }: { text: string;
 export const MarkdownContent = memo(function MarkdownContent(props: MarkdownContentProps) {
   const text = props.children;
   // A single literal paragraph has no grammar, inline resources or document-wide references.
-  if (!props.streaming && !props.documentPreview && !props.decisionProse && text.length <= 24_000
+  if (!props.streaming && !props.reveal && !props.documentPreview && !props.decisionProse && text.length <= 24_000
     && text.trim() === text && /^[\p{L}\p{N} ，。？！、；：]+$/u.test(text)) {
     return <div className="conversation-markdown"><p>{text}</p></div>;
   }
   return <ParsedMarkdownContent {...props} />;
 });
 
-function ParsedMarkdownContent({ children: text, streaming = false, decisionProse = false, active = true, documentPreview = false }: MarkdownContentProps) {
+function ParsedMarkdownContent({ children: text, streaming = false, decisionProse = false, active = true, documentPreview = false, reveal }: MarkdownContentProps) {
   const scope = useFootnoteScope(text);
   const reading = useContext(MarkdownReading);
   const target = useContext(RichContentScope);
@@ -266,7 +299,7 @@ function ParsedMarkdownContent({ children: text, streaming = false, decisionPros
   const pending = deferred && !blocks && !current?.error;
   const content = <FootnoteScope.Provider value={scope}><div className="conversation-markdown" ref={surface} aria-busy={deferred ? pending : undefined} data-conversation-pending={pending && !displayed && !documentPreview || undefined}>
     {documentPreview ? <DocumentMarkdownBlocks text={text} decisionProse={decisionProse} blocks={displayed} />
-      : displayed ? <MarkdownBlocks blocks={displayed} /> : pending && <MarkdownStatus />}
+      : displayed ? <MarkdownBlocks blocks={displayed} reveal={reveal} /> : pending && <MarkdownStatus />}
     {current?.error && <p role="alert">{current.error}</p>}
   </div></FootnoteScope.Provider>;
   return <MarkdownLayout pending={pending && !displayed && !documentPreview} beforeLayout={reading.beforeLayout}>
@@ -341,22 +374,34 @@ export const BufferedMarkdown = memo(function BufferedMarkdown({ text, streamIde
   // Mounting a row (including a restored live draft) is not a text delta.
   // Only additions observed by this mounted stream should animate.
   const [playback] = useState(() => ({ identity: streamIdentity, active, buffer: new StreamingTextBuffer(text) }));
-  const [visible, setVisible] = useState(() => ({ identity: streamIdentity, text }));
+  const [visible, setVisible] = useState(() => ({ identity: streamIdentity, text, reveal: undefined as Reveal | undefined }));
   useLayoutEffect(() => {
     if (!active) { playback.active = false; return; }
     if (!playback.active || playback.identity !== streamIdentity || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       playback.active = true;
       playback.identity = streamIdentity;
       playback.buffer = new StreamingTextBuffer(text);
+      setVisible({ identity: streamIdentity, text, reveal: undefined });
+      return;
     }
     const { buffer } = playback;
     buffer.update(text, performance.now());
     let frame: number | null = null;
-    const publish = () => setVisible((current) => current.identity === streamIdentity && current.text === buffer.text
-      ? current : { identity: streamIdentity, text: buffer.text });
+    const publish = (now?: number) => {
+      const source = buffer.text;
+      setVisible(current => {
+        if (current.identity === streamIdentity && current.text === source) return current;
+        if (now === undefined || current.identity !== streamIdentity || !source.startsWith(current.text)) {
+          return { identity: streamIdentity, text: source, reveal: undefined };
+        }
+        const arrivals = current.reveal?.arrivals.filter(step => now - step.at < FADE_MS) ?? [];
+        arrivals.push({ start: current.text.length, at: now });
+        return { identity: streamIdentity, text: source, reveal: { source, arrivals } };
+      });
+    };
     const tick = (now: number) => {
       buffer.advance(now);
-      publish();
+      publish(now);
       frame = buffer.complete ? null : requestAnimationFrame(tick);
     };
     publish();
@@ -366,8 +411,16 @@ export const BufferedMarkdown = memo(function BufferedMarkdown({ text, streamIde
   // A retained node becoming visible again starts at the received prefix, not an animation backlog.
   const displayed = playback.active && visible.identity === streamIdentity && text.startsWith(visible.text) ? visible.text : text;
   const caughtUp = displayed === text;
+  const reveal = active && playback.active && visible.identity === streamIdentity && visible.text === displayed ? visible.reveal : undefined;
+  useEffect(() => {
+    if (!reveal || streaming) return;
+    const timer = window.setTimeout(() => {
+      setVisible(current => current.reveal === reveal ? { ...current, reveal: undefined } : current);
+    }, FADE_MS);
+    return () => window.clearTimeout(timer);
+  }, [reveal, streaming]);
   useLayoutEffect(() => {
     if (active && !streaming && caughtUp) onDisplayed?.(streamIdentity, displayed);
   }, [active, streaming, caughtUp, streamIdentity, displayed, onDisplayed]);
-  return <MarkdownContent key={streamIdentity} active={active} streaming={streaming || !caughtUp}>{displayed}</MarkdownContent>;
+  return <MarkdownContent key={streamIdentity} active={active} reveal={reveal} streaming={streaming || !caughtUp}>{displayed}</MarkdownContent>;
 });

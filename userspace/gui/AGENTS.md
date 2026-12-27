@@ -11,6 +11,7 @@ These rules supplement the repository's parent `AGENTS.md`.
 - For a change to scrolling, feedback or nested surfaces, use the container and interaction contracts in [the component guide](src/ui-components/README.md#containers-and-feedback). Check the normal user action and the owning surface together.
 - Use the command and its current state for Shell summaries in conversation and member history. Keep technical details in the expanded row and emphasize actions that need the user. Follow the [Shell tool row guide](src/ui-components/README.md#shell-calls-in-conversation-history).
 - Keep GUI typechecks, builds and tests in the verified project development container. Preserve the existing behavior checks when moving native controls behind shared components.
+- [Check UI changes with mixed Chinese and English text](tests/fixtures/README.md). Use the 50k sample for conversation content and exercise affected controls such as the file tree, Diff and composer directly.
 
 ## Interactive UI change review
 

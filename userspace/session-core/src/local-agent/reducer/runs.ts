@@ -26,7 +26,7 @@ export function applyRunStarted(
     next.contextHandoff = { ...event.payload.contextStart, runId: event.runId,
       profileId: event.payload.runtimeSnapshot.provider.profileId, status: 'reading' };
     next.contextUsage = null;
-    next.inputCalibrationBeforeSearch = null;
+    next.inputCalibration = null;
   }
   writableRecord(next, 'activities');
   writableRecord(next, 'tokenUsageHistory');
@@ -197,5 +197,8 @@ export function applyRunSettled(
     || event.payload.outcome === 'indeterminate'
     ? { ...event.payload.error }
     : null;
+  if (event.payload.outcome === 'cancelled' && event.payload.reassess) {
+    next.run = { ...next.run!, approvalRecovery: 'retry' };
+  }
   delete next.pendingRunSettlements[event.runId];
 }

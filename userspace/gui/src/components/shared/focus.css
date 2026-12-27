@@ -1,16 +1,20 @@
 /* The keyboard indicator must not replace a control's fill, icon or inset border.
    Compound fields own their visible indicator on the wrapper or option marker. */
 @media (forced-colors: none) {
+  /* Keep the caret and native focus, including in portals. A navigation key
+     restores the theme's ring before the browser moves to the next control. */
+  :root[data-product='achbit-gui'] body[data-quiet-focus] { --ac-focus-ring: transparent; }
+
   /* A pointer-opened panel holds focus for Escape. Tab still indicates the focused child. */
   :root[data-product='achbit-gui'] [data-neutral-focus]:focus,
-  :root[data-product='achbit-gui'] body[data-reading-pointer] [data-viewer-focus]:focus {
+  :root[data-product='achbit-gui'] body:is([data-reading-pointer], [data-quiet-focus]) [data-viewer-focus]:focus {
     outline: none;
   }
 
   :root[data-product='achbit-gui'] :where(
     button, summary, a[href], select, [role='button'], [role='treeitem'], [role='tab'],
     [role='option'][tabindex='0'],
-    input:not([type='range'], [type='radio'], [type='checkbox'], .ac-search-field > input),
+    input:not([type='range'], [type='radio'], [type='checkbox'], .ac-search-field > input, .plugin-market__search input, .plugin-manager__tools input),
     textarea:not(.local-agent__composer textarea, .selection-review-editor textarea)
   ):focus-visible {
     outline: 2px solid var(--ac-focus-ring);

@@ -1,16 +1,22 @@
 use achbit_kernel_client::{ApprovalProjection, InteractionProjection};
 use std::io::{self, Write};
 
+pub(super) enum ApprovalAction<'a> {
+    Reviewing,
+    Reply(&'a str),
+    History,
+}
+
 pub(super) fn render_approval(
     out: &mut impl Write,
     approval: &ApprovalProjection,
-    reply_prefix: Option<&str>,
+    action: ApprovalAction<'_>,
 ) -> io::Result<()> {
     let language = crate::language();
-    let label = if reply_prefix.is_none() {
-        "cli.permissionReview"
-    } else {
-        "cli.permissionRequired"
+    let label = match action {
+        ApprovalAction::Reviewing => "cli.permissionReview",
+        ApprovalAction::Reply(_) => "cli.permissionRequired",
+        ApprovalAction::History => "agent.approval.detailsTitle",
     };
     writeln!(
         out,
@@ -24,10 +30,12 @@ pub(super) fn render_approval(
             ]
         )
     )?;
-    if let Some(hint) =
-        crate::terminal_approval::github_connection_hint(language, &approval.preview)
-    {
-        writeln!(out, "{hint}")?;
+    if !matches!(action, ApprovalAction::History) {
+        if let Some(hint) =
+            crate::terminal_approval::github_connection_hint(language, &approval.preview)
+        {
+            writeln!(out, "{hint}")?;
+        }
     }
     if let Some(operation) = &approval.preview.operation {
         writeln!(
@@ -58,7 +66,9 @@ pub(super) fn render_approval(
             )
         )?;
     }
-    if approval.preview.authorization_scope.as_deref() == Some("sessionBrowser") {
+    if !matches!(action, ApprovalAction::History)
+        && approval.preview.authorization_scope.as_deref() == Some("sessionBrowser")
+    {
         writeln!(out, "{}", crate::language().text("cli.sessionBrowser"))?;
     }
     if let Some(review) = approval.preview.review.as_ref() {
@@ -70,12 +80,14 @@ pub(super) fn render_approval(
             )?;
         }
     }
-    if let Some(prefix) = reply_prefix {
+    if !matches!(action, ApprovalAction::Reviewing) {
         writeln!(
             out,
             "{} · {} · {}",
             approval.run_id, approval.call_id, approval.approval_id
         )?;
+    }
+    if let ApprovalAction::Reply(prefix) = action {
         writeln!(
             out,
             "{}",

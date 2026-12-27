@@ -132,12 +132,14 @@ pub(super) async fn run_chat(
                 let updated = refresh_projection(client, &projection.session_id).await?;
                 let mut live=Vec::new();let mut errors=Vec::new();
                 output.render(&mut live, &updated).map_err(|error| error.to_string())?;
-                if updated.revision != rendered_revision {
-                    if updated.run.as_ref().is_some_and(|run| is_terminal_run_status(&run.status)) {
+                if updated.revision != rendered_revision || updated.approval_recovery() != projection.approval_recovery() {
+                    let terminal = updated.run.as_ref().is_some_and(|run| is_terminal_run_status(&run.status));
+                    if terminal {
                         output.finish_run(&mut live, &updated).map_err(|error| error.to_string())?;
                         render_run_state(&mut live, &updated).map_err(|error| error.to_string())?;
                         render_terminal_error(&mut errors, &updated).map_err(|error| error.to_string())?;
-                    } else {
+                    }
+                    if !terminal || updated.approval_recovery().is_some() {
                         output.render_action_required(&mut live, &updated).map_err(|error| error.to_string())?;
                     }
                 }
@@ -187,7 +189,7 @@ pub(super) async fn run_chat(
                         .flatten()
                         .next()
                         .is_some()
-                    || projection.human_approvals().next().is_some()
+                    || approval_action_required(&projection)
                 {
                     Outcome::ActionRequired
                 } else {
@@ -636,6 +638,9 @@ pub(super) async fn render_pending_agent_decisions(
         CliRenderState::default()
             .render_human_decisions(&mut stdout, &child)
             .map_err(|error| error.to_string())?;
+        if child.approval_recovery().is_some() {
+            continue;
+        }
         let mut approvals = child.human_approvals();
         let reply = match (approvals.next(), approvals.next()) {
             (Some(item), None) => {

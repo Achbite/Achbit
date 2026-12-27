@@ -13,23 +13,11 @@ void startSessionServiceBridge(send => {
       switch (operation) {
         case 'debug.subscribe': {
           const sessionId = required('sessionId');
-          // Install the subscription before loading the Actor; recovery can produce facts.
-          const result = observations.subscribe({ subscriptionId: required('subscriptionId'), sessionId,
+          return observations.subscribeWithSnapshot({
+            subscriptionId: required('subscriptionId'), sessionId,
             ...(typeof data.runId === 'string' ? { runId: data.runId } : {}),
-            ...(typeof data.inputBudgetTokens === 'number' ? { inputBudgetTokens: data.inputBudgetTokens } : {}) });
-          try {
-            const snapshot = await service.snapshot(sessionId);
-            const seen = new Set<string>();
-            const seed = async (current: typeof snapshot): Promise<void> => {
-              if (seen.has(current.sessionId)) return;
-              seen.add(current.sessionId);
-              observations.seedTasks(current);
-              for (const task of current.agentTasks ?? []) if (task.status === 'running' && task.childRunId) await seed(await service.snapshot(task.agentSessionId));
-            };
-            await seed(snapshot);
-            return { ...result, snapshot };
-          }
-          catch (error) { observations.failed(sessionId, error); throw error; }
+            ...(typeof data.inputBudgetTokens === 'number' ? { inputBudgetTokens: data.inputBudgetTokens } : {}),
+          }, id => service.snapshot(id));
         }
         case 'debug.unsubscribe': return observations.close(required('subscriptionId'));
         case 'debug.observationStatus': return observations.status(required('subscriptionId'));

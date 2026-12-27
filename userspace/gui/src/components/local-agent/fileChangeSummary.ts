@@ -104,6 +104,7 @@ export async function readRoundChange(read: typeof readFileChange, sessionId: st
   const first = file.changes[0]!;
   const last = file.changes.at(-1)!;
   const before = await read(sessionId, first.recordId, first.index, signal);
+  signal.throwIfAborted();
   const after = first === last ? before : await read(sessionId, last.recordId, last.index, signal);
   if (before.workspaceId !== after.workspaceId || before.path !== after.path
     || before.workspaceId !== first.change.workspaceId || before.path !== file.path) throw new Error('file_change_identity_mismatch');
@@ -114,15 +115,15 @@ export function countChangedLines(before: string | null, after: string | null, s
   return computeChange<ChangeCounts>(before, after, 'counts', signal);
 }
 
-export function previewChangedLines(before: string | null, after: string | null, signal?: AbortSignal): Promise<ChangePreview> {
-  return computeChange<ChangePreview>(before, after, 'preview', signal);
+export function previewChangedLines(before: string | null, after: string | null, signal: AbortSignal, mode: 'preview' | 'hover' = 'preview'): Promise<ChangePreview> {
+  return computeChange<ChangePreview>(before, after, mode, signal);
 }
 
 export function readChangedRanges(before: string, after: string, signal: AbortSignal) {
   return computeChange<ChangedRange[]>(before, after, 'ranges', signal);
 }
 
-export type ChangeComputation = 'counts' | 'preview' | 'ranges';
+export type ChangeComputation = 'counts' | 'preview' | 'hover' | 'ranges';
 
 function computeChange<T>(before: string | null, after: string | null, operation: ChangeComputation, signal?: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {

@@ -280,7 +280,12 @@ pub(super) fn validate_plugin_selection_list(
             ));
         }
         let label = required_string(selection, "label")?;
-        validate_display_title(label)?;
+        if !crate::local_agent_plugins::valid_selection_label(label) {
+            return Err(LocalAgentStoreError::new(
+                "plugin_selection_invalid",
+                "Plugin label must contain 1 to 160 printable characters and cannot be blank.",
+            ));
+        }
         if !selection_ids.insert(selection_id) || !uris.insert(uri) {
             return Err(LocalAgentStoreError::new(
                 "plugin_selection_invalid",

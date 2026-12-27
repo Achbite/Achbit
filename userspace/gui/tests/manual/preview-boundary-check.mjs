@@ -95,6 +95,27 @@ export async function checkPreviewBoundaries({navigate,evaluate,cmd,until,frame,
   const child=expr=>frameContent(frameSel,expr);
   async function converged(label){await wait(300);const sample=await evaluate(`new Promise(done=>{let a=[],n=0;function f(){const r=document.querySelector('${frameSel}').getBoundingClientRect();a.push([r.width,r.height]);if(++n===25)done(a);else requestAnimationFrame(f)}requestAnimationFrame(f)})`);assert.equal(new Set(sample.map(s=>s.join(':'))).size,1,label+': repeated sizing '+JSON.stringify(sample));const b=await box();assert(b.same&&b.read===1&&!b.overflow&&b.w>0&&b.h>0,label+': '+JSON.stringify(b));return b;}
   await cmd('Emulation.setDeviceMetricsOverride',{width:1300,height:800,deviceScaleFactor:1,mobile:false});
+  for (const id of ['plain', 'adaptive', 'paper', 'branded']) {
+    await open(id);
+    const palette = () => child(`(() => {
+      const style = getComputedStyle(${id === 'branded' ? 'document.body' : 'document.documentElement'});
+      const brand = document.querySelector('strong');
+      return [style.color, style.backgroundColor, brand && getComputedStyle(brand).color];
+    })()`);
+    // Keep the embedded engine's preference light while the host changes.
+    await evaluate(`document.querySelector('${frameSel}').style.colorScheme='light'`);
+    const light = await palette();
+    await evaluate("document.documentElement.dataset.theme='dark'");
+    await frame();
+    const dark = await palette();
+    await evaluate("document.documentElement.dataset.theme='light'");
+    await frame();
+    assert.deepEqual(await palette(), light, id + ' restores its original palette');
+    const fixed = ['rgb(23, 39, 70)', 'rgb(255, 246, 226)', 'rgb(29, 84, 196)'];
+    await record('preview-palette-' + id, {light, dark}, id === 'paper' || id === 'branded'
+      ? [light, dark].every(colors => fixed.every((color, i) => colors[i] === color))
+      : light[0] !== dark[0] && light[1] !== dark[1] && dark[0] !== dark[1]);
+  }
   await open('hitTest', 'inline', 325);
   const state = key => `document.querySelector('${card}').dataset.previewCheck === '${key}'`;
   await until(state('obstructed'));

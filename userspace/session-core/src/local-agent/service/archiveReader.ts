@@ -1,3 +1,4 @@
+import { type ApprovalStateProbe, detachedApproval, projectDetachedApproval } from '../approvalRecovery.js';
 import { type RunLifecycleState, emptyRunLifecycle, reduceRunLifecycle } from '../runLifecycle.js';
 import type {
   SessionResourceProjection, CommandJournalPort, SessionProjection, ConversationSessionStatus,
@@ -33,11 +34,25 @@ export class ArchiveReader {
   // but cannot populate a cache or serve a second request after ID reuse.
   #archiveGeneration = 0;
 
+  readonly approvalState?: ApprovalStateProbe;
+
   constructor(
     private readonly journal: CommandJournalPort,
     private readonly lifetime: AbortSignal,
     private readonly observation?: SessionObservationSink,
-  ) {}
+    approvalState?: ApprovalStateProbe,
+  ) {
+    // A transient Host failure must not hide the original request or freeze a stale decision in the cache.
+    // Command admission always uses the unwrapped probe.
+    if (approvalState) this.approvalState = async request => {
+      try { return await approvalState(request); }
+      catch (error) {
+        this.invalidate(request.sessionId);
+        try { this.observation?.failed(request.sessionId, error); } catch { /* Keep history readable. */ }
+        return 'blocked';
+      }
+    };
+  }
 
   invalidate(id: string): void {
     this.#archiveGeneration++;
@@ -91,7 +106,11 @@ export class ArchiveReader {
     if (!pending || pending.version !== version) {
       const result = readSessionEvents(this.journal, sessionId, true).then(async events => {
         const reading: ArchivedReadingFacts = { measurement: null, shellCompletions: new Map() };
-        const projection = projectSessionHistory(sessionId, events, reading);
+        let detached;
+        const projection = projectSessionHistory(sessionId, events, reading, state => {
+          detached = detachedApproval(state, events, this.approvalState);
+        });
+        if (detached) projectDetachedApproval(projection.run, await detached);
         // Each reader decodes its own view. The cache can retain the very same private bytes.
         const data = serialize({ projection, reading });
         // A commit during replay must never bind an older projection to a newer
@@ -165,8 +184,13 @@ export class ArchiveReader {
     // One journal read checks its transaction's tip and supplies new facts on a change.
     const facts = await this.journal.readTranscriptFacts(query.sessionId, query.around, saved?.tip);
     let turn: TranscriptTurn;
-    if (facts) turn = projectTranscriptTurn(query.sessionId, facts);
-    else if (saved) turn = deserialize(saved.data) as TranscriptTurn;
+    if (facts) {
+      let detached;
+      turn = projectTranscriptTurn(query.sessionId, facts, state => {
+        detached = detachedApproval(state, facts.events, this.approvalState);
+      });
+      if (turn.current && detached) projectDetachedApproval(turn.current.run, await detached);
+    } else if (saved) turn = deserialize(saved.data) as TranscriptTurn;
     else throw new Error('conversation_transcript_cut_missing');
     const transcript = transcriptPageAt(turn, query.around);
     if (facts && generation === this.#archiveGeneration && !this.lifetime.aborted) {

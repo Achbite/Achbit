@@ -12,6 +12,8 @@ pub(super) struct Workflow {
     pub(super) dispatch: Dispatch,
     pub(super) prepare: Prepare,
     pub(super) independent: fn(&Value) -> bool,
+    pub(super) report_event: &'static str,
+    pub(super) retry_report: fn(&Connection, &str, &Value, &mut Value) -> R<()>,
     pub(super) attachment: Attachment,
     pub(super) settle: fn(&Connection, &str, &Value, &str) -> R<bool>,
     pub(super) report: fn(&Connection, &str, &Value, &Value) -> R<Option<Value>>,
@@ -53,7 +55,35 @@ pub(super) fn independent(task: &Value) -> bool {
     owner(task).is_some_and(|w| (w.independent)(task))
 }
 
+pub(super) fn prepare_retry(db: &Connection, p: &str, task: &Value, attempt: &mut Value) -> R<()> {
+    if let Some(w) = owner(task).filter(|w| (w.independent)(task)) {
+        (w.retry_report)(db, p, task, attempt)?;
+    }
+    Ok(())
+}
+
 pub(super) fn advance(db: &Connection, p: &str, task: &Value, outcome: &str) -> R<bool> {
+    // A coordinator can finish using an earlier inspection while the retried
+    // report arrives. Keep the source attached until then. A replacement starts
+    // after that report and cannot be rearmed by the same evidence.
+    if task["reviewWake"] == true && outcome == "succeeded" {
+        let wake = id(task, "id")?;
+        let attempt = id(work::current_attempt(task)?, "id")?;
+        for w in INSTALLED {
+            db.execute("UPDATE collab_attempts SET data=json_remove(data,'$.review.wakeTaskId')
+            WHERE project=?1 AND id IN (
+                SELECT report.attempt FROM collab_events report
+                WHERE report.project=?1 AND report.type=?4 AND report.seq>(
+                    SELECT min(seq) FROM collab_events WHERE project=?1 AND task=?2 AND attempt=?3 AND type='attempt.running')
+                AND EXISTS(SELECT 1 FROM collab_events link WHERE link.project=?1 AND link.task=report.task
+                    AND link.attempt=report.attempt AND link.type='attempt.review.assigned'
+                    AND link.payload->>'$.wakeTaskId'=?2 AND link.seq<report.seq))
+            AND data->>'$.review.wakeTaskId'=?2 AND data->>'$.review.status'='pending'
+            AND data->>'$.review.inspectedBy' IS NULL",
+                params![p, wake, attempt, w.report_event])?;
+        }
+        return Ok(false);
+    }
     match owner(task) {
         Some(w) => (w.settle)(db, p, task, outcome),
         None => Ok(false),

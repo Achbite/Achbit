@@ -776,3 +776,68 @@ async fn file_approval_restart_marks_executing_unconfirmed_without_replaying() {
         .is_err());
     assert!(!path.exists());
 }
+
+#[test]
+fn provider_continuation_preserves_review_scope_and_human_corrections() {
+    let st = Store::new();
+    let origin = json!({"sessionId":"a","messageId":"original"});
+    let context = || {
+        transaction(&st.c, &st.s, |db| {
+            Ok((
+                network::input_sequence(db, &origin)?,
+                network::review_context(db, &origin)?,
+            ))
+        })
+        .unwrap()
+    };
+    for (start, key, text) in [
+        (1, "original", "Inspect a file"),
+        (6, "later", "不要修改文件。 "),
+    ] {
+        st.fact(
+            "a",
+            start,
+            "input.accepted",
+            "",
+            json!({"messageId":key,"text":text}),
+        );
+        st.fact(
+            "a",
+            start + 1,
+            "message.committed",
+            "",
+            json!({"role":"user","messageId":key,"content":text}),
+        );
+        st.fact(
+            "a",
+            start + 2,
+            "run.started",
+            key,
+            json!({"inputMessageId":key}),
+        );
+        st.fact(
+            "a",
+            start + 3,
+            "run.settled",
+            key,
+            json!({"outcome":"failed"}),
+        );
+        let before = context();
+        assert_eq!(before.0, start + 1);
+        st.fact(
+            "a",
+            start + 4,
+            "run.started",
+            &format!("continue-{key}"),
+            json!({"inputMessageId":key,"continuation":{"runId":key}}),
+        );
+        assert_eq!(context(), before);
+    }
+    assert_eq!(
+        context().1.unwrap(),
+        (
+            "Inspect a file".into(),
+            vec![json!({"messageId":"later","content":"不要修改文件。 "})]
+        )
+    );
+}

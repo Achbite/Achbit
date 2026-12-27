@@ -326,7 +326,8 @@ impl UsageCall {
     /// Called only by an owner that observed the request end; Drop never invents completion.
     pub fn finish_timing(&mut self) -> Result<(), String> {
         if self.record.completed_at.is_none() {
-            self.record.completed_at = Some(crate::model_auth::now_ms());
+            self.record.completed_at =
+                Some(crate::model_auth::now_ms().max(self.record.started_at));
             self.record.duration_ms = Some(self.started.elapsed().as_secs_f64() * 1000.0);
         }
         self.store.save(&self.record)
@@ -553,6 +554,47 @@ pub(crate) async fn catalog() -> Json<ApiResponse> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_rollback_preserves_usage_order_and_elapsed_time() {
+        let store = Arc::new(UsageStore::open(FsPath::new(":memory:")).unwrap());
+        // Simulate a wall clock that moved back after the request began.
+        let start = crate::model_auth::now_ms() + 60_000;
+        let mut call = UsageCall {
+            started: std::time::Instant::now() - std::time::Duration::from_millis(10),
+            store: store.clone(),
+            record: serde_json::from_value(json!({
+                "id":"rollback", "connectionId":"test", "purpose":"probe", "startedAt":start,
+                "billingMode":"subscription", "requestedModel":"test", "priceComplete":false
+            }))
+            .unwrap(),
+            adapter_id: "test".into(),
+            official_endpoint: false,
+            price_catalog: vec![],
+            observed: None,
+        };
+        store.save(&call.record).unwrap();
+        call.finish_timing().unwrap();
+        let elapsed = call.record.duration_ms.unwrap();
+        assert!(elapsed >= 10.0);
+        call.finish_timing().unwrap();
+        assert_eq!(call.record.duration_ms, Some(elapsed));
+        let saved: String = store
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT record FROM provider_usage WHERE id='rollback'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let record: CallRecord = serde_json::from_str(&saved).unwrap();
+        assert_eq!(record.started_at, start);
+        assert_eq!(record.completed_at, Some(start));
+        assert!(record.duration_ms.unwrap() >= 10.0);
+    }
+
     #[test]
     fn deepseek_local_estimate_uses_request_time_and_preserves_missing_usage() {
         let price = prices()

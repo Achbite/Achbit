@@ -69,11 +69,12 @@ export function isRun(value: unknown): boolean {
   return isExactRecord(
     value,
     ['runId', 'profileId', 'workspaceBindings', 'status'],
-    ['mode', 'collaborationRole', 'waitingReason', 'reasoningEffort', 'thinking', 'hostBinding', 'fileInputMediaTypes', 'continuation'],
+    ['mode', 'collaborationRole', 'waitingReason', 'reasoningEffort', 'thinking', 'hostBinding', 'fileInputMediaTypes', 'continuation', 'approvalRecovery'],
   )
     && isIdentifier(value.runId)
     && (value.collaborationRole === undefined || isCollaborationRole(value.collaborationRole))
     && (value.mode === undefined || isSessionMode(value.mode))
+    && (value.approvalRecovery === undefined || isStringChoice(value.approvalRecovery, ['reassess', 'stop', 'retry']))
     && (value.continuation === undefined || (isExactRecord(value.continuation, ['runId', 'providerRequestId', 'retryAt'])
       && isIdentifier(value.continuation.runId) && isIdentifier(value.continuation.providerRequestId)
       && isNaturalNumber(value.continuation.retryAt) && value.continuation.retryAt <= 8_640_000_000_000_000))

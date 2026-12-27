@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn reassessment_links_a_new_run_without_reusing_a_provider_retry_or_authority() {
+    let mut command = json!({"schemaVersion":COMMAND_VERSION,"type":"run.reassess",
+        "sessionId":"session:test","commandId":"command:test","runId":"run:old"});
+    validate_command(&command).unwrap();
+    command["authorityId"] = json!("authority:old");
+    assert!(validate_command(&command).is_err());
+
+    let start = json!({"type":"run.started","sessionId":"session:test","runId":"run:new",
+        "payload":{"inputMessageId":"message:original","workspaceBindings":[],
+            "runtimeSnapshot":runtime_snapshot(),"reassessedRunId":"run:old"}});
+    validate_new_event(&start, false).unwrap();
+    for (field, value) in [
+        (
+            "continuation",
+            json!({"runId":"run:old","providerRequestId":"request:old","retryAt":0}),
+        ),
+        (
+            "contextStart",
+            json!({"historyThroughSequence":3,"previousProfileId":"profile:old"}),
+        ),
+    ] {
+        let mut conflict = start.clone();
+        conflict["payload"][field] = value;
+        assert!(validate_new_event(&conflict, false).is_err());
+    }
+    validate_run_settlement(&json!({"outcome":"cancelled","reassess":true})).unwrap();
+    assert!(validate_run_settlement(&json!({"outcome":"cancelled","reassess":false})).is_err());
+    assert!(validate_run_settlement(&json!({
+        "outcome":"completed","finalMessageId":"message:result","reassess":true
+    }))
+    .is_err());
+}
+
+#[test]
 fn first_replay_index_waits_for_the_catalog_transaction() {
     let store = Store::new();
     let path = store.path();

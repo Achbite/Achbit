@@ -23,7 +23,7 @@ import { LiveToolOutput } from './liveToolOutput.js';
 import { isTerminal, canonicalJson, acceptedReply, asError, CommandConfirmationFailure } from './actor/receipts.js';
 import { interruptedActivation } from './pluginActivation.js';
 import { takeQueuedInputs } from './actor/queuedInputs.js';
-import { handleRunInput, handleMessageEdit, handleProviderContinuation } from './actor/runInput.js';
+import { handleRunInput, handleMessageEdit, handleProviderContinuation, continueInput } from './actor/runInput.js';
 import { LoopFailure, errorFact } from './loopFailure.js';
 import { reviewInputs } from './reviewInputs.js';
 import { type CapacityReservation, capacityTicket } from './agentCapacity.js';
@@ -42,6 +42,7 @@ import { createProcessActivity } from './processActivity.js';
 import { capturedPresentation } from './codingPrompt.js';
 import { failureSnapshotEvent } from './failureSnapshot.js';
 import { activeProcessWait, PROCESS_WAIT_REVIEW_MS } from './processWait.js';
+import { type ApprovalStateProbe, type DetachedApproval, detachedApproval, projectDetachedApproval } from './approvalRecovery.js';
 import { finalizeRun } from './actor/finalization.js';
 
 
@@ -57,6 +58,7 @@ export interface SessionActivity {
 
 export interface SessionActorOptions {
   [recoveredOpening]?: LoopSnapshot;
+  approvalState?: ApprovalStateProbe;
   mode?: SessionMode;
   createComposition?(mode: SessionMode): Promise<AgentComposition>;
   observation?: SessionObservationSink;
@@ -83,6 +85,8 @@ export function humanApprovalRoutes(snapshot: LoopSnapshot, runId: string): { ap
 
 export class SessionActor {
   readonly #timing: RunTiming;
+  readonly #approvalState?: ApprovalStateProbe;
+  #detached?: DetachedApproval;
   readonly #observation?: SessionObservationSink;
   readonly #journal: SessionJournal;
   #composition: AgentComposition;
@@ -115,6 +119,7 @@ export class SessionActor {
     options: SessionActorOptions = {},
   ) {
     this.#timing = new RunTiming(sessionId);
+    this.#approvalState = options.approvalState;
     this.#observation = options.observation;
     this.#onLoopFinished = options.onLoopFinished;
     this.#composition = composition;
@@ -161,6 +166,11 @@ export class SessionActor {
       const interrupted = snapshot.state.failureSnapshots[run.runId];
       if (interrupted) {
         await this.withRuntimeActivity(() => this.finishFaultedRun(snapshot, run.runId, interrupted.error));
+        return;
+      }
+      const detached = await detachedApproval(snapshot.state, snapshot.events, this.#approvalState);
+      if (detached) {
+        this.#detached = { runId: run.runId, action: detached.action };
         return;
       }
       const activation = snapshot.state.pendingPluginActivation;
@@ -242,11 +252,13 @@ export class SessionActor {
     return reviewInputs(snapshot, runId).map(input => input.message);
   }
 
-  async capacityReservation(runId: string, taskId: string): Promise<CapacityReservation | undefined> {
+  async taskReservation(runId: string, taskId: string): Promise<{ reservation: CapacityReservation; capacity: boolean }> {
     const { events } = await this.#journal.loadSnapshot();
     const reservation = events.find(e => e.type === 'agent.task.created' && e.runId === runId && e.payload.taskId === taskId);
-    if (reservation?.type === 'agent.task.created' && events.some(e => e.type === 'agent.control.completed'
-      && e.runId === runId && e.callId === reservation.callId && capacityTicket(e.payload.result))) return reservation;
+    if (reservation?.type !== 'agent.task.created') throw new Error('agent_task_reservation_missing');
+    const capacity = events.some(e => e.type === 'agent.control.completed'
+      && e.runId === runId && e.callId === reservation.callId && capacityTicket(e.payload.result));
+    return { reservation, capacity };
   }
 
   async agentRunAccess(runId: string) {
@@ -299,6 +311,7 @@ export class SessionActor {
     // Recovery can replace the cached revision while a reader awaits initialization.
     while (!this.#journal.current) await this.#journal.loadSnapshot();
     const projection = projectSession(this.#journal.current.state, this.#journal.draft);
+    projectDetachedApproval(projection.run, this.#detached);
     this.readToolOutput(projection.activities);
     return projection;
   }
@@ -314,10 +327,13 @@ export class SessionActor {
 
   async transcriptRun() {
     const { state } = await this.#journal.loadSnapshot();
-    return projectTranscriptRun(state, this.#journal.draft);
+    const view = projectTranscriptRun(state, this.#journal.draft);
+    projectDetachedApproval(view.run, this.#detached);
+    return view;
   }
 
   async humanApprovalRoutes(runId: string) {
+    if (this.#detached?.runId === runId) return [];
     return humanApprovalRoutes(await this.#journal.loadSnapshot(), runId);
   }
 
@@ -390,8 +406,9 @@ export class SessionActor {
         if (!message) throw new Error('agent_final_message_missing');
         return { ...settled.payload, content: message.content };
       }
+      if (snapshot.state.run?.runId !== runId) throw new Error('agent_child_run_mismatch');
       this.assertOperational();
-      if (snapshot.state.run?.status === 'releaseFailed') throw new Error(`agent_child_release_failed:${snapshot.state.terminalError?.message ?? runId}`);
+      if (snapshot.state.run.status === 'releaseFailed') throw new Error(`agent_child_release_failed:${snapshot.state.terminalError?.message ?? runId}`);
       if (this.#disposed) throw new Error('agent_child_disposed_before_settlement');
       await this.#wakeups.waitForChange(snapshot.state.revision);
     }
@@ -582,6 +599,13 @@ export class SessionActor {
       return { ...stored.reply, status: 'replayed' };
     }
 
+    if (command.type === 'run.reassess') return this.reassess(command);
+    if (this.#detached && command.type !== 'run.cancel' && command.type !== 'approval.revoke') {
+      const { run } = (await this.#journal.loadSnapshot()).state;
+      if (run?.runId === this.#detached.runId && !isTerminal(run.status)) {
+        return this.recordRejection(command, 'run_binding_lost', 'The original runtime is unavailable. Stop this run or recheck the task.');
+      }
+    }
     switch (command.type) {
       case 'session.collaboration.set': {
         const { state } = await this.#journal.loadSnapshot();
@@ -704,6 +728,39 @@ export class SessionActor {
     await this.stopCurrentRun(command.runId);
   }
 
+  private async reassess(command: Extract<ConversationCommand, { type: 'run.reassess' }>): Promise<CommandReply> {
+    const { sessionId, runId } = command;
+    const snapshot = await this.#journal.loadSnapshot();
+    const { run } = snapshot.state;
+    const reject = () => this.recordRejection(command, 'run_reassessment_unavailable',
+      'The original run changed, is still active, or has unconfirmed effects. No new run was started.');
+    if (run?.runId !== runId || this.#active || snapshot.state.agentContext) return reject();
+    if (run.approvalRecovery !== 'retry') {
+      if (this.#detached?.runId !== runId || this.#detached.action !== 'reassess'
+        || uncompletedProviderComposition(snapshot, runId)) return reject();
+
+      const checked = await detachedApproval(snapshot.state, snapshot.events, this.#approvalState, true);
+      if (checked?.action !== 'reassess') return reject();
+      const events: NewSessionEvent[] = [];
+      for (const request of checked.pending) {
+        if (await this.#composition.kernel.readRecord(request.callId) !== null) return reject();
+        events.push({ type: 'tool.not-executed', sessionId, runId, callId: request.callId,
+          payload: { attemptId: request.payload.attemptId, reason: 'cancelled' } });
+      }
+      // One transaction records the user's stop, every unanswered call and the handoff.
+      // Never start a successor until the old physical owner has a release receipt.
+      const stop = { schemaVersion: command.schemaVersion, type: 'run.cancel' as const, sessionId, runId,
+        commandId: this.#nextId('reassess-stop') };
+      events.push({ type: 'run.finishing', sessionId, runId, payload: { outcome: 'cancelled', reassess: true } });
+      await this.#journal.commitCommand(stop, events, acceptedReply(stop));
+      await this.stopCurrentRun(runId);
+    }
+    const { state } = await this.#journal.loadSnapshot();
+    if (state.run?.runId !== runId || state.run.status !== 'cancelled' || state.run.approvalRecovery !== 'retry'
+      || !state.runRuntimeReleases[runId]) return reject();
+    return continueInput(this.commandPort(), state, { command });
+  }
+
   private async handleCancel(
     command: Extract<ConversationCommand, { type: 'run.cancel' }>,
   ): Promise<CommandReply> {
@@ -750,6 +807,7 @@ export class SessionActor {
     } else {
       await this.runLoop({ type: 'cancel', runId });
     }
+    if (this.#detached?.runId === runId) this.#detached = undefined;
   }
 
   private startLoop(command: LoopCommand): void {
@@ -820,7 +878,7 @@ export class SessionActor {
         waitForInput: async (runId, wait, signal) => {
           // Recreate missing child result leases before subscribing to the ordinary
           // inbox. A journal terminal wakes it like any other input, even after reload.
-          this.#agents?.reattach(runId, (await this.#journal.loadSnapshot()).state.agentTasks);
+          await this.#agents?.reattach(runId, (await this.#journal.loadSnapshot()).state.agentTasks);
           if (!hasProcessActivity) return this.waitForInput(runId, signal, undefined, undefined, wait);
           await this.ensureProcesses(runId);
           await this.#processes?.sync();

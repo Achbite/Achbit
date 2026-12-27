@@ -53,9 +53,10 @@ use crate::conversation_catalog::{
     ConversationTitleSource, ConversationWorkspaceRecord, WorkspaceBindingDisplayRecord,
 };
 use crate::prelude::*;
+use crate::session_service::request_service;
 use crate::HostState;
 use crate::ReadyState;
-use crate::{ApiResponse, AppState, SessionServiceError, SessionServiceProcess};
+use crate::{ApiResponse, AppState, SessionServiceError};
 use achbit_kernel_abi::{valid_logical_path, MAX_MESSAGE_FILESYSTEM_REFERENCES};
 use axum::response::{sse::Event, IntoResponse, Response, Sse};
 use serde::Deserialize;
@@ -379,33 +380,6 @@ pub(crate) async fn conversation_context_composition_get(
         Ok(value) => ApiResponse::ok(value),
         Err(error) => session_service_error(error),
     }
-}
-
-pub(crate) async fn request_service(
-    service: SessionServiceProcess,
-    operation: &'static str,
-    data: Value,
-) -> Result<Value, SessionServiceError> {
-    // External readers of a reserved child can wait for its first run. Leave
-    // blocking workers available for the Host operations that create that run.
-    static PROJECTION_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
-    let slot = if operation == "snapshot" && data["waitForChildStart"] == true {
-        Some(PROJECTION_SLOTS.acquire().await.expect("static semaphore"))
-    } else {
-        None
-    };
-    tokio::task::spawn_blocking(move || {
-        // Dropping the HTTP handler does not cancel an active blocking call.
-        let _slot = slot;
-        service.request(operation, data)
-    })
-    .await
-    .map_err(|error| {
-        SessionServiceError::new(
-            "session_service_join_failed",
-            format!("Session service request task failed: {error}"),
-        )
-    })?
 }
 
 pub(crate) fn session_service_error(error: SessionServiceError) -> Json<ApiResponse> {

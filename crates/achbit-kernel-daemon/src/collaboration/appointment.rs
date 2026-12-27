@@ -130,7 +130,8 @@ pub(super) fn capabilities(db: &Connection, owner: &Value, out: &mut Value) -> R
             "registrationId":r["id"], "name":r["name"], "kind":r["kind"], "model":r["model"],
             "effort":r["effort"], "supportsModel":accepts(r,"model"), "supportsEffort":accepts(r,"effort"),
             "officialSubagentControl":match r["kind"].as_str() {
-                Some("codex"|"dsh")=>"negotiated",Some("pi")=>"unsupported",_=>"unknown"
+                Some(kind) if crate::external_agent::supports_subagent_control(kind) => "negotiated",
+                Some("pi") => "unsupported", _ => "unknown"
             }, "officialSubagents":r["officialSubagents"]
         });
         if let Some(adapter) = crate::external_agent::registered_adapter(r) {

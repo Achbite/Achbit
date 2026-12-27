@@ -25,7 +25,11 @@ struct BsdInfo {
 fn info(pid: i32) -> io::Result<BsdInfo> {
     let mut info = MaybeUninit::<BsdInfo>::uninit();
     let size = size_of::<BsdInfo>() as i32;
-    let read = unsafe { libc::proc_pidinfo(pid, 18, 0, info.as_mut_ptr().cast(), size) };
+    // Include zombies so an owned child can still be matched by generation
+    // and reaped. A live-only lookup returns ESRCH before waitpid can run.
+    const INCLUDE_ZOMBIES: u64 = 1;
+    let read =
+        unsafe { libc::proc_pidinfo(pid, 18, INCLUDE_ZOMBIES, info.as_mut_ptr().cast(), size) };
     if read != size {
         return Err(if read == 0 {
             io::Error::last_os_error()
@@ -54,6 +58,19 @@ impl Process {
         Ok(Self::from_info(&info(pid)?))
     }
 
+    pub(super) fn generation(&self) -> io::Result<String> {
+        let current = info(self.pid)?;
+        if current.unique.unique_id != self.unique || current.unique.version as u32 != self.version
+        {
+            return Err(io::Error::from_raw_os_error(libc::ESRCH));
+        }
+        // Unique IDs restart on reboot.
+        Ok(format!(
+            "darwin:{}:{}:{}:{}",
+            self.unique, self.version, current.bsd.pbi_start_tvsec, current.bsd.pbi_start_tvusec
+        ))
+    }
+
     pub(super) fn signal(&self, signal: i32) -> io::Result<()> {
         extern "C" {
             fn proc_signal_with_audittoken(token: *const [u32; 8], signal: i32) -> i32;
@@ -67,6 +84,10 @@ impl Process {
         } else {
             Err(io::Error::from_raw_os_error(result))
         }
+    }
+
+    pub(super) fn has_exited(&self) -> io::Result<bool> {
+        Ok(self.state()? == State::Exited)
     }
 
     pub(super) fn state(&self) -> io::Result<State> {

@@ -33,18 +33,28 @@ export async function handleProviderContinuation(
     || started?.type !== 'run.started') {
     return port.recordRejection(command, 'provider_continuation_unavailable', 'There is no resumable failure receipt for this model request.');
   }
+  return continueInput(port, state, { command, provider: { runId: command.runId, providerRequestId: turn.providerRequestId,
+    retryAt: failure.error.diagnostics?.providerError?.retryAt ?? 0 } });
+}
+
+type ResumeInput =
+  | { command: Extract<ConversationCommand, { type: 'provider.continue' }>; provider: ProviderContinuation }
+  | { command: Extract<ConversationCommand, { type: 'run.reassess' }>; provider?: never };
+
+export async function continueInput(
+  port: RunInputPort, state: LoopSnapshot['state'], resume: ResumeInput,
+): Promise<CommandReply> {
+  const { command, provider } = resume;
   const runtime = state.runRuntimeSnapshots[command.runId]!;
-  const messageId = started.payload.inputMessageId;
+  const messageId = state.tokenUsageHistory[command.runId]!.inputMessageId;
   const original = state.messages.find(message => message.messageId === messageId
-    && (message.role === 'user' || message.role === 'system' && (runtime.projectAssignment || started.payload.continuation)));
+    && (message.role === 'user' || message.role === 'system' && (runtime.projectAssignment || state.run?.continuation)));
   if (!original) throw new Error('run_input_message_missing');
-  const continuation = { runId: command.runId, providerRequestId: turn.providerRequestId,
-    retryAt: failure.error.diagnostics?.providerError?.retryAt ?? 0 };
   return handleRunInput(port, { ...command, type: 'message.submit', runId: undefined, text: original.content,
     profileId: runtime.provider.profileId, reasoningEffortOverride: runtime.provider.reasoningEffortOverride ?? null,
     ...(runtime.planMode ? { planMode: runtime.planMode } : {}),
-    ...(run.hostBinding ? { hostBinding: run.hostBinding } : {}),
-  }, { continuation: { command, messageId, continuation } });
+    ...(provider && state.run?.hostBinding ? { hostBinding: state.run.hostBinding } : {}),
+  }, { resume: { ...resume, messageId } });
 }
 
 export async function handleMessageEdit(
@@ -85,7 +95,7 @@ export async function handleMessageEdit(
 interface RunInputOptions {
   edit?: { command: Extract<ConversationCommand, { type: 'message.edit' }>; revised: Extract<NewSessionEvent, { type: 'conversation.revised' }> };
   assignment?: AgentAssignmentStart;
-  continuation?: { command: Extract<ConversationCommand, { type: 'provider.continue' }>; messageId: string; continuation: ProviderContinuation };
+  resume?: ResumeInput & { messageId: string };
   projectRunId?: string;
   requiresPlanner?: boolean;
   dutyReadOnly?: boolean;
@@ -99,14 +109,14 @@ export async function handleRunInput(
   command: RunInput,
   options: RunInputOptions = {},
 ): Promise<CommandReply> {
-  const { edit, assignment, continuation, projectRunId, dutyReadOnly, projectOpinion, projectWorkspaceBindings } = options;
+  const { edit, assignment, resume, projectRunId, dutyReadOnly, projectOpinion, projectWorkspaceBindings } = options;
   const submittedText = command.type === 'message.submit' ? command.text : command.task;
-  const journalCommand = continuation?.command ?? edit?.command ?? command;
+  const journalCommand = resume?.command ?? edit?.command ?? command;
   const manualPlan = command.type === 'message.submit' && command.planMode === 'manual';
   if (manualPlan && !submittedText.trim()) {
     return await port.recordRejection(journalCommand, 'plan_task_empty', 'Describe the work to plan after /plan.');
   }
-  if (!continuation && !submittedText.trim() && (command.type === 'context.focus' || !command.filesystemReferences?.length)) {
+  if (!resume && !submittedText.trim() && (command.type === 'context.focus' || !command.filesystemReferences?.length)) {
     if (command.type === 'context.focus') {
       return await port.recordRejection(
         command,
@@ -150,7 +160,7 @@ export async function handleRunInput(
     return await port.recordRejection(journalCommand, 'plan_tool_unavailable', 'The current agent cannot submit plans.');
   }
   await port.configureMode(before.state.mode);
-  const messageId = continuation?.messageId ?? port.nextId('message');
+  const messageId = resume?.messageId ?? port.nextId('message');
   const runId = projectRunId ?? port.nextId('run');
   const profileId = command.profileId ?? before.state.modelSettings?.profileId ?? port.profileId;
   const reasoningEffortOverride = command.reasoningEffortOverride !== undefined
@@ -159,7 +169,7 @@ export async function handleRunInput(
       ? before.state.modelSettings.reasoningEffortOverride : null;
   // The originating assignment owns the scope, including an explicitly empty list.
   // Recover it by input identity even when an older continuation copied the Session defaults.
-  const original = continuation && before.events.find(event => event.type === 'run.started'
+  const original = resume && before.events.find(event => event.type === 'run.started'
     && event.payload.inputMessageId === messageId && event.payload.runtimeSnapshot?.projectAssignment);
   const assignmentStart = original?.type === 'run.started' ? original.payload : undefined;
   const continuedAssignment = assignmentStart?.runtimeSnapshot;
@@ -168,6 +178,7 @@ export async function handleRunInput(
   const directoryReferences = assignment || projectRunId ? [] : command.filesystemReferences?.filter(reference => reference.kind === 'directory') ?? [];
   const runWorkspaceBindings = appendResourceBindings(assignedBindings ?? before.state.workspaceBindings, directoryReferences);
   const previousRun = before.state.run?.runId;
+  const previousProvider = previousRun ? before.state.runRuntimeSnapshots[previousRun]?.provider : undefined;
   const previousView = previousRun ? before.state.runToolViews[previousRun] ?? before.state.runRuntimeSnapshots[previousRun] : undefined;
   const pluginRun = before.events.findLast(event => event.type === 'run.started'
     && event.payload.runtimeSnapshot.toolSelection?.plugins !== false);
@@ -183,6 +194,8 @@ export async function handleRunInput(
     projectInstructionBindingIds: (assignedBindings ?? before.state.creationWorkspaceBindings).map(binding => binding.workspaceId),
     ...skillScopeInputs(before.events, before.state.creationWorkspaceBindings),
     previousProviderToolAliases: previousView?.providerToolAliases,
+    ...(previousProvider?.continuationKey?.startsWith('model-context:')
+      ? { legacyModelContext: { reasoningEffort: previousProvider.reasoningEffort } } : {}),
     ...legacySkillEntries(pluginView),
     ...(readerSelections.length ? {
       inheritedPluginSelections: readerSelections.flatMap(uri => {
@@ -220,19 +233,27 @@ export async function handleRunInput(
   };
   runtimeSnapshot.instructions = responseStyleForRun(runtimeSnapshot, Boolean(before.state.agentContext),
     options.requiresPlanner, continuedAssignment);
-  const previousProvider = previousRun ? before.state.runRuntimeSnapshots[previousRun]?.provider : undefined;
-  const contextStart = previousProvider && !sameModelContext(previousProvider, runtimeSnapshot.provider)
+  const contextStart = previousProvider && !sameModelContext(previousProvider, runtimeSnapshot.provider, prepared.legacyContinuationKey)
     ? { historyThroughSequence: before.state.revision, previousProfileId: previousProvider.profileId } : undefined;
-  if (continuation && contextStart) {
+  if (resume && contextStart) {
     await port.releaseRun({ sessionId: port.sessionId, runId,
       kernelCatalogSnapshotRef: runtimeSnapshot.kernelCatalogSnapshotRef });
+    if (journalCommand.type === 'run.reassess') {
+      return port.recordRejection(journalCommand, 'run_reassessment_model_changed',
+        'Restore the original model connection to recheck this task or send a new message with the current model.');
+    }
     return port.recordRejection(journalCommand, 'provider_continuation_model_changed', 'The model connection changed. Select a current model to continue.');
   }
-  if ((contextStart || before.state.contextHandoff?.status === 'reading')
-    && !runtimeSnapshot.tools.some(tool => tool.name === 'session.read' && tool.availability === 'callable')) {
+  const handoff = contextStart || before.state.contextHandoff?.status === 'reading';
+  const missingReader = handoff && !runtimeSnapshot.tools.some(tool => tool.name === 'session.read' && tool.availability === 'callable');
+  if (missingReader || (handoff && command.type === 'context.focus')) {
     await port.releaseRun({ sessionId: port.sessionId, runId,
       kernelCatalogSnapshotRef: runtimeSnapshot.kernelCatalogSnapshotRef });
-    return port.recordRejection(journalCommand, 'model_handoff_reader_unavailable', 'The current agent cannot take over without access to session history.');
+    if (missingReader) {
+      return port.recordRejection(journalCommand, 'model_handoff_reader_unavailable', 'The current agent cannot take over without access to session history.');
+    }
+    return port.recordRejection(journalCommand, 'context_focus_handoff_pending',
+      'Send a regular message so the new model can read the conversation history before using /focus.');
   }
   const events = runStartEvents(port, command, options, before, {
     runId, messageId, runtimeSnapshot, reasoningEffortOverride, runWorkspaceBindings, directoryReferences, contextStart,
@@ -269,7 +290,7 @@ export async function handleRunInput(
 function runStartEvents(
   port: Pick<RunInputPort, 'sessionId' | 'nextId'>,
   command: RunInput,
-  { edit, assignment, continuation, projectRunId }: RunInputOptions,
+  { edit, assignment, resume, projectRunId }: RunInputOptions,
   before: LoopSnapshot,
   { runId, messageId, runtimeSnapshot, reasoningEffortOverride, runWorkspaceBindings, directoryReferences, contextStart }: {
     runId: string;
@@ -328,7 +349,7 @@ function runStartEvents(
     ...directoryBindingEvents(port.sessionId, command.commandId, before.state.workspaceBindings, directoryReferences),
   ];
   const events: NewSessionEvent[] = [
-    ...(continuation ? [] : inputEvents),
+    ...(resume ? [] : inputEvents),
     {
       type: 'run.started',
       sessionId: port.sessionId,
@@ -338,11 +359,12 @@ function runStartEvents(
         workspaceBindings: runWorkspaceBindings,
         runtimeSnapshot,
         ...(contextStart ? { contextStart } : {}),
-        ...(continuation ? { continuation: continuation.continuation } : {}),
+        ...(resume?.provider ? { continuation: resume.provider } : {}),
+        ...(resume?.command.type === 'run.reassess' ? { reassessedRunId: resume.command.runId } : {}),
       },
     },
   ];
-  if (focusTask !== null && !contextStart && before.state.contextHandoff?.status !== 'reading') {
+  if (focusTask !== null) {
     events.push({
       type: 'context.compaction.requested',
       sessionId: port.sessionId,

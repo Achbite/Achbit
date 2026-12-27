@@ -69,7 +69,7 @@ async fn transient_or_unrecognized_failures_do_not_invalidate_login() {
 
 fn sign_in(gui: &mut GuiState, id: &str, credential: &Credential) {
     let storage = credential_vault::Storage::for_login(&gui.paths).unwrap();
-    write_credential(gui, id, credential, storage).unwrap();
+    save_login(gui, id, credential, storage).unwrap();
 }
 
 fn fixture() -> (tempfile::TempDir, GuiState, ModelConnection, Credential) {
@@ -140,6 +140,7 @@ async fn a_rejected_subscription_is_recoverable_without_deleting_the_saved_login
 #[tokio::test]
 async fn a_rotated_grant_is_saved_for_the_next_host_and_a_late_failure_cannot_reject_it() {
     let (root, mut gui, bound, previous) = fixture();
+    let binding = subscription_binding(&gui, &bound).unwrap();
     let claims = json!({"https://api.openai.com/auth": {"chatgpt_account_id":"example"}});
     let access = format!(
         "fixture.{}.fixture",
@@ -153,10 +154,12 @@ async fn a_rotated_grant_is_saved_for_the_next_host_and_a_late_failure_cannot_re
     ))
     .await;
     let next = finish_refresh(&mut gui, &bound, &previous, result).unwrap();
+    assert_eq!(subscription_binding(&gui, &bound).unwrap(), binding);
     assert_eq!(next.refresh_token, "test-rotated");
     assert_eq!(next.label, previous.label);
     drop(gui);
     let mut gui = GuiState::open_at(root.path()).unwrap();
+    assert_ne!(subscription_binding(&gui, &bound).unwrap(), binding);
     let late = checked_refresh(refresh_response(
         401,
         json!({"error":{"code":"refresh_token_reused"}}),
@@ -208,7 +211,7 @@ fn sign_in_and_refresh_stay_in_the_checked_store_when_the_preference_changes() {
         initial.save(&gui.paths.directories.data_dir).unwrap();
         let checked = credential_vault::Storage::for_login(&gui.paths).unwrap();
         changed.save(&gui.paths.directories.data_dir).unwrap();
-        write_credential(&mut gui, &bound.id, &previous, checked).unwrap();
+        save_login(&mut gui, &bound.id, &previous, checked).unwrap();
         let claims = json!({"https://api.openai.com/auth":{"chatgpt_account_id":"example"}});
         let token = json!({
             "access_token":format!("fixture.{}.fixture", URL_SAFE_NO_PAD.encode(claims.to_string())),
@@ -274,4 +277,94 @@ async fn browser_callback_uses_the_selected_locale_without_claiming_login_succes
             labels.callback_incomplete
         );
     }
+}
+
+#[test]
+fn signing_in_again_replaces_the_binding_even_when_the_reference_and_label_match() {
+    let (_root, mut gui, bound, previous) = fixture();
+    let before = model_connections::summary(&gui).unwrap()["connections"][0].clone();
+    let replacement = Credential {
+        account_id: "second".into(),
+        refresh_token: "test-new-login".into(),
+        ..previous
+    };
+    sign_in(&mut gui, &bound.id, &replacement);
+    assert_eq!(current_grant(&gui, &bound).unwrap().account_id, "second");
+    let after = model_connections::summary(&gui).unwrap()["connections"][0].clone();
+    assert_eq!(before["credentialRef"], after["credentialRef"]);
+    assert_ne!(before["subscriptionBinding"], after["subscriptionBinding"]);
+    let target = |snapshot: &Value| {
+        Some(LogoutTarget {
+            expected_binding: snapshot["subscriptionBinding"].as_str().unwrap().to_owned(),
+        })
+    };
+    let stale = clear_login(&mut gui, &bound.id, target(&before));
+    assert_eq!(stale.error.as_deref(), Some("subscription_binding_changed"));
+    assert_eq!(current_grant(&gui, &bound).unwrap().account_id, "second");
+    assert!(clear_login(&mut gui, &bound.id, target(&after)).ok);
+    assert!(gui.subscription_logins.is_empty());
+    assert!(model_connections::read_secret(&gui, &bound)
+        .unwrap()
+        .is_none());
+}
+
+fn device_flow(id: &str, connection: &str) -> AuthFlow {
+    AuthFlow {
+        id: id.into(),
+        connection_id: connection.into(),
+        method: "deviceCode".into(),
+        status: "pending".into(),
+        verification_url: None,
+        user_code: None,
+        expires_at: now_ms() + 60_000,
+        error: None,
+    }
+}
+
+#[tokio::test]
+async fn a_late_device_code_cannot_displace_the_newer_login_or_start_polling() {
+    let auth = AuthService::default();
+    let old = device_flow("old", "subscription");
+    let mut new = device_flow("new", "subscription");
+    let early = auth.begin(&old).await;
+    let latest = auth.begin(&new).await;
+    new.user_code = Some("new-code".into());
+    let (tx, rx) = oneshot::channel::<()>();
+    assert!(latest
+        .launch(&new, async move {
+            let _ = rx.await;
+        })
+        .is_ok());
+    let (stale, attempted) = oneshot::channel();
+    assert!(early
+        .launch(&old, async move {
+            let _ = stale.send(());
+        })
+        .is_err());
+    assert!(attempted.await.is_err());
+    {
+        let flows = auth.flows.lock().unwrap();
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows["new"].state.user_code.as_deref(), Some("new-code"));
+    }
+    assert!(!tx.is_closed());
+    auth.cancel_connection("subscription").await;
+    assert!(tx.is_closed());
+}
+
+#[tokio::test]
+async fn abandoned_and_cancelled_starts_do_not_block_or_restart_a_login() {
+    let auth = AuthService::default();
+    let cancelled = device_flow("cancelled", "one");
+    let other = device_flow("other", "two");
+    let first = auth.begin(&cancelled).await;
+    let unrelated = auth.begin(&other).await;
+    auth.cancel_connection("one").await;
+    assert!(first.launch(&cancelled, async {}).is_err());
+    assert!(unrelated.launch(&other, async {}).is_ok());
+
+    drop(auth.begin(&device_flow("failed", "one")).await);
+    let flows = auth.flows.lock().unwrap();
+    assert!(!flows.contains_key("failed"));
+    assert!(flows.contains_key("other"));
 }

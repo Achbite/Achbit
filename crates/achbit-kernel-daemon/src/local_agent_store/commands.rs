@@ -124,6 +124,7 @@ pub(super) fn validate_command(command: &Value) -> Result<(), LocalAgentStoreErr
         "context.focus",
         "message.feedback.set",
         "run.cancel",
+        "run.reassess",
         "provider.continue",
         "tool.cancel",
         "run.host.rebind",
@@ -168,7 +169,7 @@ pub(super) fn validate_command(command: &Value) -> Result<(), LocalAgentStoreErr
         )?;
         validate_workspace_bindings(&command["workspaceBindings"])?;
     }
-    if command_type == "provider.continue" {
+    if matches!(command_type, "provider.continue" | "run.reassess") {
         exact_object(
             command,
             &["schemaVersion", "type", "commandId", "sessionId", "runId"],

@@ -21,7 +21,9 @@ export function resizeComposerTextarea(textarea: HTMLTextAreaElement): void {
   if (!probe) {
     probe = textarea.ownerDocument.createElement('textarea');
     probe.inert = true;
-    probe.style.cssText = 'position:absolute;inset:0 auto auto 0;visibility:hidden;pointer-events:none;height:auto;overflow:hidden';
+    // Use the same CSS resting height as the live field, not its native rows
+    // or a height previously assigned to the draft.
+    probe.style.cssText = 'position:absolute;inset:0 auto auto 0;visibility:hidden;pointer-events:none;overflow:hidden';
     sizeProbes.set(textarea, probe);
   }
   probe.rows = textarea.rows;
@@ -96,7 +98,12 @@ export function observeConversationComposerBoundary(shell: HTMLElement, viewport
       for (const row of shell.children) {
         if (row === dock && !dock.childElementCount) continue;
         if (clearance && row.classList.contains('local-agent__composer-content')
-          && !row.querySelector('.local-agent__shell-wait, [data-agent-review="inline"]')) continue;
+          && !row.querySelector('.local-agent__shell-wait, [data-agent-review="inline"]')) {
+          // Measure the editor's flow footprint, excluding the animated rise.
+          // Selection still uses the visible edge, including during the transition.
+          clearance += Number.parseFloat(getComputedStyle(row).marginBlockStart) || 0;
+          continue;
+        }
         const { position } = getComputedStyle(row);
         if (position === 'absolute' || position === 'fixed') continue;
         const rect = row.getBoundingClientRect();
@@ -104,7 +111,7 @@ export function observeConversationComposerBoundary(shell: HTMLElement, viewport
       }
       if (readingBehindEditor) editorOverlap = bottom + overlap - box.top;
     }
-    setInset('--reading-clearance', Math.ceil(clearance));
+    setInset('--reading-clearance', Math.round(clearance));
     setInset('--selection-scroll-inset', editorOverlap);
     const value = `${overlap}px`;
     if (viewport.style.getPropertyValue(property) !== value) viewport.style.setProperty(property, value);

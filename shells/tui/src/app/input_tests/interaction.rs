@@ -428,6 +428,21 @@ fn transcript_keeps_decisions_once_in_their_recorded_position() {
 }
 
 #[test]
+fn interrupted_approval_returns_a_stop_action_at_eof_even_before_run_waiting() {
+    let mut app = test_app();
+    let mut projection = crate::conversation_input::fixtures::approval_projection(&["one"]);
+    projection.run.as_mut().unwrap().status = "running".into();
+    app.projection = Some(projection.clone());
+    assert!(app.is_run_pending());
+    projection.run.as_mut().unwrap().approval_recovery =
+        Some(achbit_kernel_client::ApprovalRecovery::Stop);
+    app.projection = Some(projection);
+    assert!(!app.is_run_pending());
+    assert!(crate::renderer::working_indicator(&app, 0).is_none());
+    assert!(app.action_required().unwrap().contains("/cancel"));
+}
+
+#[test]
 fn spinner_follows_shared_status_and_stops_on_waiting_or_disconnect() {
     use crate::renderer::working_indicator;
     let mut app = test_app();

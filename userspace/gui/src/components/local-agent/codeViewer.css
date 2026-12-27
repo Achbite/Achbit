@@ -10,6 +10,16 @@
   .tok-strikethrough { text-decoration: line-through; }
 }
 
+/* Both ways of reading a change use the same token colors. */
+.change-hint-line, .conversation-diff-editor {
+  .tok-keyword, .tok-operator, .tok-invalid { color: var(--ac-danger); }
+  .tok-typeName, .tok-variableName { color: var(--ac-warning); }
+  .tok-string, .tok-regexp { color: light-dark(var(--ac-accent-blue-dark-contrast), var(--ac-accent-blue-dark)); }
+  .tok-number, .tok-bool, .tok-atom { color: light-dark(var(--ac-accent-blue-light), var(--ac-accent-blue-dark)); }
+  .tok-comment, .tok-meta { color: var(--ac-muted); }
+  .tok-propertyName, .tok-variableName.tok-definition { color: light-dark(var(--ac-accent-purple-light), var(--ac-accent-purple-dark)); }
+}
+
 .reader-diff { container: diff / inline-size; }
 .reader-diff__toolbar {
   display: flex;
@@ -47,15 +57,27 @@
   .cm-mergeView .cm-mergeViewEditor { min-width: 0; }
   .cm-editor .cm-content { padding-top: 0; }
   .cm-editor .cm-lineNumbers .cm-gutterElement { min-width: 4ch; padding-inline: 6px; font-variant-numeric: tabular-nums; }
-  .cm-editor .cm-changeGutter { width: 3px; padding: 0; }
+  .cm-editor .cm-changeGutter { width: 4px; padding: 0; }
   .cm-editor.cm-merge-b .cm-changedLineGutter { background: var(--ac-success); }
   .cm-editor.cm-merge-a .cm-changedLineGutter, .cm-editor .cm-deletedLineGutter { background: var(--ac-danger); }
   .cm-editor .cm-line, .cm-editor div.cm-deletedLine { position: relative; padding-inline: 24px 8px; }
   .cm-editor .cm-deletedChunk { padding: 0; }
+  .cm-editor.cm-diff-created .cm-deletedChunk { display: none; }
+  .cm-editor.cm-diff-created .cm-deletedLineGutter,
+  .cm-editor:is(.cm-diff-created.cm-merge-a, .cm-diff-removed.cm-merge-b)
+    :is(.cm-line, .cm-lineNumbers, .cm-changedLineGutter) { visibility: hidden; }
   .cm-editor.cm-merge-b .cm-changedLine { background: var(--diff-added); }
   .cm-editor.cm-merge-a .cm-changedLine, .cm-editor .cm-deletedChunk { background: var(--diff-removed); }
-  .cm-editor.cm-merge-b .cm-changedText { background: var(--diff-added-text); }
-  .cm-editor.cm-merge-a .cm-changedText, .cm-editor .cm-deletedChunk .cm-deletedText { background: var(--diff-removed-text); }
+  /* A whole new or removed line already has a fill. Reserve the stronger
+     color for the differing fragment of a replacement, not every token. */
+  .cm-editor:is(.cm-merge-a, .cm-merge-b) .cm-changedText,
+  .cm-editor.cm-merge-b .cm-deletedChunk .cm-deletedText {
+    background: transparent;
+    border-radius: 3px;
+  }
+  .cm-editor.cm-merge-b .cm-diff-partial .cm-changedText { background: var(--diff-added-text); }
+  .cm-editor.cm-merge-a .cm-diff-partial .cm-changedText,
+  .cm-editor.cm-merge-b .cm-deletedChunk .cm-diff-partial .cm-deletedText { background: var(--diff-removed-text); }
   /* Keep the signs outside selectable text, one per logical line, including wrapped deletions. */
   .cm-changedLine::before, div.cm-deletedLine::before {
     position: absolute;
@@ -72,7 +94,9 @@
     outline-offset: -1px;
   }
   .cm-editor .cm-collapsedLines {
-    padding: 3px 9px;
+    margin-inline: 6px;
+    padding: 5px 10px;
+    border-radius: 7px;
     background: var(--diff-fold);
     color: var(--diff-fold-label);
     font: var(--ac-font-caption)/1.55 var(--ac-font-ui);

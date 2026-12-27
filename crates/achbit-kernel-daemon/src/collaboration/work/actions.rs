@@ -130,6 +130,7 @@ pub(in crate::collaboration) fn task_action(
             id(&task_data, "id")?,
             &enabled_member(db, project_id, assigned_member_id)?,
         )?;
+        workflow::prepare_retry(db, project_id, &task_data, &mut new)?;
         if let Some(actor) = requesting_actor {
             new["supervisedRetryBy"] = actor["id"].clone();
             new["retryTicket"] = new["id"].clone();

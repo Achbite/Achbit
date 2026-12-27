@@ -480,7 +480,12 @@ fn host_proxy_path_allowed(method: &str, path: &str) -> bool {
     if method == Method::OPTIONS.as_str() {
         return true;
     }
-    if method == "POST" && path == "/api/conversation/storage/maintenance" {
+    if method == "POST"
+        && matches!(
+            path,
+            "/api/conversation/storage/maintenance" | "/api/host/plugins/github/link"
+        )
+    {
         return true;
     }
     let segments = path
@@ -648,6 +653,15 @@ mod tests {
         ));
     }
 
+    fn assert_exact_route(method: &str, other: &str, path: &str) {
+        assert!(host_proxy_path_allowed(method, path), "{method} {path}");
+        assert!(!host_proxy_path_allowed(other, path), "{other} {path}");
+        assert!(
+            !host_proxy_path_allowed(method, &format!("{path}/extra")),
+            "{path}"
+        );
+    }
+
     #[test]
     fn desktop_market_catalog_has_one_read_only_route() {
         let path = "/api/host/plugins/v2/market/catalog";
@@ -662,12 +676,19 @@ mod tests {
 
     #[test]
     fn plugin_installation_has_one_explicit_host_proxy_route() {
-        assert!(host_proxy_path_allowed("POST", "/api/host/plugins/install"));
-        assert!(!host_proxy_path_allowed("GET", "/api/host/plugins/install"));
-        assert!(!host_proxy_path_allowed(
-            "POST",
-            "/api/host/plugins/install/extra"
-        ));
+        assert_exact_route("POST", "GET", "/api/host/plugins/install");
+    }
+
+    #[test]
+    fn github_account_link_exposes_only_the_exact_post_route() {
+        let path = "/api/host/plugins/github/link";
+        assert_exact_route("POST", "GET", path);
+        for method in ["DELETE", "PATCH", "PUT"] {
+            assert!(!host_proxy_path_allowed(method, path));
+        }
+        for other in [format!("{path}/"), path.replace("/github", "//github")] {
+            assert!(!host_proxy_path_allowed("POST", &other));
+        }
     }
 
     #[tokio::test]
@@ -728,33 +749,18 @@ mod tests {
 
     #[test]
     fn host_proxy_exposes_only_the_exact_plugin_catalog_get_route() {
-        assert!(host_proxy_path_allowed("GET", "/api/conversation/plugins"));
-        assert!(!host_proxy_path_allowed(
-            "POST",
-            "/api/conversation/plugins"
-        ));
-        assert!(!host_proxy_path_allowed(
-            "GET",
-            "/api/conversation/plugins/extra"
-        ));
+        assert_exact_route("GET", "POST", "/api/conversation/plugins");
     }
 
     #[test]
     fn host_proxy_exposes_service_status_to_the_plugins_page() {
-        assert!(host_proxy_path_allowed("GET", "/api/plugin-services"));
-        assert!(!host_proxy_path_allowed("POST", "/api/plugin-services"));
-        assert!(!host_proxy_path_allowed(
-            "GET",
-            "/api/plugin-services/extra"
-        ));
+        assert_exact_route("GET", "POST", "/api/plugin-services");
     }
 
     #[test]
     fn host_proxy_exposes_live_notifications_only_as_get() {
         for path in ["/api/conversation/events", "/api/plugin-services/events"] {
-            assert!(host_proxy_path_allowed("GET", path), "{path}");
-            assert!(!host_proxy_path_allowed("POST", path), "{path}");
-            assert!(!host_proxy_path_allowed("GET", &format!("{path}/extra")));
+            assert_exact_route("GET", "POST", path);
         }
     }
 

@@ -109,6 +109,38 @@ impl PinnedProcess {
         Ok(Self { process, job })
     }
 
+    pub(super) fn generation(&self) -> io::Result<String> {
+        use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetProcessTimes};
+        let mut creation = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        if unsafe {
+            GetProcessTimes(
+                self.process.as_raw_handle(),
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(format!(
+            "windows:{}:{}",
+            creation.dwHighDateTime, creation.dwLowDateTime
+        ))
+    }
+
+    pub(super) fn has_exited(&self) -> io::Result<bool> {
+        match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
     pub(super) fn terminate_tree(&self, deadline: Instant) -> io::Result<()> {
         let process = self.process.as_raw_handle();
         if let Some(job) = &self.job {
@@ -186,8 +218,10 @@ mod tests {
         })
         .is_err());
         let host = PinnedProcess::open(&identity).unwrap();
+        assert!(!host.has_exited().unwrap());
         host.terminate_tree(Instant::now() + Duration::from_secs(5))
             .unwrap();
+        assert!(host.has_exited().unwrap());
         assert!(child.wait().unwrap().code().is_some());
     }
 }

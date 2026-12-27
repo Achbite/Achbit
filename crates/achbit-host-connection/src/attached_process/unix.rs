@@ -20,6 +20,14 @@ impl PinnedProcess {
         Ok(Self(Process::open(identity.pid as i32)?))
     }
 
+    pub(super) fn generation(&self) -> io::Result<String> {
+        self.0.generation()
+    }
+
+    pub(super) fn has_exited(&self) -> io::Result<bool> {
+        self.0.has_exited()
+    }
+
     pub(super) fn terminate_tree(&self, deadline: Instant) -> io::Result<()> {
         terminate(&self.0, deadline)
     }

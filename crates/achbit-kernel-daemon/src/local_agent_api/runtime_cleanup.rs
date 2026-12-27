@@ -19,12 +19,7 @@ impl LocalAgentRuntime {
         let _transition = self.runtime_transition().map_err(|message| {
             RunPreparationError::new("runtime_transition_lock_failed", message)
         })?;
-        let mut prepared_runs = self.prepared_runs.lock().map_err(|_| {
-            RunPreparationError::new(
-                "prepared_run_registry_lock_failed",
-                "Prepared run registry lock poisoned.",
-            )
-        })?;
+        let mut prepared_runs = self.lock_prepared_runs()?;
         let views = prepared_runs.get_mut(&key).ok_or_else(|| {
             RunPreparationError::new(
                 "prepared_run_missing",
@@ -111,12 +106,7 @@ impl LocalAgentRuntime {
         let _transition = self.runtime_transition().map_err(|message| {
             RunPreparationError::new("runtime_transition_lock_failed", message)
         })?;
-        let mut prepared_runs = self.prepared_runs.lock().map_err(|_| {
-            RunPreparationError::new(
-                "prepared_run_registry_lock_failed",
-                "Prepared run registry lock poisoned.",
-            )
-        })?;
+        let mut prepared_runs = self.lock_prepared_runs()?;
         if let Some(prepared) = prepared_runs.get(&key) {
             if !prepared.iter().any(|view| {
                 view.kernel_catalog_snapshot_ref == request.kernel_catalog_snapshot_ref()

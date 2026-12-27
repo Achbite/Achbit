@@ -197,6 +197,42 @@ impl LocalAgentKernel {
         }
     }
 
+    /// Read the startup identity under the generation lock, then release the
+    /// lock before consulting durable stop and resource evidence on demand.
+    pub(crate) fn previous_approval_state(
+        &self,
+        session_id: String,
+        run_id: String,
+        snapshot_ref: String,
+        check_evidence: bool,
+    ) -> Result<&'static str, LocalAgentKernelError> {
+        let key = RunCatalogKey {
+            session_id,
+            run_id,
+            snapshot_ref,
+        };
+        {
+            let state = self.lock_generations()?;
+            if state.previous_owner_bindings.get(&key) != Some(&false)
+                || state.run_bindings.contains_key(&key)
+                || state.released_run_bindings.contains_key(&key)
+            {
+                return Ok("missing");
+            }
+        }
+        if self
+            .journal
+            .has_stop_or_finish(&key.session_id, &key.run_id)?
+            || check_evidence
+                && !self
+                    .missing_cleanup(&key.session_id, &key.run_id)?
+                    .is_empty()
+        {
+            return Ok("blocked");
+        }
+        Ok("previous")
+    }
+
     pub(crate) fn release_catalog(
         &self,
         request: ReleaseToolCatalogRequest,

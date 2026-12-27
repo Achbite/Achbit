@@ -1,6 +1,12 @@
 // Local document fixtures. No Host bridge, real resources, or external URLs.
 const doc = (style: string, body: string, script = '') => `<!doctype html><meta charset="utf-8"><style>html,body{margin:0}*{box-sizing:border-box}${style}</style>${body}<script>${script}</script>`;
 export const boundaryDocuments: Record<string, string> = {
+  adaptive: doc(':root{color-scheme:light dark}', '<p>自适应 · Adaptive canvas</p>'),
+  plain: '<p>随窗口变化 · Plain text</p>',
+  branded: doc('body{background:#fff6e2;color:#172746}strong{color:#1d54c4}',
+    '<p>作者配色 · <strong>Coast Studio</strong></p>'),
+  paper: doc(':root{color-scheme:only light;background:#fff6e2;color:#172746}strong{color:#1d54c4}',
+    '<p>固定底色 · <strong>Coast Studio</strong></p>'),
   hitTest: doc('html,body{width:100%;height:100%;overflow:hidden}button,#cover{position:absolute;left:4px;top:4px;width:90px;height:36px} @media(min-width:500px){#cover{display:none}}',
     '<button><span>Try</span></button><button disabled style="left:120px">Disabled</button><button hidden>Hidden</button><div id="cover"></div><input style="position:absolute;top:110vh">'),
   many: doc('', '<button>Test</button>'.repeat(200)),

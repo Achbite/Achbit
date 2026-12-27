@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { findReactElement, loadGuiModule, loadGuiModules } from './gui-projection-contract.mjs';
 
 // Display names must not become resource identities, including duplicate basenames.
-test('file links show basenames while titles and Reader navigation retain exact paths', async t => {
+test('file links keep exact accessible paths and Reader navigation without competing native tooltips', async t => {
   const [{ FileChanges }, { FileReadPreview }, { ToolActivityGroup }, { ConversationSessionScope }, { ConversationVirtualRow }, { READER_OPEN_EVENT }] = await loadGuiModules(t, [
     '/src/components/local-agent/FileChanges.tsx', '/src/components/local-agent/FileReadPreview.tsx',
     '/src/components/local-agent/ToolActivityDetails.tsx', '/src/components/local-agent/ConversationSessionScope.tsx',
@@ -54,7 +54,8 @@ test('file links show basenames while titles and Reader navigation retain exact 
     if (compact) assert.doesNotMatch(capture(FileChanges, { activities, compact }).html, /class="conversation-change-file"/, 'closed compact panel mounts no file links');
     const displayed = compact ? capture(FileChanges, { activities, compact }, true).tree : list;
     paths.forEach((path, index) => {
-      const link = findReactElement(displayed, node => node.type === 'button' && node.props.title === path);
+      const link = findReactElement(displayed, node => node.type === 'button' && node.props['aria-description'] === path);
+      assert.equal(link.props.title, undefined);
       const label = Children.toArray(link.props.children)[0].props.children;
       if (compact) assert.equal(label, names[index]);
       else {
@@ -74,20 +75,23 @@ test('file links show basenames while titles and Reader navigation retain exact 
     const inline = capture(FileChanges, { activities: [item], inlineDiff: true }).tree;
     const entry = Children.toArray(inline.props.children).find(isValidElement);
     const link = findReactElement(capture(entry.type, entry.props).tree, node => node.type === 'button');
-    assert.equal(link.props.title, paths[index]);
+    assert.equal(link.props['aria-description'], paths[index]);
+    assert.equal(link.props.title, undefined);
     assert.equal(Children.toArray(link.props.children)[0].props.children, names[index]);
     link.props.onClick();
     if (index === 2) assert.equal(requests.at(-1).target.file.path, paths[index]);
     else assert.deepEqual(requests.at(-1), { sessionId, target: { kind: 'workspace', workspaceId: `workspace:${index}`, logicalPath: paths[index] } });
     const group = capture(ToolActivityGroup, { activities: [item], language: 'en-US', onExpand() {}, onOpenWorkspaceResource() {} }, true).tree;
     const toolEntry = findReactElement(group, node => node.props.activity === item);
-    const heading = findReactElement(capture(toolEntry.type, toolEntry.props).tree, node => node.type === 'button' && node.props.title === paths[index]);
+    const heading = findReactElement(capture(toolEntry.type, toolEntry.props).tree, node => node.type === 'button' && node.props['aria-description'] === paths[index]);
+    assert.equal(heading.props.title, undefined);
     assert.match(renderToStaticMarkup(heading), new RegExp(`<span>${names[index]}</span>`));
     heading.props.onClick();
     assert.equal(requests.at(-1).target.kind, index === 2 ? 'diff' : 'workspace');
   });
   const read = findReactElement(capture(FileReadPreview, { sessionId, workspaceId: 'workspace:read', path: paths[0], language: 'en-US' }).tree, node => node.type === 'button');
-  assert.equal(read.props.title, paths[0]);
+  assert.equal(read.props['aria-description'], paths[0]);
+  assert.equal(read.props.title, undefined);
   assert.equal(Children.toArray(read.props.children)[0].props.children, names[0]);
   read.props.onClick();
   assert.deepEqual(requests.at(-1), { sessionId, target: { kind: 'workspace', workspaceId: 'workspace:read', logicalPath: paths[0] } });
@@ -113,6 +117,50 @@ test('inline diff keeps only nearby changes, correct line numbers and complete c
   assert.equal(longLine.truncated, true);
   assert.ok(longLine.hunks[0].lines[0].length <= 16_000);
   assert.deepEqual(calculateChangePreview(lines.join(''), lines.join('')).hunks, []);
+});
+
+test('hover compares the recorded sides with one line of context and marks only replacements', async t => {
+  const { calculateChangePreview } = await loadGuiModule(t, '/src/components/local-agent/fileChangeLineCounts.ts');
+  const prefix = 'body {}\n'.repeat(100) + '.panel,\n';
+  const suffix = '  color: inherit;\n}\n';
+  const before = prefix + '.old,\n.extra {\n' + suffix;
+  const after = prefix + '.new {\n' + suffix;
+  const { counts, hunks, truncated } = calculateChangePreview(before, after, 'hover');
+  assert.deepEqual(counts, { added: 1, removed: 2 });
+  assert.equal(truncated, false);
+  assert.equal(hunks.length, 1);
+  const [hunk] = hunks;
+  assert.deepEqual([hunk.oldStart, hunk.newStart], [101, 101]);
+  assert.deepEqual(hunk.lines, [' .panel,', '-.old,', '-.extra {', '+.new {', '   color: inherit;']);
+  const marked = hunk.lines.map((line, i) => hunk.marks[i].map(([a,b]) => line.slice(a+1,b+1)).join(''));
+  assert.equal(marked[0] + marked[4], '');
+  assert.ok(marked[1].includes('old') && marked[2].includes('extra'));
+  assert.equal(marked[3], 'new');
+  const merged = calculateChangePreview('.path, .model-menu,\n.context-popover {\n', '.path, .model-context-popover {\n', 'hover').hunks[0];
+  const fragments = merged.lines.map((line, i) => merged.marks[i].map(([start, end]) => line.slice(start+1, end+1)).join(''));
+  assert.ok(fragments[0].includes('model-menu') && fragments[1].includes('context-popover'));
+  assert.equal(fragments[2], 'model-context-popover');
+  const creation = calculateChangePreview(null, 'const n = 1;\n'.repeat(100), 'hover');
+  assert.deepEqual(creation.counts, { added: 100, removed: 0 });
+  assert.equal(creation.hunks[0].lines.length, 80);
+  assert.ok(creation.truncated && creation.hunks[0].marks.every(ranges => !ranges.length));
+
+  // A replacement and whole added lines can share one change block.
+  const short = 'size: 12px;\n', extended = 'size: 16px;\n\nextra();\n';
+  for (const [a, b, expected] of [[short, extended, ['12px', '16px', '', '']], [extended, short, ['16px', '', '', '12px']]]) {
+    const mixed = calculateChangePreview(a, b, 'hover').hunks[0];
+    const changes = mixed.lines.map((line, i) => mixed.marks[i].map(([x, y]) => line.slice(x + 1, y + 1)).join(''));
+    assert.deepEqual(changes, expected);
+  }
+});
+
+test('closing a preview during its first read cancels the remaining receipt', async t => {
+  const { readRoundChange } = await loadGuiModule(t, '/src/components/local-agent/fileChangeSummary.ts');
+  const controller = new AbortController(), reads = [];
+  const file = { path: 'a', changes: ['first','last'].map(recordId => ({recordId, index:0, change:{workspaceId:'w'}})) };
+  const read = async (_, record) => { reads.push(record); controller.abort(); return {workspaceId:'w', path:'a'}; };
+  await assert.rejects(readRoundChange(read, 'session:preview', file, controller.signal), { name: 'AbortError' });
+  assert.deepEqual(reads, ['first']);
 });
 
 test('nested tool disclosures stay anchored through loading and collapse without entering the ordered reading rows', async t => {

@@ -5,7 +5,7 @@ use achbit_kernel_client::{
     is_terminal_run_status, ActivityProjection, ExecutionPlanStep, PlanOperation,
     ProjectionMessage, SessionProjection, SessionTimelineItem, TodoListProjection,
 };
-use decisions::{render_approval, render_interaction};
+use decisions::{render_approval, render_interaction, ApprovalAction};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use tools::{render_live_tool_output, render_tool_activity};
@@ -370,9 +370,9 @@ impl CliRenderState {
         projection: &SessionProjection,
     ) -> io::Result<()> {
         self.render_human_decisions(out, projection)?;
-        if projection.human_approvals().next().is_none() {
+        if !crate::approval_action_required(projection) {
             for approval in projection.current_approvals() {
-                render_approval(out, approval, None)?;
+                render_approval(out, approval, ApprovalAction::Reviewing)?;
             }
         }
         out.flush()
@@ -384,6 +384,25 @@ impl CliRenderState {
         projection: &SessionProjection,
     ) -> io::Result<()> {
         self.finish_text(out)?;
+        if let Some(recovery) = projection.approval_recovery() {
+            for approval in projection.current_approvals() {
+                render_approval(out, approval, ApprovalAction::History)?;
+            }
+            let language = crate::language();
+            // A bare /cancel in the parent chat would cancel the parent, not the displayed child.
+            if let (Some(_), Some(run)) = (&projection.agent_context, &projection.run) {
+                let reason = crate::terminal_approval::recovery_reason(language, recovery);
+                writeln!(
+                    out,
+                    "{reason}\nachbit-cli --session {} cancel {}",
+                    projection.session_id, run.run_id
+                )?;
+            } else {
+                let hint = crate::terminal_approval::recovery_hint(language, recovery);
+                writeln!(out, "{hint}")?;
+            }
+            return out.flush();
+        }
         if let Some(plan) = projection.pending_plan.as_ref() {
             let key = (plan.plan_id.clone(), plan.revision);
             if !self.plans.contains_key(&key) {
@@ -436,7 +455,7 @@ impl CliRenderState {
         let multiple = projection.human_approvals().nth(1).is_some();
         for approval in projection.human_approvals() {
             let prefix = crate::conversation_input::approval_reply_prefix(approval, multiple);
-            render_approval(out, approval, Some(&prefix))?;
+            render_approval(out, approval, ApprovalAction::Reply(&prefix))?;
         }
         out.flush()
     }

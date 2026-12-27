@@ -10,7 +10,7 @@ export function previewToolbarState(root, shown) {
 }
 
 /** Shipped conversation and Reader; fixture transport archives HTML and captures the real PNG. */
-export async function checkPreviewDesign({navigate, evaluate, cmd, until, frame, frameContent, click, key, record}) {
+export async function checkPreviewDesign({navigate, evaluate, cmd, until, frame, frameContent, moveTo, click, key, record}) {
   const card = '.interactive-preview--inline', sidebar = '.reader-pane:not([hidden]) .interactive-preview--reader';
   const part = (id, root=card) => `${root} [data-ui-part="${id}"]`;
   const child = (expr,root=card) => frameContent(`${root} iframe`,expr);
@@ -42,6 +42,8 @@ export async function checkPreviewDesign({navigate, evaluate, cmd, until, frame,
       await cmd('Input.dispatchMouseEvent', { type: 'mouseWheel', deltaX: 0, ...scroll });
       await frame();
     }
+    // Switching back from source can leave the pointer outside the hover toolbar.
+    await moveTo(trigger);
     await stableHit(trigger);
     await click(trigger);
     await until(`document.querySelector('${trigger}').getAttribute('aria-expanded')==='true'`);

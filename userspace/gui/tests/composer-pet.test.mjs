@@ -239,12 +239,15 @@ test('pet lists only navigable live chats, prioritizes decisions and keeps dupli
   assert.deepEqual(first.sessions.map(s => s.id), ['decision', 'session:111111', 'session:222222', 'cleanup']);
   assert.deepEqual(first.sessions.map(s => s.heading), ['等待授权', '运行中', undefined, '正在释放资源']);
   assert.deepEqual(first.sessions.map(s => s.label), ['Review', 'First chat · A & B #111111', 'First chat · A & B #222222', 'Closing']);
+  assert.equal(first.sessions[0].cardTitle, 'Review');
+  assert.ok(first.sessions.slice(1).every(row => !('cardTitle' in row)));
   assert.ok(sameActivity(first, petActivity(catalog, { ...statuses, decision: { ...statuses.decision, revision: 36 } }, 'zh-CN')));
   const next = petActivity(catalog, { ...statuses, decision: { run: null } }, 'en-US');
   assert.equal(next.baseline, 'working');
   assert.equal(sameActivity(first, next), false);
   assert.equal(next.sessions[0].heading, 'Running');
   assert.equal(next.sessions[0].label, 'First chat · A & B #111111');
+  assert.equal(next.sessions[0].cardTitle, 'First chat · A & B #111111');
   for (const status of ['completed', 'failed', 'cancelled', 'indeterminate', 'releaseFailed']) {
     assert.deepEqual(petActivity(catalog, { decision: { run: { status } } }, 'zh-CN'), { baseline: 'rest', sessions: [] });
   }
@@ -259,12 +262,30 @@ test('desktop activity shortens wide titles and adds project context only for am
   const catalog = { projects: [{ id: 'a', title: 'Notes' }, { id: 'b', title: 'Editor' }], sessions };
   const running = { run: { status: 'running' } };
   const one = petActivity(catalog, { first: running }, 'zh-CN');
-  assert.deepEqual(one.sessions, [{ id: 'first', heading: '运行中', label: 'Editor 查看已归档文档…' }]);
+  assert.deepEqual(one.sessions, [{ id: 'first', heading: '运行中', label: 'Editor 查看已归档文档…', cardTitle: 'Editor 查看已归档文档的布局' }]);
   assert.ok(sameActivity(one, petActivity({ ...catalog, projects: [] }, { first: running }, 'zh-CN')));
   const both = petActivity(catalog, { first: running, other: running }, 'zh-CN');
   assert.deepEqual(both.sessions.map(row => row.id), ['first', 'other']);
   assert.match(both.sessions[0].label, /… · Notes$/);
   assert.match(both.sessions[1].label, /… · Editor$/);
+  assert.equal(both.sessions[0].cardTitle, 'Editor 查看已归档文档的布局 · Notes');
+  assert.ok(!('cardTitle' in both.sessions[1]));
+});
+
+test('a rename beyond the menu budget refreshes only the pinned title, keeping it on one line', async t => {
+  const [{ petActivity }, { createDesktopPetPublisher }] = await loadGuiModules(t, [
+    '/src/ui-plugins/composer-pet/activity.ts', '/src/ui-plugins/composer-pet/desktopPublisher.ts',
+  ]);
+  const sent = [];
+  const publish = createDesktopPetPublisher(assert.ifError, async next => { sent.push(next.sessions[0]); });
+  const pet = { id: 'ahuang', size: 100, language: 'zh-CN', choices: [] };
+  for (const end of ['布局', '样式', '样式']) {
+    const catalog = { projects: [], sessions: [{ id: 's', title: `  检查桌面会话状态栏中英文\n\0 ${end} 👩‍💻  ` }] };
+    await publish({ ...pet, ...petActivity(catalog, { s: { run: { status: 'running' } } }, 'zh-CN') });
+  }
+  assert.deepEqual(sent.map(row => row.cardTitle), ['检查桌面会话状态栏中英文 布局 👩‍💻', '检查桌面会话状态栏中英文 样式 👩‍💻']);
+  assert.equal(sent[0].label, sent[1].label);
+  assert.match(sent[0].label, /…$/);
 });
 
 test('pet activity groups interleaved statuses, and a changed heading alone refreshes the menu', async t => {

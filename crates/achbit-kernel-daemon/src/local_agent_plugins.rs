@@ -14,6 +14,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const MAX_SKILL_BYTES: u64 = 512 * 1024;
+const MAX_SELECTION_LABEL_CHARS: usize = 160;
+
+pub(crate) fn valid_selection_label(label: &str) -> bool {
+    !label.trim().is_empty()
+        && label.chars().count() <= MAX_SELECTION_LABEL_CHARS
+        && !label.chars().any(char::is_control)
+}
 
 /// Project Skill directories inside one workspace directory, lowest precedence first.
 /// Prefer the project's Agent Skill convention over the product fallback.
@@ -855,8 +862,7 @@ pub(crate) fn resolve_with_history(
     let mut stale_skills = HashSet::new();
     for (index, selection) in selections.iter().enumerate() {
         if !valid_identifier(&selection.selection_id)
-            || selection.label.trim().is_empty()
-            || selection.label.len() > 160
+            || !valid_selection_label(&selection.label)
             || !selection_ids.insert(selection.selection_id.clone())
             || !uris.insert(selection.uri.clone())
         {
@@ -1387,7 +1393,7 @@ fn skill_catalog_entries(
         };
         if !mount.enabled {
             if !mount.path.trim().is_empty() {
-                if let Ok(path) = fs::canonicalize(mount.path.trim()) {
+                if let Ok(path) = fs::canonicalize(&mount.path) {
                     claims.disabled.push(path);
                 }
             }
@@ -1403,7 +1409,7 @@ fn skill_catalog_entries(
                     mount.id
                 ));
             }
-            let root = fs::canonicalize(mount.path.trim())
+            let root = fs::canonicalize(&mount.path)
                 .map_err(|error| format!("Skill mount {} unavailable: {error}", mount.path))?;
             let mut mounted_files = Vec::new();
             collect_skill_files(&root, &mut mounted_files)?;
@@ -1486,6 +1492,11 @@ fn skill_catalog_entries(
     Ok((entries, claims))
 }
 
+fn skill_name(raw: &str) -> Option<&str> {
+    let name = raw.trim();
+    (!name.is_empty() && !name.chars().any(char::is_control)).then_some(name)
+}
+
 fn project_skill_source(
     path: &Path,
     slug: &str,
@@ -1497,7 +1508,7 @@ fn project_skill_source(
     Ok(PluginSource {
         public: PublicPluginCatalogItem {
             uri: format!("plugin://{slug}@{PROJECT_SKILL_SCOPE}"),
-            display_name: truncate_utf8(name, 160),
+            display_name: name.chars().take(MAX_SELECTION_LABEL_CHARS).collect(),
             short_description: truncate_utf8(description, 240),
             icon_ref: None,
             management: None,
@@ -1536,7 +1547,11 @@ fn skill_plugin(locator: &SkillLocator) -> Result<PluginSource, String> {
     let manual_only = declared.manual_only;
     let (name, description) =
         achbit_host_connection::plugin_artifact::skill_labels(path, &instructions, declared);
-    let display_name = truncate_utf8(&name, 160);
+    let display_name = skill_name(&name)
+        .ok_or_else(|| format!("Invalid Skill name in {}", path.display()))?
+        .chars()
+        .take(MAX_SELECTION_LABEL_CHARS)
+        .collect::<String>();
     let short_description = truncate_utf8(&description, 240);
     let capability_summary = if locator.public.uri.ends_with("@builtin") {
         bundled_skills()

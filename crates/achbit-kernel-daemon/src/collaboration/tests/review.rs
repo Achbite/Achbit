@@ -234,7 +234,7 @@ fn legacy_continuations_and_saved_references_cannot_turn_a_project_input_into_a_
 
 #[test]
 fn review_wake_only_inherits_a_shared_original_request_for_plan_opinions() {
-    for source in ["same", "different", "missing"] {
+    for source in ["same", "different", "missing", "resumed", "unrelated"] {
         let st = Store::new();
         st.save("manager", "native", None, Some("a"));
         st.save("worker", "native", Some("manager"), Some("b"));
@@ -268,7 +268,7 @@ fn review_wake_only_inherits_a_shared_original_request_for_plan_opinions() {
         second["requestId"] = json!("second");
         second["title"] = json!("Verify B");
         let two = match source {
-            "same" => st.cmd(second, true).unwrap(),
+            "same" | "resumed" | "unrelated" => st.cmd(second, true).unwrap(),
             "different" => {
                 st.cmd(json!({"action":"task.create","requestId":"second","projectId":"p","memberId":"worker","title":"Different manual request"}), false).unwrap()
             }
@@ -277,23 +277,47 @@ fn review_wake_only_inherits_a_shared_original_request_for_plan_opinions() {
                 st.cmd(second, true).unwrap()
             }
         };
+        let legacy = matches!(source, "resumed" | "unrelated");
         st.fact(
             "a",
             3,
             "run.settled",
             "direct",
-            json!({"outcome":"completed"}),
+            json!({"outcome":if legacy {"failed"} else {"completed"}}),
         );
+        if legacy {
+            st.fact(
+                "a",
+                4,
+                "run.started",
+                "again",
+                json!({
+                "inputMessageId":if source=="resumed" {"human"} else {"other"},
+                "continuation":{"runId":"direct","providerRequestId":"failed","retryAt":0},
+                "runtimeSnapshot":{"collaborationRole":"planner"}}),
+            );
+            st.fact(
+                "a",
+                5,
+                "run.settled",
+                "again",
+                json!({"outcome":"completed"}),
+            );
+            Connection::open(&st.c).unwrap().execute(
+                "UPDATE collab_tasks SET data=json_set(data,'$.userRequest.runId','again') WHERE project='p' AND id=?",
+                [two["id"].as_str().unwrap()]).unwrap();
+        }
         finish(&st, &one);
         finish(&st, &two);
         let wake = st.cmd(json!({"action":"native.next"}), true).unwrap()["job"].clone();
         st.cmd(json!({"action":"native.bind","projectId":"p","sessionId":"a","runId":wake["runId"],"taskId":wake["taskId"],"attemptId":wake["attemptId"]}), true).unwrap();
         let run = wake["runId"].as_str().unwrap();
-        st.fact("a", 4, "message.committed", run, json!({"role":"user","messageId":"legacy-synthetic","content":"Review delivered project work"}));
-        st.fact("a", 5, "run.started", run, json!({"inputMessageId":"legacy-synthetic","runtimeSnapshot":{"collaborationRole":"planner","projectAssignment":true}}));
+        st.fact("a", 6, "message.committed", run, json!({"role":if legacy {"system"} else {"user"},"messageId":"legacy-synthetic","content":"Review delivered project work"}));
+        st.fact("a", 7, "run.started", run, json!({"inputMessageId":"legacy-synthetic","runtimeSnapshot":{"collaborationRole":"planner","projectAssignment":true}}));
         let request = json!({"action":"task.opinion","projectId":"p","sessionId":"a","runId":run,"requestId":"plan","reviewerId":"reviewer","proposal":"Compare the data"});
         let result = st.cmd(request.clone(), true);
-        if source == "same" {
+        let shared = matches!(source, "same" | "resumed");
+        if shared {
             assert_eq!(result.unwrap()["userRequest"], one["userRequest"]);
         } else {
             assert!(result
@@ -309,6 +333,48 @@ fn review_wake_only_inherits_a_shared_original_request_for_plan_opinions() {
                 one["userRequest"]
             );
         }
+        let mut resumed = json!({"inputMessageId":"legacy-synthetic",
+            "runtimeSnapshot":{"collaborationRole":"planner","projectAssignment":true},
+            "continuation":{"runId":run,"providerRequestId":"failed","retryAt":0}});
+        st.fact("a", 8, "run.settled", run, json!({"outcome":"failed"}));
+        st.fact("a", 9, "run.started", "resume", resumed.clone());
+        st.fact(
+            "a",
+            10,
+            "run.settled",
+            "resume",
+            json!({"outcome":"cancelled"}),
+        );
+        resumed.as_object_mut().unwrap().remove("continuation");
+        resumed["reassessedRunId"] = json!("resume");
+        st.fact("a", 11, "run.started", "recheck", resumed);
+        transaction(&st.c, &st.s, |db| {
+            let expected = shared.then_some(&one["userRequest"]);
+            for current in ["resume", "recheck"] {
+                assert_eq!(
+                    review::session_request(db, "p", "a", current)?.as_ref(),
+                    expected,
+                    "{source} {current}"
+                );
+            }
+            // A retry may notify a different wake while the user continues this one.
+            // Moving one pointer cannot turn a mixed wake into a single order.
+            for task in [&one, &two] {
+                let moved = db.execute(
+                    "UPDATE collab_attempts SET data=json_set(data,'$.review.wakeTaskId','new-wake')
+                     WHERE project='p' AND task=? AND data->>'$.review.wakeTaskId'=?",
+                    params![task["id"].as_str().unwrap(), wake["taskId"].as_str().unwrap()],
+                )?;
+                assert_eq!(moved, 1);
+                assert_eq!(
+                    review::session_request(db, "p", "a", "recheck")?.as_ref(),
+                    expected,
+                    "{source}"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 }
 
@@ -487,6 +553,151 @@ fn resident_coordinator_inherits_midrun_human_input_only_from_its_current_agent_
         json!({"agentContext":{"parentSessionId":"parent"}}),
     );
     assert_eq!(origin("a", run), original);
+}
+
+#[test]
+fn continued_order_keeps_the_initial_run_and_delivery_status() {
+    check_continued_order(false);
+}
+
+#[test]
+fn continued_order_keeps_queued_steering_in_the_current_composition() {
+    check_continued_order(true);
+}
+
+fn check_continued_order(steered: bool) {
+    let st = Store::new();
+    st.fact(
+        "a",
+        1,
+        "session.collaboration.updated",
+        "",
+        json!({"role":"planner"}),
+    );
+    st.run_command(
+        json!({"action":"team.activate","projectId":"p","scopeSessionId":"a"}),
+        false,
+    );
+    st.save("worker", "native", Some("coordinator-a"), Some("b"));
+    let start =
+        json!({"inputMessageId":"initial","runtimeSnapshot":{"collaborationRole":"planner"}});
+    let compose = |message: &str| {
+        json!({"purpose":"agent","messages":[{
+            "contributionId":format!("message:{message}"),"contributionKind":"journalMessages","role":"user"
+        }]})
+    };
+    let dispatch = |run: &str| {
+        st.run_command(
+            json!({"action":"task.create","sessionId":"a","runId":run,
+        "projectId":"p","memberId":"worker","requestId":run,"title":"Inspect the sample"}),
+            true,
+        )
+    };
+    st.fact(
+        "a",
+        2,
+        "message.committed",
+        "",
+        json!({"messageId":"initial","role":"user","content":"Inspect sample A"}),
+    );
+    st.fact("a", 3, "run.started", "first", start.clone());
+    let (message, text) = if steered {
+        let update = json!({"commandId":"more","messageId":"later","text":"只检查样本 B。 "});
+        st.fact("a", 4, "input.queued", "first", update.clone());
+        Connection::open(&st.s).unwrap().execute("INSERT INTO session_events VALUES('a',5,'accepted','input.accepted',NULL,NULL,?1,'2026-12-05T00:00:00Z')",
+            [update.to_string()]).unwrap();
+        st.fact(
+            "a",
+            6,
+            "message.committed",
+            "first",
+            json!({"messageId":"later","role":"user","content":update["text"]}),
+        );
+        ("later", "只检查样本 B。 ")
+    } else {
+        ("initial", "Inspect sample A")
+    };
+    st.fact("a", 7, "context.composed", "first", compose(message));
+    let first = dispatch("first");
+    let origin = json!({"sessionId":"a","runId":"first","messageId":message});
+    assert_eq!(first["userRequest"], origin);
+    finish(&st, &first);
+
+    st.fact("a", 8, "run.settled", "first", json!({"outcome":"failed"}));
+    let mut resumed = start.clone();
+    resumed["continuation"] = json!({"runId":"first","providerRequestId":"failed","retryAt":0});
+    st.fact("a", 9, "run.started", "continued", resumed);
+    st.fact("a", 10, "context.composed", "continued", compose(message));
+    let sign = |run: &str, task: &Value| {
+        let mut read = json!({"action":"attempt.read","projectId":"p","sessionId":"a","runId":run,
+            "taskId":task["id"],"attemptId":task["attempts"][0]["id"]});
+        let detail = st.run_command(read.clone(), true);
+        assert_eq!(detail["userRequest"]["text"], text);
+        assert_eq!(detail["orderAcceptance"]["status"], "pending");
+        read["action"] = json!("task.review");
+        read["requestId"] = task["id"].clone();
+        read["decisionId"] = detail["attempt"]["review"]["decisionId"].clone();
+        read["decision"] = json!("accept");
+        read["note"] = json!("Checked");
+        assert_eq!(
+            st.run_command(read, true)["orderAcceptance"]["status"],
+            "ready"
+        );
+    };
+    sign("continued", &first);
+    let next = dispatch("continued");
+    assert_eq!(next["userRequest"], origin);
+
+    st.fact(
+        "a",
+        11,
+        "run.settled",
+        "continued",
+        json!({"outcome":"cancelled"}),
+    );
+    let mut recheck = start.clone();
+    recheck["reassessedRunId"] = json!("continued");
+    st.fact("a", 12, "run.started", "recheck", recheck);
+    st.fact("a", 13, "context.composed", "recheck", compose(message));
+    let order = st.run_command(
+        json!({"action":"project.accept","projectId":"p","sessionId":"a",
+        "runId":"recheck","requestId":"check"}),
+        true,
+    );
+    assert_eq!(order["requiredCount"], 2);
+    assert_eq!(order["pending"][0]["taskId"], next["id"]);
+    // An older task may already have recorded the resumption as its run.
+    Connection::open(&st.c).unwrap().execute(
+        "UPDATE collab_tasks SET data=json_set(data,'$.userRequest.runId','continued') WHERE project='p' AND id=?",
+        [next["id"].as_str().unwrap()]).unwrap();
+    finish(&st, &next);
+    sign("recheck", &next);
+    let accepted = st.run_command(
+        json!({"action":"project.accept","projectId":"p","sessionId":"a",
+        "runId":"recheck","requestId":"accept"}),
+        true,
+    );
+    assert_eq!(accepted["accepted"], true);
+    assert_eq!(accepted["requiredCount"], 2);
+    st.fact(
+        "a",
+        14,
+        "run.settled",
+        "recheck",
+        json!({"outcome":"completed"}),
+    );
+    st.fact(
+        "a",
+        15,
+        "message.committed",
+        "",
+        json!({"messageId":"new","role":"user","content":"Another order"}),
+    );
+    let mut fresh = start;
+    fresh["inputMessageId"] = json!("new");
+    st.fact("a", 16, "run.started", "fresh", fresh);
+    st.fact("a", 17, "context.composed", "fresh", compose(message));
+    assert_eq!(dispatch("fresh")["userRequest"]["messageId"], "new");
 }
 
 #[test]

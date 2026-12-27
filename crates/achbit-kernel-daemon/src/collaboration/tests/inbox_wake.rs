@@ -1755,6 +1755,121 @@ fn cluster_acceptance_requires_current_signed_deliveries_and_ignores_optional_ba
     assert!(!external_cancelled(&st.c, &background).unwrap());
 }
 
+fn cluster_with_reviewer() -> (Store, Value, Value) {
+    let st = cluster_coordinator();
+    let create = |name: &str, registration: &str| {
+        cluster_command(
+            &st,
+            json!({
+                "action":"member.createForSession","registrationId":registration,
+                "name":name,"requestId":name
+            }),
+        )
+    };
+    let writer = create("writer", "cli");
+    let reviewer = create("reader", "native");
+    (st, writer, reviewer)
+}
+
+#[test]
+fn opinions_do_not_count_as_deliveries_or_replace_the_coordinators_signature() {
+    let (st, writer, reviewer) = cluster_with_reviewer();
+    let publish =
+        |key: &str| cluster_command(&st, json!({"action":"project.accept","requestId":key}));
+    let advice = cluster_command(
+        &st,
+        json!({
+            "action":"task.opinion","reviewerId":reviewer["id"],
+            "proposal":"Check the display order","requestId":"consult"
+        }),
+    );
+    let job = opinion_tests::isolated(&st);
+    assert_eq!(job["taskId"], advice["id"]);
+    opinion_tests::finish(&st, &job, "Keep the current order.");
+    assert_eq!(publish("advice-only")["reason"], "no_required_deliveries");
+
+    let task = cluster_command(
+        &st,
+        json!({
+            "action":"task.create","memberId":writer["id"],"reviewerId":reviewer["id"],
+            "title":"Prepare the exhibit","requestId":"assign"
+        }),
+    );
+    assert_eq!(task["userRequest"], advice["userRequest"]);
+    let job = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    assert_eq!(job.task_id, task["id"]);
+    finish_external(&st.c, &st.s, &job, "succeeded", "Exhibit ready.").unwrap();
+    let inspect = || {
+        cluster_command(
+            &st,
+            json!({
+                "action":"attempt.read","taskId":job.task_id,"attemptId":job.attempt_id
+            }),
+        )
+    };
+    let pending = inspect();
+    let review = &pending["attempt"]["review"];
+    assert_eq!(review["opinionStatus"], "waiting");
+    let sign = json!({
+        "action":"task.review","projectId":"p","sessionId":"a","runId":"plan",
+        "taskId":job.task_id,"attemptId":job.attempt_id,"decisionId":review["decisionId"],
+        "decision":"accept","note":"Checked the exhibit","requestId":"sign"
+    });
+    let error = st.cmd(sign.clone(), true).unwrap_err();
+    assert!(error.to_string().contains("Independent opinion pending"));
+
+    let second = opinion_tests::isolated(&st);
+    assert_eq!(second["taskId"], review["opinionTaskId"]);
+    opinion_tests::finish(&st, &second, "Ready to publish.");
+    assert_eq!(inspect()["attempt"]["review"]["opinionStatus"], "ready");
+    let unsigned = publish("unsigned");
+    assert_eq!(unsigned["accepted"], false);
+    assert_eq!(unsigned["requiredCount"], 1);
+    assert_eq!(
+        unsigned["pending"],
+        json!([{
+            "taskId":job.task_id,"status":"succeeded","review":"pending"
+        }])
+    );
+    let signed = st.run_command(sign, true);
+    assert_eq!(signed["orderAcceptance"]["status"], "ready");
+    let accepted = publish("signed");
+    assert_eq!(accepted["accepted"], true);
+    assert_eq!(accepted["requiredCount"], 1);
+    assert_eq!(publish("replay"), accepted);
+}
+
+#[test]
+fn message_review_gates_the_message_without_creating_a_required_delivery() {
+    let (st, writer, reviewer) = cluster_with_reviewer();
+    st.run_command(
+        json!({
+            "action":"reviewRoute.save","projectId":"p","scopeSessionId":"a","expectedRevision":0,
+            "entity":{"messageType":"protocol.change","reviewerId":reviewer["id"],"enabled":true}
+        }),
+        false,
+    );
+    let message = cluster_command(
+        &st,
+        json!({
+            "action":"message.send","to":[writer["id"]],"type":"protocol.change",
+            "text":"Keep the old protocol.","requestId":"propose"
+        }),
+    );
+    assert_eq!(message["status"], "pending_review");
+    assert_eq!(message["deliveries"], json!([]));
+    let job = opinion_tests::isolated(&st);
+    assert_eq!(job["taskId"], message["reviewTaskId"]);
+    let order =
+        |key: &str| cluster_command(&st, json!({"action":"project.accept","requestId":key}));
+    assert_eq!(order("held")["reason"], "no_required_deliveries");
+    opinion_tests::finish(&st, &job, r#"{"decision":"pass","reason":"Compatible"}"#);
+    assert_eq!(order("released")["reason"], "no_required_deliveries");
+    let records = transaction(&st.c, &st.s, |db| gate::records(db, "p")).unwrap();
+    assert_eq!(records[0]["messageId"], message["messageId"]);
+    assert_eq!(records[0]["status"], "passed");
+}
+
 #[test]
 fn cluster_coordinator_inbox_continuation_keeps_the_order_when_dispatching() {
     let st = cluster_coordinator();

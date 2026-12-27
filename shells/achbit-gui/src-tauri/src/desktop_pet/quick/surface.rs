@@ -29,7 +29,8 @@ impl Activity {
         // Do not expose a different title if the previous card goes away.
         self.expanded &= self.id == first.id;
         self.id.clone_from(&first.id);
-        self.title.clone_from(&first.label);
+        self.title
+            .clone_from(first.card_title.as_ref().unwrap_or(&first.label));
         self.status = first.heading.clone().unwrap_or_default();
         self.badge = match sessions.len() {
             100.. => "99+".into(),
@@ -108,6 +109,7 @@ mod tests {
             id: "one".into(),
             label: "Plan".into(),
             heading: Some("Waiting".into()),
+            card_title: None,
         };
         view.update(&vec![first.clone(); 100]);
         assert!(!view.expanded);
@@ -127,6 +129,26 @@ mod tests {
         assert!(view.toggle());
         view.update(&[]);
         assert!(!view.expanded && view.title.is_empty() && view.badge.is_empty());
+    }
+
+    #[test]
+    fn the_card_uses_the_first_sessions_title_or_its_legacy_menu_label() {
+        let mut sessions: Vec<ActiveSession> = serde_json::from_value(serde_json::json!([
+            {"id": "one", "label": "Review…", "cardTitle": "Review the layout of the first chat"},
+            {"id": "two", "label": "Another chat"}
+        ]))
+        .unwrap();
+        let mut view = Activity::default();
+        view.update(&sessions);
+        assert_eq!(view.title, "Review the layout of the first chat");
+        assert!(view.toggle());
+        sessions[0].card_title = Some("Review the layout of the second panel".into());
+        view.update(&sessions);
+        assert!(view.expanded);
+        assert_eq!(view.title, "Review the layout of the second panel");
+        view.update(&sessions[1..]);
+        assert!(!view.expanded);
+        assert_eq!(view.title, "Another chat");
     }
 
     #[test]

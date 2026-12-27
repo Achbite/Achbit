@@ -170,7 +170,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
       case 'llm':
         return <LlmSection active={!searching && activeKey === 'llm'} initialModelTarget={initialModelTarget} />;
       case 'plugins':
-        return <PluginsSection view={pluginsView} setView={setPluginsView} />;
+        return <PluginsSection active={!searching && activeKey === key} view={pluginsView} setView={setPluginsView} />;
     }
   };
 

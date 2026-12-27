@@ -1,4 +1,5 @@
 import { useFilePathHint } from './useFilePathHint';
+import { DiffCounts, useChangePreview } from './FileChangeHint';
 import type { CodeDiffView } from './codeDiffView';
 import { whenPreviewVisible } from './visibleImageReads';
 import { useSettingsStore } from '../../state/settingsStore';
@@ -8,7 +9,7 @@ import { useUiLanguage } from '../../useUiLanguage';
 import { changedFileTarget, requestReader } from './readerState';
 import { resourceFilename } from './resourceLinks';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useConversationHost, useConversationTheme } from './ConversationHost';
 import { useConversationSessionId } from './ConversationSessionScope';
 import { useConversationRowState } from './ConversationVirtualRow';
@@ -18,15 +19,35 @@ import { useDismissibleLayer } from '../shared/useDismissibleLayer';
 import { focusOpenedPanel, useInteractionFocus } from '../shared/interactionFocus';
 import { isBinaryFileChange } from '../../services/localAgentApi';
 
-import { changedFiles, changeStatisticsRevision, displayedChangedFiles, readRoundChange, readChangeStatistics, previewChangedLines, type FileChangeActivity, type FileChangeStatistics, type ChangeCounts, type ChangedFile } from './fileChangeSummary';
-import type { ChangePreview } from './fileChangeLineCounts';
+import { changedFiles, changeStatisticsRevision, displayedChangedFiles, readRoundChange, readChangeStatistics, type FileChangeActivity, type FileChangeStatistics, type ChangedFile } from './fileChangeSummary';
 export { roundChangeActivities } from './fileChangeSummary';
 
-export function FileChanges({ activities, compact = false, inlineDiff = false }: { activities: FileChangeActivity[]; compact?: boolean; inlineDiff?: boolean }) {
+type RevealFile = (target: HTMLButtonElement, end: boolean) => void;
+
+function navigateChangedFiles(event: KeyboardEvent<HTMLDivElement>, reveal?: RevealFile) {
+  if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+    || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+  const list = event.currentTarget;
+  const rows = [...list.querySelectorAll<HTMLButtonElement>('.conversation-change-file')];
+  const index = rows.findIndex(row => row === event.target);
+  if (!rows.length || (index < 0 && event.target !== list)) return;
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : index + (event.key === 'ArrowDown' ? 1 : -1);
+  event.preventDefault();
+  event.stopPropagation();
+  const target = rows[Math.max(0, Math.min(rows.length - 1, next))];
+  target.focus({ preventScroll: true });
+  if (reveal) reveal(target, event.key === 'End');
+  else target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+export function FileChanges({ activities, compact = false, inlineDiff = false, onScrollPastList, onRevealFile }: {
+  activities: FileChangeActivity[]; compact?: boolean; inlineDiff?: boolean; onScrollPastList?(event: WheelEvent): void;
+  onRevealFile?: RevealFile;
+}) {
   const language = useUiLanguage();
   const { readChange } = useConversationHost();
   const sessionId = useConversationSessionId();
-  const fileHint = useFilePathHint(sessionId);
+  const listRef = useRef<HTMLDivElement>(null);
   const identity = useUiOwner('conversation.changes', undefined, { sessionId, groupId: activities[0]?.activityId });
   const [expanded, setExpanded] = useConversationRowState('file-changes:expanded', !compact);
   const [showAll, setShowAll] = useConversationRowState('file-changes:show-all', false);
@@ -43,15 +64,36 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
     if (rootRef.current && !visible) return whenPreviewVisible(rootRef.current, async () => setVisible(true));
   }, [visible, all.length > 0]);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
   const interaction = useInteractionFocus();
   const [hovered, setHovered] = useState(false);
   const pointerInside = useRef(false);
   const transient = compact && !inlineDiff;
   const open = expanded || (transient && hovered);
+  const dismissList = () => { setExpanded(false); setHovered(false); setShowAll(false); };
+  const scrollPastList = useEffectEvent((event: WheelEvent) => {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+    const list = listRef.current;
+    if (event.target instanceof Element && event.target.closest('.conversation-file-path-hint')) return;
+    if (list && event.target instanceof Node && list.contains(event.target)) {
+      const remaining = event.deltaY < 0 ? list.scrollTop : list.scrollHeight - list.clientHeight - list.scrollTop;
+      if (remaining > 0.5) return;
+    }
+    event.preventDefault();
+    dismissList();
+    onScrollPastList?.(event);
+  });
+  const chainScroll = transient && !!onScrollPastList && !!sessionId && all.length > 0;
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || !chainScroll) return;
+    // A passive listener can run after native scrolling has already reached
+    // the edge. Never apply that same gesture to the conversation as well.
+    root.addEventListener('wheel', scrollPastList, { passive: false });
+    return () => root.removeEventListener('wheel', scrollPastList);
+  }, [chainScroll]);
   useViewportBounds(listRef, transient && open && all.length > 0);
   useDismissibleLayer({ open: transient && open && all.length > 0, roots: [rootRef], trigger: triggerRef,
-    onDismiss: () => { setExpanded(false); setHovered(false); setShowAll(false); } });
+    onDismiss: dismissList });
   useEffect(() => {
     if (transient && expanded && listRef.current && !listRef.current.contains(document.activeElement)) {
       focusOpenedPanel(listRef.current, listRef.current.querySelector<HTMLButtonElement>('button'), interaction);
@@ -63,6 +105,7 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
     files: Map<string, FileChangeStatistics>; errors: Map<string, string> };
   const [statistics, setStatistics] = useState<Statistics | null>(null);
   const displayed = useMemo(() => displayedChangedFiles(all, open, showAll), [all, open, showAll]);
+  const fileHint = useFilePathHint(open ? sessionId : null, displayed, compact ? listRef : undefined);
   // The running capsule needs a round total even while closed. History reads only disclosed rows.
   const statisticsFiles = compact ? all : displayed;
   const current = statistics?.sessionId === sessionId && statistics.read === readChange && statistics.signature === signature ? statistics : null;
@@ -151,7 +194,8 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
         {t(language, 'changes.review')}
       </Button>}
     </div>
-    {(compact || expanded) && <div ref={listRef} className="conversation-change-list" hidden={!open} tabIndex={compact ? -1 : undefined} data-native-overlay={compact && open || undefined}>{entries}
+    {(compact || expanded) && <div ref={listRef} className="conversation-change-list" data-help-group="" hidden={!open} tabIndex={compact ? -1 : undefined}
+      data-native-overlay={compact && open || undefined} onKeyDown={event => navigateChangedFiles(event, onRevealFile)}>{entries}
       {open && all.length > 3 && <button {...identity.action('more', 'click')} className="conversation-change-more" type="button" aria-expanded={showAll} onClick={() => { if (compact) setExpanded(true); setShowAll(value => !value); }}><span>{showAll ? t(language, 'changes.collapse') : t(language, 'changes.more', { count: all.length - 3 })}</span><AchbitShellIcon name="chevronDown" className="conversation-disclosure-chevron" /></button>}
       {open && current && current.errors.size > 0 && <details className="conversation-change-error"><DisclosureSummary>{t(language, 'changes.unavailable', { count: current.errors.size })}</DisclosureSummary>{all.filter(file => current.errors.has(file.key)).map(file => <p key={file.key}><strong>{file.path}</strong><br />{localizedError(language, current.errors.get(file.key)!)}</p>)}</details>}
     </div>}
@@ -161,22 +205,9 @@ export function FileChanges({ activities, compact = false, inlineDiff = false }:
 function InlineFileChange({ sessionId, groupId, file }: { sessionId: string; groupId: string | undefined; file: ChangedFile }) {
   const identity = useUiOwner('conversation.inline-change', undefined, { sessionId, groupId, fileKey: file.key });
   const language = useUiLanguage();
-  const { readChange } = useConversationHost();
-  const [state, setState] = useState<{ preview?: ChangePreview; binary?: boolean; error?: string }>({});
-  const revision = JSON.stringify(file.changes.map(({ recordId, index }) => [recordId, index]));
-  useEffect(() => {
-    const controller = new AbortController();
-    setState({});
-    void readRoundChange(readChange, sessionId, file, controller.signal)
-      .then(change => previewChangedLines(change.before, change.after, controller.signal))
-      .then(preview => { if (!controller.signal.aborted) setState({ preview }); })
-      .catch(error => {
-        if (!controller.signal.aborted) setState(isBinaryFileChange(error) ? { binary: true } : { error: String(error) });
-      });
-    return () => controller.abort();
-  }, [readChange, sessionId, file.key, revision]);
+  const state = useChangePreview(sessionId, file, 'preview');
   const latest = file.changes.at(-1)!.change;
-  const link = useFilePathHint(sessionId)(latest.workspaceId, file.path);
+  const link = useFilePathHint(sessionId, [file])(latest.workspaceId, file.path);
   return <div className="conversation-change-row">
     <button {...identity.action('open-file', 'click')} type="button" className="conversation-change-file" {...link.button} onClick={() => requestReader(sessionId, changedFileTarget(file))}>
       <span {...link.name}>{resourceFilename(file.path)}</span>{state.preview && <DiffCounts counts={state.preview.counts} />}
@@ -260,9 +291,4 @@ export function FileChangePreview({ sessionId, file, round }: { sessionId: strin
       {binary && <div className="conversation-diff-binary">{t(language, 'changes.binaryDescription')}<small>{before.exists ? t(language, 'changes.beforeSize', { size: before.sizeBytes ?? t(language, 'changes.unknown') }) : t(language, 'changes.beforeAbsent')} · {after.exists ? t(language, 'changes.afterSize', { size: after.sizeBytes ?? t(language, 'changes.unknown') }) : t(language, 'changes.afterAbsent')}</small></div>}
       <div ref={container} className="conversation-diff-editor" />
     </section>;
-}
-
-function DiffCounts({ counts }: { counts: ChangeCounts }) {
-  const language = useUiLanguage();
-  return <span className="conversation-diff-counts" aria-label={t(language, 'changes.lineCounts', { added: counts.added, removed: counts.removed })}><span className="is-added">+{counts.added}</span><span className="is-removed">-{counts.removed}</span></span>;
 }

@@ -149,3 +149,72 @@ test('a started call with a lost reply and no Kernel record remains protected on
     } } },
   }, new AbortController().signal, undefined, true), { code: 'provider_tool_call_duplicate' });
 });
+
+const read = { name: 'fs.read', toolBindingRef: 'binding:read', origin: 'coreBuiltin', availability: 'callable',
+  description: 'Read a file.', possibleEffects: ['workspaceRead'], inputSchema: { type: 'object', required: ['path'],
+    properties: { path: { type: 'string' } } } };
+const readCall = { callId: 'native:read', name: 'fs_read', input: { path: 'sample.txt' } };
+
+for (const [before, outcome, next] of [
+  ['commentary', 'completed', 'repeat'], ['commentary', 'indeterminate', 'repeat'], ['commentary', 'completed', 'new'],
+  ['read', 'completed', 'repeat'], ['read', 'indeterminate', 'repeat'], ['read', 'completed', 'read'],
+  ['rejected', 'completed', 'repeat'],
+]) {
+  test(`continuation after ${before}: ${outcome} write, then ${next}`, async t => {
+    const sessionId = 'session:continue-' + before, journal = new InMemoryCommandJournal();
+    await createSession(journal, sessionId, [workspaceBinding]);
+    const attempts = [];
+    let send = 0;
+    const actor = actorWith(journal, sessionId, { async *stream(request) {
+      if (++send === 2) {
+        yield providerEvent(request.requestId, 'failed', stopped);
+        return;
+      }
+      if (send === 3 && before === 'commentary') {
+        yield providerEvent(request.requestId, 'output.item.completed', { outputIndex: 0, item: {
+          type: 'message', id: 'intro', status: 'completed', role: 'assistant', phase: 'commentary',
+          content: [{ type: 'output_text', text: '正在核对 · Checking the write.' }],
+        } });
+      } else if (send <= 4) {
+        const { callId, name, input } = send === 3 || send === 4 && next === 'read'
+          ? readCall : writeCall(send === 4 && next === 'new' ? 'new' : 'first');
+        yield providerEvent(request.requestId, 'output.item.completed', { outputIndex: 0, item: {
+          type: 'function_call', id: 'item:' + send, status: 'completed', call_id: callId, name, arguments: JSON.stringify(input),
+        } });
+      } else yield providerEvent(request.requestId, 'text.delta', { text: 'Done.' });
+      yield providerEvent(request.requestId, 'completed', {});
+    } }, emptyKernel({ async execute(request) {
+      if (request.toolName === 'fs.read') {
+        attempts.push('read');
+        if (before === 'rejected') {
+          const keys = ['sessionId', 'runId', 'extensionGenerationRef', 'kernelCatalogSnapshotRef', 'toolBindingRef', 'callId', 'attemptId', 'toolName', 'input'];
+          const rejection = Object.fromEntries(keys.map(key => [key, request[key]]));
+          return { schemaVersion: 'achbit.kernel-reply', type: 'tool.execution', requestId: request.requestId,
+            callId: request.callId, status: 'inputRejected', rejection: { ...rejection, rejectedAt: '2026-12-27T00:00:00Z',
+              error: { code: 'invalid_path', message: 'Invalid path.', issues: [{ path: '$.path', rule: 'path', message: 'Invalid path.' }] } } };
+        }
+        return completedExecutionReply(request, { content: 'first' });
+      }
+      attempts.push(request.input.content);
+      const reply = completedExecutionReply(request, { saved: true });
+      return outcome === 'indeterminate'
+        ? { ...reply, status: 'indeterminate', record: indeterminateExecutionRecord(request) } : reply;
+    } }), fakeRunPreparation({ tools: [write, read], apiSurface: 'responses' }).port, 'continued');
+    t.after(() => actor.dispose());
+    await actor.submit(messageCommand(sessionId, 'command:write', '写入文件 · Write the file.'));
+    const failed = await waitForProjection(actor, terminal);
+    assert.equal(failed.terminalError.code, stopped.code);
+    const reply = await actor.submit({ schemaVersion: 'achbit.command.v3', type: 'provider.continue',
+      sessionId, commandId: 'command:continue', runId: failed.run.runId });
+    assert.equal(reply.status, 'accepted');
+    const final = await waitForProjection(actor, s => terminal(s) && s.run.runId !== failed.run.runId);
+    const log = await readEvents(journal, sessionId);
+    const event = before === 'commentary' ? 'narrative.committed' : before === 'read' ? 'tool.completed' : 'tool.input-rejected';
+    assert.ok(log.some(e => e.runId === final.run.runId && e.type === event), event);
+    const expected = before === 'commentary' ? ['first'] : ['first', 'read'];
+    if (next !== 'repeat') expected.push(next);
+    assert.deepEqual(attempts, expected);
+    if (next === 'repeat') assert.equal(final.terminalError.code, 'provider_tool_call_duplicate');
+    else assert.equal(final.run.status, 'completed');
+  });
+}

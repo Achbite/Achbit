@@ -137,6 +137,7 @@ export interface LocalAgentState {
   revokeAuthorization(authorityId: string): Promise<CommandReply>;
   respondApproval(decision: 'allow' | 'deny', authorizationScope: ShellAuthorizationScope | undefined, target: ApprovalIdentity & { sessionId: string }): Promise<CommandReply>;
   respondPlan(response: PlanResponse, target: PlanTarget, submissionId?: string): Promise<CommandReply>;
+  reassessRun(sessionId: string, runId: string): Promise<CommandReply>;
   continueProvider(sessionId: string, runId: string): Promise<CommandReply>;
   continueRun(sessionId: string, runId: string, text: string): Promise<CommandReply>;
   cancelRun(sessionId: string, runId: string): Promise<CommandReply>;
