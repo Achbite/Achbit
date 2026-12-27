@@ -1303,6 +1303,8 @@
     "error.usage_read_failed": "Could not read model usage.",
     "error.usage_record_failed": "Could not record model usage.",
     "error.runtime_transition_lock_failed": "Could not lock the runtime state.",
+    "error.subscription_binding_unavailable": "Update the Host before signing out of a subscription.",
+    "error.subscription_binding_changed": "Subscription sign-in changed. Check the current status and try again.",
     "error.authentication_start_failed": "Could not start sign-in. Check the connection settings.",
     "error.auth_flow_missing": "This sign-in session ended. Please sign in again.",
     "error.quota_read_failed": "Could not read plan limits.",

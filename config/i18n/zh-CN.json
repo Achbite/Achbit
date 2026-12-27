@@ -1303,6 +1303,8 @@
     "error.usage_read_failed": "无法读取模型用量。",
     "error.usage_record_failed": "无法记录模型用量。",
     "error.runtime_transition_lock_failed": "无法锁定运行状态。",
+    "error.subscription_binding_unavailable": "请先更新 Host，再退出订阅登录。",
+    "error.subscription_binding_changed": "订阅登录已变化，请确认当前状态后重试。",
     "error.authentication_start_failed": "无法启动登录，请检查连接设置。",
     "error.auth_flow_missing": "当前登录已失效，请重新登录。",
     "error.quota_read_failed": "读取套餐额度失败。",

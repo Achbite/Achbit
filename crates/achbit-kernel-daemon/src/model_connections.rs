@@ -211,15 +211,16 @@ pub(crate) fn store_in(
 ) -> Result<(), String> {
     validate_llm_profile_store(&next)?;
     validate_window_edits(stored_document(gui)?, &next)?;
-    let replaced: Vec<_> = gui
-        .rejected_subscriptions
-        .keys()
-        .filter(|key| changes.contains_key(*key))
-        .cloned()
+    let replaced: Vec<_> = changes
+        .iter()
+        .map(|(key, value)| (key.clone(), value.is_none()))
         .collect();
     credential_vault::update(&gui.paths, &next, changes, destination)?;
-    for key in replaced {
+    for (key, removed) in replaced {
         gui.rejected_subscriptions.remove(&key);
+        if removed {
+            gui.subscription_logins.remove(&key);
+        }
     }
     gui.llm_profiles = LlmProfileStore::Ready(next);
     Ok(())
@@ -783,6 +784,9 @@ pub(crate) fn summary(gui: &GuiState) -> Result<Value, String> {
                 .as_deref()
                 .and_then(local_secret_ref_key);
             let configured = key.is_some_and(|key| keys.contains(key));
+            if let Some(binding) = model_auth::subscription_binding(gui, connection) {
+                value["subscriptionBinding"] = json!(binding);
+            }
             value["authStatus"] = json!(match connection.credential_kind.as_str() {
                 "none" => "ready",
                 "oauth"

@@ -224,12 +224,38 @@ async fn exchange(
     credential_from_token(checked_json(response).await?, None)
 }
 
-fn write_credential(
+// The same vault reference can be reused for another sign-in. A token refresh
+// keeps the binding, while a Host restart gives restored logins a fresh scope.
+pub(crate) fn subscription_binding(gui: &GuiState, connection: &ModelConnection) -> Option<String> {
+    if connection.credential_kind != "oauth" {
+        return None;
+    }
+    let key = local_secret_ref_key(connection.credential_ref.as_deref()?)?;
+    let login = gui
+        .subscription_logins
+        .get(key)
+        .unwrap_or(&gui.restored_subscription_scope);
+    Some(format!("{login}:{}", connection.id))
+}
+
+fn save_login(
     gui: &mut GuiState,
     id: &str,
     credential: &Credential,
     destination: credential_vault::Storage,
 ) -> Result<(), String> {
+    let binding = new_runtime_ref("subscription")?;
+    let key = write_credential(gui, id, credential, destination)?;
+    gui.subscription_logins.insert(key, binding);
+    Ok(())
+}
+
+fn write_credential(
+    gui: &mut GuiState,
+    id: &str,
+    credential: &Credential,
+    destination: credential_vault::Storage,
+) -> Result<String, String> {
     let mut next = model_connections::document(gui)?;
     let item = next["connections"]
         .as_array_mut()
@@ -248,7 +274,13 @@ fn write_credential(
     item["credentialRef"] = json!(format!("local-secret:{key}"));
     let value = serde_json::to_string(credential)
         .map_err(|_| "Could not save the authorization credentials.")?;
-    model_connections::store_in(gui, next, [(key, Some(value))].into(), Some(destination))
+    model_connections::store_in(
+        gui,
+        next,
+        [(key.clone(), Some(value))].into(),
+        Some(destination),
+    )?;
+    Ok(key)
 }
 
 fn current_grant(gui: &GuiState, bound: &ModelConnection) -> Result<Credential, String> {
@@ -628,7 +660,7 @@ async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, Start
                 .filter(|f| f.state.status == "pending")
             {
                 let result = result.and_then(|credential| {
-                    write_credential(
+                    save_login(
                         &mut gui.lock().expect("gui state"),
                         &task_flow.connection_id,
                         &credential,
@@ -690,16 +722,63 @@ pub(crate) async fn cancel(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LogoutTarget {
+    expected_binding: String,
+}
+
+fn binding_changed() -> Json<ApiResponse> {
+    ApiResponse::error(
+        "subscription_binding_changed",
+        "Subscription sign-in changed. Check the current status and try again.",
+    )
+}
+
 pub(crate) async fn logout(
     ReadyState(state): ReadyState,
     Path(id): Path<String>,
+    body: axum::body::Bytes,
 ) -> Json<ApiResponse> {
-    state.model_auth.cancel_connection(&id).await;
+    // CLI logout explicitly clears a connection. A GUI request, even the {}
+    // sent by older versions, must identify the sign-in the user saw.
+    let target = if body.is_empty() {
+        state.model_auth.cancel_connection(&id).await;
+        None
+    } else {
+        let Ok(target) = serde_json::from_slice::<LogoutTarget>(&body) else {
+            return binding_changed();
+        };
+        Some(target)
+    };
     let _refresh = state.model_auth.refresh.lock().await;
+    // Same lock order as login completion. Do not cancel a different pending flow.
+    let flows = state.model_auth.flows.lock().expect("auth flows");
+    if target.is_some()
+        && flows
+            .values()
+            .any(|flow| flow.state.connection_id == id && flow.state.status == "pending")
+    {
+        return binding_changed();
+    }
     let mut gui = state.gui.lock().expect("gui state");
+    clear_login(&mut gui, &id, target)
+}
+
+fn clear_login(gui: &mut GuiState, id: &str, target: Option<LogoutTarget>) -> Json<ApiResponse> {
+    let connection = match model_connections::connection(gui, id) {
+        Ok(connection) => connection,
+        Err(error) => return ApiResponse::error("logout_failed", error),
+    };
+    if let Some(target) = target {
+        if subscription_binding(gui, &connection).as_deref()
+            != Some(target.expected_binding.as_str())
+        {
+            return binding_changed();
+        }
+    }
     let result = (|| -> Result<(), String> {
-        let connection = model_connections::connection(&gui, &id)?;
-        let mut next = model_connections::document(&gui)?;
+        let mut next = model_connections::document(gui)?;
         let mut changes = crate::credential_vault::Changes::new();
         if let Some(key) = connection
             .credential_ref
@@ -707,9 +786,9 @@ pub(crate) async fn logout(
             .and_then(local_secret_ref_key)
         {
             if !model_connections::shared_secret(
-                &gui,
-                &model_connections::connections(&gui)?,
-                &id,
+                gui,
+                &model_connections::connections(gui)?,
+                id,
                 key,
             ) {
                 changes.insert(key.to_owned(), None);
@@ -723,7 +802,7 @@ pub(crate) async fn logout(
         {
             item.as_object_mut().unwrap().remove("credentialRef");
         }
-        model_connections::store(&mut gui, next, Some(changes))
+        model_connections::store(gui, next, Some(changes))
     })();
     match result {
         Ok(()) => ApiResponse::ok(json!({})),

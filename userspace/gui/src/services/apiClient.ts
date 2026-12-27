@@ -215,8 +215,11 @@ export function getModelAuth(id: string, signal?: AbortSignal) {
 export function cancelModelAuth(id: string) {
   return sendJson<import('@achbit/protocol').AuthFlow>(`${API_BASE}/llm/auth/${encodeURIComponent(id)}`, 'DELETE', {});
 }
-export function logoutModelConnection(id: string) {
-  return sendJson<unknown>(`${API_BASE}/llm/connections/${encodeURIComponent(id)}/logout`, 'POST', {});
+export async function logoutModelConnection({ id, subscriptionBinding }: import('@achbit/protocol').ConnectionSummary): Promise<ApiResponse<unknown>> {
+  if (!subscriptionBinding) {
+    return { ok: false, error: 'subscription_binding_unavailable', message: activeT('error.subscription_binding_unavailable') };
+  }
+  return sendJson(`${API_BASE}/llm/connections/${encodeURIComponent(id)}/logout`, 'POST', { expectedBinding: subscriptionBinding });
 }
 export function getModelQuota(id: string, signal?: AbortSignal) {
   return getJson<import('@achbit/protocol').QuotaSnapshot>(`${API_BASE}/llm/connections/${encodeURIComponent(id)}/quota`, signal);
