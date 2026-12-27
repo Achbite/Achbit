@@ -32,6 +32,9 @@ struct ActiveSession {
     id: String,
     label: String,
     heading: Option<String>,
+    #[cfg(any(windows, target_os = "macos"))]
+    #[serde(rename = "cardTitle")]
+    card_title: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -661,6 +664,8 @@ mod tests {
                 id: "session:one".into(),
                 label: "private".into(),
                 heading: Some("Waiting for approval".into()),
+                #[cfg(any(windows, target_os = "macos"))]
+                card_title: Some("private card title".into()),
             }],
         };
         assert_eq!(

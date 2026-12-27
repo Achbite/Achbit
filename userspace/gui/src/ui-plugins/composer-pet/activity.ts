@@ -2,16 +2,17 @@ import type { ConversationCatalog, ConversationSessionStatus } from '@achbit/pro
 import { t, type UiLanguage } from '../../i18n';
 import type { PetBaseline } from './motion';
 
-type Row = { id: string; label: string; heading?: string };
+type Row = { id: string; label: string; heading?: string; cardTitle?: string };
 type Groups = Map<string, ConversationCatalog['sessions']>;
 export type PetActivity = { baseline: PetBaseline; sessions: Row[] };
 
 const graphemes = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
 
+const singleLine = (value: string) => value.replace(/[\s\0]+/gu, ' ').trim();
+
 // Native menus size to the longest label. Budget roughly two Latin letters
 // per CJK glyph, reserving room for the ellipsis only when it is needed.
-function line(value: string, limit: number) {
-  const label = value.replace(/[\s\0]+/gu, ' ').trim();
+function menuLabel(label: string, limit: number) {
   if (label.length * 2 <= limit) return label;
   let width = 0, cut = 0;
   for (const part of graphemes?.segment(label) ?? label) {
@@ -21,6 +22,11 @@ function line(value: string, limit: number) {
     if (width <= limit - 2) cut += glyph.length;
   }
   return label;
+}
+
+function qualify(row: Row, suffix: string) {
+  row.label += suffix;
+  if (row.cardTitle) row.cardTitle += suffix;
 }
 
 function duplicateLabels(rows: Row[]) {
@@ -51,8 +57,14 @@ export function petActivity(catalog: ConversationCatalog | null, statuses: Reado
   }
 
   const projects = new Map(catalog.projects.map(project => [project.id, project.title]));
-  const sessions = [...waiting, ...working].flatMap(([heading, group]) => {
-    const rows: Row[] = group.map(({ id, title }) => ({ id, label: line(title, 24) || t(language, 'agent.session.newTitle') }));
+  const sessions = [...waiting, ...working].flatMap(([heading, group], groupIndex) => {
+    const rows: Row[] = group.map(({ id, title }, index) => {
+      const text = singleLine(title);
+      const row: Row = { id, label: menuLabel(text, 24) || t(language, 'agent.session.newTitle') };
+      // Only the first session can be pinned. Its fixed-width card fits text using the native font.
+      if (groupIndex === 0 && index === 0 && text) row.cardTitle = text;
+      return row;
+    });
     // Headings are not sessions: the badge count and navigation IDs stay unchanged.
     rows[0].heading = heading;
     const repeated = duplicateLabels(rows);
@@ -61,12 +73,15 @@ export function petActivity(catalog: ConversationCatalog | null, statuses: Reado
     rows.forEach((row, i) => {
       const projectId = group[i].projectId;
       if (!projectId || !repeated.has(row.label)) return;
-      const project = line(projects.get(projectId) ?? '', 10);
-      if (project) row.label = line(row.label, 16) + ' · ' + project;
+      const project = menuLabel(singleLine(projects.get(projectId) ?? ''), 10);
+      if (project) {
+        row.label = menuLabel(row.label, 16);
+        qualify(row, ' · ' + project);
+      }
     });
     const ambiguous = duplicateLabels(rows);
     for (const row of rows) {
-      if (ambiguous.has(row.label)) row.label += ' #' + row.id.slice(-6);
+      if (ambiguous.has(row.label)) qualify(row, ' #' + row.id.slice(-6));
     }
     return rows;
   });
@@ -77,5 +92,6 @@ export function petActivity(catalog: ConversationCatalog | null, statuses: Reado
 // anything visible in the pet. Do not republish identical native menus.
 export function sameActivity(a: PetActivity, b: PetActivity) {
   return a.baseline === b.baseline && a.sessions.length === b.sessions.length
-    && a.sessions.every((row, i) => row.id === b.sessions[i].id && row.label === b.sessions[i].label && row.heading === b.sessions[i].heading);
+    && a.sessions.every((row, i) => row.id === b.sessions[i].id && row.label === b.sessions[i].label
+      && row.heading === b.sessions[i].heading && row.cardTitle === b.sessions[i].cardTitle);
 }
