@@ -11,6 +11,8 @@ pub(super) const WORKFLOW: workflow::Workflow = workflow::Workflow {
     dispatch: attach,
     prepare: assignment,
     independent: |task| task["classic"]["stage"] == "review",
+    report_event: "classic.reviewed",
+    retry_report,
     attachment: attach_material,
     settle: advance,
     report,
@@ -637,7 +639,7 @@ fn enqueue(
     member: &str,
     title: &str,
 ) -> R<()> {
-    let owner = enabled_member(db, p, id(flow, "coordinatorId")?)?;
+    let owner = enabled_member(db, p, identity_field(flow, "coordinatorId")?)?;
     let target = participant(db, p, &owner, member)?;
     let reviewing = flow["stage"] == "review";
     let task = if reviewing && registration(db, id(&target, "registrationId")?)?["kind"] == "native"
@@ -751,6 +753,34 @@ pub(super) fn report(db: &Connection, p: &str, task: &Value, attempt: &Value) ->
     Ok(Some(report))
 }
 
+fn pending_delivery(db: &Connection, p: &str, task: &Value) -> R<Option<Value>> {
+    let flow = &task["classic"];
+    let target = &flow["delivery"];
+    let original = work::task(db, p, id(target, "taskId")?)?;
+    let review = &work::current_attempt(&original)?["review"];
+    if reference(&original)? != *target
+        || original["classic"]["reviewerId"] != task["memberId"]
+        || original["classic"]["orderId"] != flow["orderId"]
+        || review["status"] != "pending"
+        || review.get("classicReport").is_some()
+    {
+        return Ok(None);
+    }
+    Ok(Some(original))
+}
+
+fn retry_report(db: &Connection, p: &str, task: &Value, attempt: &mut Value) -> R<()> {
+    let delivery = pending_delivery(db, p, task)?
+        .ok_or_else(|| Failure("Review delivery is no longer pending".into()))?;
+    let owner = enabled_member(db, p, identity_field(&task["classic"], "coordinatorId")?)?;
+    participant(db, p, &owner, id(task, "memberId")?)?;
+    if attempt["registration"]["kind"] == "native" {
+        return fail("A native reviewer needs a new isolated opinion");
+    }
+    attempt["dutyReadOnly"] = json!(true);
+    hold(db, p, &delivery)
+}
+
 fn proceed(db: &Connection, p: &str, task: &Value) -> R<()> {
     let mut flow = task["classic"].clone();
     let a = work::current_attempt(task)?;
@@ -787,14 +817,12 @@ fn proceed(db: &Connection, p: &str, task: &Value) -> R<()> {
         }
         "review" => {
             let target = &flow["delivery"];
-            let original = work::task(db, p, id(target, "taskId")?)?;
-            let attempt = work::current_attempt(&original)?;
-            if attempt["review"]["classicWaiting"] != true
-                || reference(&original)? != *target
-                || original["classic"]["reviewerId"] != task["memberId"]
-                || original["classic"]["orderId"] != flow["orderId"]
-            {
+            let Some(original) = pending_delivery(db, p, task)? else {
                 // An older decision cannot affect the next delivery.
+                return Ok(());
+            };
+            let attempt = work::current_attempt(&original)?;
+            if attempt["review"]["classicWaiting"] != true {
                 return Ok(());
             }
             if opt(a, "result").is_none_or(|text| text.trim().is_empty()) {
@@ -806,12 +834,19 @@ fn proceed(db: &Connection, p: &str, task: &Value) -> R<()> {
                 );
             }
             let receipt = json!({"orderId":flow["orderId"],"reviewerId":task["memberId"],"workerId":original["memberId"],"ownerId":attempt["review"]["ownerId"],"taskId":task["id"],"attemptId":a["id"]});
-            db.execute("UPDATE collab_attempts SET data=json_set(json_remove(data,'$.review.inspectedBy'),'$.review.classicReport',json(?)) WHERE project=? AND task=? AND id=?",
-                params![receipt.to_string(),p,id(target,"taskId")?,id(target,"attemptId")?])?;
+            // A failed report may already have notified the owner. Keep any live
+            // notification, but let wake_idle deliver new evidence after a finished one.
+            db.execute("UPDATE collab_attempts SET data=json_set(json_remove(
+                    CASE WHEN EXISTS(SELECT 1 FROM collab_tasks w WHERE w.project=?2 AND w.id=?5
+                        AND w.data->>'$.reviewWake'=1 AND w.status IN ('succeeded','failed','cancelled'))
+                    THEN json_remove(data,'$.review.wakeTaskId') ELSE data END,
+                    '$.review.inspectedBy'),'$.review.classicReport',json(?1))
+                WHERE project=?2 AND task=?3 AND id=?4",
+                params![receipt.to_string(),p,id(target,"taskId")?,id(target,"attemptId")?,opt(&attempt["review"],"wakeTaskId")])?;
             append(
                 db,
                 p,
-                "classic.reviewed",
+                WORKFLOW.report_event,
                 opt(task, "memberId"),
                 opt(target, "taskId"),
                 opt(target, "attemptId"),

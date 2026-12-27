@@ -15,84 +15,150 @@ pub(super) fn session_request(
     Ok(request_text(db, project, &origin)?.map(|_| origin))
 }
 
+// Follow only recorded resumptions of this input. Each step uses the Session/run index.
+const INPUT_RUNS: &str = "starts AS NOT MATERIALIZED (
+    SELECT run_id,sequence,payload_json->>'$.inputMessageId' input,
+      coalesce(payload_json->>'$.continuation.runId',payload_json->>'$.reassessedRunId') previous,
+      payload_json->>'$.runtimeSnapshot.collaborationRole' role
+    FROM journal.session_events WHERE session_id=?1 AND event_type='run.started'
+), input_runs AS (
+    SELECT * FROM starts WHERE run_id=(SELECT run FROM selected)
+    UNION ALL
+    SELECT source.* FROM input_runs r JOIN starts source ON source.run_id=r.previous
+      AND source.input=r.input AND source.sequence<r.sequence
+)";
+
 // A bus wake can acquire a new human request while the resident coordinator is running.
 // Only the latest agent composition describes what its next tool call could have seen.
-fn composed_steering(db: &Connection, project: &str, session: &str, run: &str) -> R<Option<Value>> {
-    let sql = format!("{} , current_request AS (
+fn session_input(
+    db: &Connection,
+    project: &str,
+    session: &str,
+    run: &str,
+) -> R<Option<(String, Option<String>, bool)>> {
+    let sql = format!("{}, selected(run) AS (VALUES(?2)), {INPUT_RUNS}, current_request AS (
         SELECT e.session_id,e.sequence,e.payload_json FROM journal.session_events e
+        JOIN input_runs active ON active.run_id=e.run_id AND active.role='planner'
         JOIN collab_members owner ON owner.session=e.session_id AND owner.project=?3
           AND owner.data->>'$.plannerMandate'=1 AND owner.data->>'$.ownerSessionId'=owner.session
           AND owner.data->>'$.teamRootId'=owner.id
         JOIN collab_session_identity binding ON binding.session_id=owner.session AND binding.project_id=owner.project
         WHERE e.session_id=?1 AND e.run_id=?2 AND e.event_type='context.composed' AND e.payload_json->>'$.purpose'='agent'
         ORDER BY e.sequence DESC LIMIT 1
-    )
-    SELECT json_object('sessionId',?1,'runId',?2,'messageId',h.message)
-    FROM current_request c, json_each(CASE WHEN json_type(c.payload_json,'$.messages')='object'
+    ), steering AS (
+    SELECT h.run,h.message
+    FROM current_request c
+    -- Restrict provenance checks to these runs before expanding the composed messages.
+    CROSS JOIN input_runs start ON start.role='planner'
+    CROSS JOIN human h ON h.run=start.run_id AND h.kind='message.committed' AND h.seq<c.sequence
+      AND start.input IS NOT h.message AND start.sequence<h.seq
+    CROSS JOIN json_each(CASE WHEN json_type(c.payload_json,'$.messages')='object'
             THEN achbit_context(c.payload_json,c.sequence,(SELECT b.payload_json FROM journal.session_events b
               WHERE b.session_id=c.session_id AND b.sequence=json_extract(c.payload_json,'$.messages.baseV1') AND b.event_type='context.composed'))
             ELSE c.payload_json END,'$.messages') m
-    JOIN human h ON h.run=?2 AND h.kind='message.committed' AND h.seq<c.sequence
-      AND m.value->>'$.contributionId'='message:'||h.message
+      ON m.value->>'$.contributionId'='message:'||h.message
       AND m.value->>'$.role'='user' AND m.value->>'$.contributionKind'='journalMessages'
-    JOIN journal.session_events start ON start.session_id=?1 AND start.run_id=?2 AND start.event_type='run.started'
-      AND start.payload_json->>'$.runtimeSnapshot.collaborationRole'='planner'
-      AND start.payload_json->>'$.inputMessageId' IS NOT h.message AND start.sequence<h.seq
     WHERE EXISTS(SELECT 1 FROM journal.session_events accepted WHERE accepted.session_id=?1
-      AND accepted.event_type='input.accepted' AND (accepted.run_id IS NULL OR accepted.run_id=?2)
+      AND accepted.event_type='input.accepted' AND (accepted.run_id IS NULL OR accepted.run_id=h.run)
       AND accepted.payload_json->>'$.messageId'=h.message AND accepted.sequence>start.sequence AND accepted.sequence<h.seq)
-    ORDER BY h.seq DESC LIMIT 1", network::HUMAN_INPUTS);
-    read_json(db, &sql, params![session, run, project])
+    ORDER BY h.seq DESC LIMIT 1)
+    SELECT run,message,1 AS steered FROM steering
+    UNION ALL SELECT run_id,input,0 FROM input_runs WHERE previous IS NULL
+    ORDER BY steered DESC LIMIT 1", network::HUMAN_INPUTS);
+    Ok(db
+        .query_row(&sql, params![session, run, project], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?)
 }
 
 fn recorded_request(db: &Connection, project: &str, session: &str, run: &str) -> R<Option<Value>> {
     let has_journal = source::has_journal(db)?;
-    if has_journal {
-        if let Some(origin) = composed_steering(db, project, session, run)? {
-            return Ok(Some(origin));
-        }
+    let (source_run, message, steered) = if has_journal {
+        session_input(db, project, session, run)?
+    } else {
+        None
+    }
+    .unwrap_or_else(|| (run.to_owned(), None, false));
+    // A wake binds its attempt to the first run. Resuming creates no new assignment.
+    let direct =
+        message.map(|message| json!({"sessionId":session,"runId":source_run,"messageId":message}));
+    if steered {
+        return Ok(direct);
     }
     if let Some(origin) = read_json(db, "SELECT json_extract(t.data,'$.userRequest') FROM collab_attempts a
         JOIN collab_tasks t ON t.project=a.project AND t.id=a.task WHERE a.project=? AND a.session=? AND a.run=?
-        AND json_type(t.data,'$.userRequest')='object'",params![project,session,run])? {
+        AND json_type(t.data,'$.userRequest')='object'",params![project,session,source_run])? {
         return Ok(Some(origin));
     }
-    if let Some(origin) = read_json(db,"SELECT min(coalesce(src.data->'$.userRequest',e.payload->'$.userRequest'))
+    let inbox = json_rows(db,"SELECT DISTINCT coalesce(src.data->'$.userRequest',e.payload->'$.userRequest','null')
         FROM collab_attempts a JOIN collab_tasks w ON w.project=a.project AND w.id=a.task AND w.data->>'$.inboxWake'=1
         JOIN collab_external_inputs i ON i.project=w.project AND i.wake_task=w.id
         JOIN collab_deliveries d ON d.project=i.project AND d.id=i.delivery
         JOIN collab_events e ON e.project=d.project AND e.seq=d.seq
         LEFT JOIN collab_tasks src ON src.project=e.project AND src.id=e.task
-        WHERE a.project=? AND a.session=? AND a.run=?
-        HAVING count(*)=count(coalesce(src.data->'$.userRequest',e.payload->'$.userRequest'))
-        AND count(DISTINCT coalesce(src.data->'$.userRequest',e.payload->'$.userRequest'))=1",params![project,session,run])? {
-        return Ok(Some(origin));
+        WHERE a.project=? AND a.session=? AND a.run=?",params![project,session,source_run])?;
+    if !inbox.is_empty() {
+        return shared_request(db, has_journal, inbox);
     }
     // A coalesced wake can cover several deliveries and returned opinions. Only inherit
     // an origin when every item points to the same initiating user request.
-    if let Some(origin) = read_json(db, "WITH wake AS (
-        SELECT t.project,t.id FROM collab_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
+    let reviews = json_rows(db, "WITH wake AS (
+        SELECT t.project,t.id,t.member FROM collab_attempts a JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
         WHERE a.project=? AND a.session=? AND a.run=? AND json_extract(t.data,'$.reviewWake')=1
       ), sources(data) AS (
-        SELECT t.data FROM wake w JOIN collab_attempts d ON d.project=w.project AND json_extract(d.data,'$.review.wakeTaskId')=w.id
+        SELECT t.data FROM wake w CROSS JOIN collab_attempts d ON d.project=w.project AND json_extract(d.data,'$.review.wakeTaskId')=w.id
         JOIN collab_tasks t ON t.project=d.project AND t.id=d.task
+        -- A new notification may have moved the live pointer since this wake ended.
+        UNION ALL SELECT t.data FROM wake w CROSS JOIN collab_events e ON e.project=w.project
+          AND e.seq>(SELECT min(seq) FROM collab_events WHERE project=w.project AND task=w.id AND type='task.created')
+          AND e.type='attempt.review.assigned' AND e.member=w.member AND e.payload->>'$.wakeTaskId'=w.id
+        LEFT JOIN collab_attempts d ON d.project=e.project AND d.task=e.task AND d.id=e.attempt
+        LEFT JOIN collab_tasks t ON t.project=d.project AND t.id=d.task WHERE ?4
         UNION ALL SELECT t.data FROM wake w JOIN collab_tasks t ON t.project=w.project AND json_extract(t.data,'$.returnWakeId')=w.id
-      ) SELECT min(json_extract(data,'$.userRequest')) FROM sources
-      HAVING count(*)=count(CASE WHEN json_type(data,'$.userRequest')='object' THEN 1 END)
-        AND count(DISTINCT json_extract(data,'$.userRequest'))=1", params![project,session,run])? {
-        return Ok(Some(origin));
+      ) SELECT DISTINCT coalesce(data->'$.userRequest','null') FROM sources", params![project,session,source_run,source_run!=run])?;
+    if !reviews.is_empty() {
+        return shared_request(db, has_journal, reviews);
     }
-    if !has_journal {
+    // request_text checks project binding, author and synthetic assignments for every source.
+    Ok(direct)
+}
+
+fn same_order(a: &Value, b: &Value) -> bool {
+    ["sessionId", "messageId", "taskId"]
+        .iter()
+        .all(|key| a[*key] == b[*key])
+}
+
+// Older receipts can name the resumed run. Only combine these when the latest
+// recorded run leads back through every cited run to the same original input.
+fn shared_request(db: &Connection, has_journal: bool, mut origins: Vec<Value>) -> R<Option<Value>> {
+    if origins.len() <= 1 {
+        return Ok(origins.pop().filter(Value::is_object));
+    }
+    let first = &origins[0];
+    let (Some(session), Some(message)) = (opt(first, "sessionId"), opt(first, "messageId")) else {
+        return Ok(None);
+    };
+    if !has_journal
+        || first.get("taskId").is_some()
+        || !origins.iter().all(|o| same_order(o, first))
+    {
         return Ok(None);
     }
-    read_json(db, "SELECT json_object('sessionId',s.session_id,'runId',s.run_id,'messageId',json_extract(i.payload_json,'$.messageId'))
-        FROM journal.session_events s JOIN collab_session_identity c ON c.session_id=s.session_id AND c.project_id=?
-        JOIN journal.session_events i ON i.session_id=s.session_id AND i.event_type='message.committed'
-          AND json_extract(i.payload_json,'$.messageId')=json_extract(s.payload_json,'$.inputMessageId')
-          AND json_extract(i.payload_json,'$.role')='user'
-        WHERE s.session_id=? AND s.run_id=? AND s.event_type='run.started'
-          AND coalesce(json_extract(s.payload_json,'$.runtimeSnapshot.projectAssignment'),0)=0",
-        params![project,session,run])
+    let sql = format!("WITH RECURSIVE candidates(run) AS (
+        SELECT value->>'$.runId' FROM json_each(?2)
+    ), selected(run) AS (
+        SELECT c.run FROM candidates c CROSS JOIN starts s ON s.run_id=c.run ORDER BY s.sequence DESC LIMIT 1
+    ), {INPUT_RUNS}
+    SELECT json_object('sessionId',?1,'runId',run_id,'messageId',input)
+    FROM input_runs WHERE previous IS NULL AND input=?3
+      AND NOT EXISTS(SELECT run FROM candidates EXCEPT SELECT run_id FROM input_runs)");
+    read_json(
+        db,
+        &sql,
+        params![session, serde_json::to_string(&origins)?, message],
+    )
 }
 
 pub(super) fn link_request(
@@ -202,10 +268,14 @@ pub(super) fn order_status(
         return Ok(None);
     };
     let origin = &task["userRequest"];
-    if !coordinates(owner, session)
-        || origin["sessionId"] != session
-        || session_request(db, p, session, run)?.as_ref() != Some(origin)
-    {
+    if !coordinates(owner, session) || origin["sessionId"] != session {
+        return Ok(None);
+    }
+    // Older receipts may point to a resumed run. Match the same order key as acceptance_record.
+    let Some(current) = session_request(db, p, session, run)? else {
+        return Ok(None);
+    };
+    if !same_order(&current, origin) {
         return Ok(None);
     }
     Ok(Some(match order_acceptance(db, p, origin)? {

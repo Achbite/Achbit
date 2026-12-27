@@ -630,6 +630,19 @@ fn session_identities_preserve_long_scope_and_run_in_collaboration_context() {
         assert_eq!(event["summary"], body);
         assert!(event["payload"].get("text").is_none());
     }
+    let team = st.run_command(
+        json!({"action":"team.setClassic","projectId":"p","scopeSessionId":session,
+        "requestId":"setup","enabled":true,"plannerId":root}),
+        false,
+    );
+    let direct = st.run_command(json!({"action":"task.create","projectId":"p","sessionId":session,"runId":run,
+        "requestId":"direct","memberId":team["classicTeam"]["workerIds"][0],"title":"Ask lead","deliverTo":coordinator["name"]}),true);
+    let receipt = st.run_command(
+        json!({"action":"attempt.read","projectId":"p","sessionId":session,"runId":run,
+        "taskId":direct["id"],"attemptId":direct["attempts"][0]["id"]}),
+        true,
+    );
+    assert_eq!(receipt["directDelivery"]["recipientId"], root);
     let too_long = "x".repeat(65537);
     for (field, value) in [("text", json!(too_long)), ("to", json!([too_long]))] {
         let mut invalid = json!({"action":"message.send","sessionId":session,"runId":run,
@@ -683,7 +696,7 @@ fn finish_classic(st: &Store, stage: &str, result: &str, expected: &str) {
             assert!(prompt.contains(t["classic"]["coordinatorId"].as_str().unwrap()));
         }
         if stage == "execute" {
-            let coordinator = id(&t["classic"], "coordinatorId")?.to_owned();
+            let coordinator = identity_field(&t["classic"], "coordinatorId")?.to_owned();
             assert!(classic::check_result_route(db, "p", id(t, "id")?, &[coordinator]).is_err());
             classic::check_result_route(
                 db,
@@ -732,8 +745,7 @@ fn finish_classic(st: &Store, stage: &str, result: &str, expected: &str) {
     .unwrap()
 }
 
-#[test]
-fn classic_external_reviewer_receives_evidence_without_peer_mail_or_authority() {
+fn external_review(driver: &str) -> (Store, Value, ExternalJob) {
     let st = Store::new();
     planner(&st, "a");
     let root = activate(&st, "a");
@@ -751,16 +763,22 @@ fn classic_external_reviewer_receives_evidence_without_peer_mail_or_authority() 
         "r",
         json!({"inputMessageId":"q","runtimeSnapshot":{"collaborationRole":"planner"}}),
     );
-    st.run_command(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":"pi","name":"Pi","enabled":true,"kind":"pi","executable":"pi"}}),false);
+    st.run_command(json!({"action":"registry.save","expectedRevision":0,"entity":{"id":driver,"name":driver,"enabled":true,"kind":driver,"executable":driver}}),false);
     st.run_command(json!({"action":"member.save","projectId":"p","scopeSessionId":"a","expectedRevision":0,"rememberAsDefault":false,
-        "entity":{"id":"critic","name":"Critic","roleDescription":"Old assignment","registrationId":"pi","managerId":root["id"]}}),false);
+        "entity":{"id":"critic","name":"Critic","roleDescription":"Old assignment","registrationId":driver,"managerId":root["id"]}}),false);
     let team=st.run_command(json!({"action":"team.setClassic","projectId":"p","scopeSessionId":"a","enabled":true,"requestId":"setup","reviewerId":"critic","plannerId":root["id"]}),false)["classicTeam"].clone();
     let task=st.run_command(json!({"action":"task.create","projectId":"p","sessionId":"a","runId":"r","requestId":"go","title":"Check a file","memberId":team["workerIds"][0]}),true);
     finish_classic(&st, "execute", "Change whitespace", "Check a file");
     let j = claimed_external(&st.c, &st.s).unwrap().unwrap();
+    (st, task, j)
+}
+
+#[test]
+fn classic_external_reviewer_receives_evidence_without_peer_mail_or_authority() {
+    let (st, task, j) = external_review("pi");
     assert!(j.prompt.contains("Change whitespace") && j.prompt.contains("advisory"));
     assert!(!j.vendor_execution && !j.network_access);
-    assert_ne!(j.official_subagents, Some(true));
+    assert_eq!(j.official_subagents, None);
     assert!(!j.prompt.contains("Old assignment") && !j.prompt.contains("Use project_mailbox"));
     st.run_command(json!({"action":"message.send","projectId":"p","sessionId":"a","runId":"r","requestId":"q","type":"question","to":["critic"],"text":"Unrelated mail"}),true);
     assert!(external_inbox::offer_external_mail(&st.c, &st.s, &j)
@@ -788,6 +806,156 @@ fn classic_external_reviewer_receives_evidence_without_peer_mail_or_authority() 
     let receipt=st.run_command(json!({"action":"attempt.read","projectId":"p","sessionId":"a","runId":"r","taskId":task["id"],"attemptId":task["attempts"][0]["id"]}),true);
     assert_eq!(receipt["reviewReport"]["text"], "See style issue.");
     assert_eq!(receipt["attempt"]["review"]["status"], "pending");
+}
+
+#[test]
+fn independent_reviews_disable_supported_official_subagents() {
+    for driver in ["codex", "dsh"] {
+        let (_store, _task, job) = external_review(driver);
+        assert_eq!(job.kind, driver);
+        assert_eq!(job.official_subagents, Some(false));
+        assert!(!job.vendor_execution && !job.network_access);
+    }
+}
+
+#[test]
+fn external_review_retry_waits_for_new_evidence_only_on_the_original_delivery() {
+    for superseded in [false, true] {
+        let (st, task, failed) = external_review("pi");
+        finish_external(&st.c, &st.s, &failed, "failed", "Driver unavailable").unwrap();
+        let delivery = json!({"action":"attempt.read","projectId":"p","sessionId":"a","runId":"r",
+            "taskId":task["id"],"attemptId":task["attempts"][0]["id"]});
+        let read = || st.run_command(delivery.clone(), true);
+        let decision = read()["attempt"]["review"]["decisionId"].clone();
+        let retry = json!({"action":"task.retry","projectId":"p","requestId":"retry","scopeSessionId":"a",
+            "taskId":failed.task_id,"attemptId":failed.attempt_id});
+        if superseded {
+            st.run_command(
+                json!({"action":"task.review","projectId":"p","requestId":"cancel-review",
+                "taskId":task["id"],"attemptId":delivery["attemptId"],"decisionId":decision,
+                "decision":"revise","note":"Redo without whitespace changes"}),
+                false,
+            );
+            let error = st.cmd(retry, false).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("Review delivery is no longer pending"));
+            assert!(claimed_external(&st.c, &st.s).unwrap().is_none());
+            continue;
+        }
+        let retried = st.run_command(retry, false);
+        assert_eq!(read()["attempt"]["review"]["classicWaiting"], true);
+        assert_eq!(retried["attempts"][0]["result"], "Driver unavailable");
+        let job = claimed_external(&st.c, &st.s).unwrap().unwrap();
+        assert_ne!(job.attempt_id, failed.attempt_id);
+        assert!(job.independent_report);
+        finish_external(&st.c, &st.s, &job, "succeeded", "Second review").unwrap();
+        let receipt = read();
+        assert_eq!(receipt["reviewReport"]["text"], "Second review");
+        assert_eq!(receipt["reviewReport"]["attemptId"], job.attempt_id);
+        assert_eq!(receipt["attempt"]["review"]["decisionId"], decision);
+        assert_eq!(receipt["attempt"]["review"]["status"], "pending");
+        assert_eq!(retried["attempts"][1]["dutyReadOnly"], true);
+    }
+}
+
+#[test]
+fn retried_report_replaces_only_a_finished_review_notification() {
+    for state in ["running", "reinspected", "finished", "queued"] {
+        let running = matches!(state, "running" | "reinspected");
+        let replace = matches!(state, "finished" | "running");
+        let (st, delivery, job) = external_review("pi");
+        finish_external(&st.c, &st.s, &job, "failed", "offline").unwrap();
+        for (seq, run) in [(5, "plan"), (6, "r")] {
+            st.fact("a", seq, "run.settled", run, json!({"outcome":"completed"}));
+        }
+        let notification = || {
+            transaction(&st.c, &st.s, |db| {
+                review::wake_idle(db, "p")?;
+                let parent = work::task(db, "p", id(&delivery, "id")?)?;
+                let review = &work::current_attempt(&parent)?["review"];
+                work::task(db, "p", id(review, "wakeTaskId")?)
+            })
+            .unwrap()
+        };
+        let first = notification();
+        assert_eq!(first["status"], "queued");
+        let inspect = || {
+            st.run_command(
+                json!({"action":"attempt.read","projectId":"p","sessionId":"a","runId":"inspect",
+            "taskId":delivery["id"],"attemptId":delivery["attempts"][0]["id"]}),
+                true,
+            )
+        };
+        if state == "finished" {
+            finish_direct(&st, &first, "succeeded", "Awaiting the retry");
+        } else if running {
+            transaction(&st.c, &st.s, |db| {
+                work::task_action(db, "p", "task.claim", &json!({"taskId":first["id"],
+                    "attemptId":first["attempts"][0]["id"],"targetSessionId":"a","runId":"inspect"}), None)
+            }).unwrap();
+            st.fact(
+                "a",
+                7,
+                "run.started",
+                "inspect",
+                json!({"runtimeSnapshot":{"projectAssignment":true,"collaborationRole":"planner"}}),
+            );
+            assert_eq!(
+                inspect()["attempt"]["review"]["inspectedBy"],
+                first["memberId"]
+            );
+        }
+        st.run_command(
+            json!({"action":"task.retry","projectId":"p","requestId":"retry","scopeSessionId":"a",
+            "taskId":job.task_id,"attemptId":job.attempt_id}),
+            false,
+        );
+        let retried = claimed_external(&st.c, &st.s).unwrap().unwrap();
+        finish_external(&st.c, &st.s, &retried, "succeeded", "Report now available").unwrap();
+        if running {
+            assert_eq!(notification()["id"], first["id"]);
+            let source = transaction(&st.c, &st.s, |db| {
+                review::session_request(db, "p", "a", "inspect")
+            })
+            .unwrap();
+            assert_eq!(source.unwrap(), delivery["userRequest"]);
+            if state == "reinspected" {
+                assert_eq!(inspect()["reviewReport"]["text"], "Report now available");
+            }
+            finish_direct(&st, &first, "succeeded", "Awaiting a decision");
+            st.fact(
+                "a",
+                8,
+                "run.settled",
+                "inspect",
+                json!({"outcome":"completed"}),
+            );
+        }
+        let current = notification();
+        assert_eq!(
+            current["status"],
+            if state == "reinspected" {
+                "succeeded"
+            } else {
+                "queued"
+            }
+        );
+        assert_eq!(first["id"] != current["id"], replace);
+        if replace {
+            finish_direct(&st, &current, "succeeded", "No further action");
+        }
+        assert_eq!(notification()["id"], current["id"]);
+        transaction(&st.c, &st.s, |db| {
+            let tasks = work::tasks(db, "p")?;
+            assert_eq!(tasks.iter().filter(|t| t["reviewWake"] == true).count(), if replace {2} else {1});
+            let results: i64 = db.query_row(
+                "SELECT count(*) FROM collab_events WHERE project='p' AND task=? AND type='message.sent' AND payload->>'$.type'='task.result'",
+                [id(&delivery, "id")?], |r| r.get(0))?;
+            assert_eq!(results, 1);
+            Ok(())
+        }).unwrap();
+    }
 }
 
 #[test]
@@ -877,7 +1045,7 @@ fn classic_worker_report_is_bound_to_the_formal_review_without_an_early_inbox_tu
             .into_iter()
             .find(|t| t["classic"]["stage"] == "execute")
             .unwrap();
-        let owner = id(&t["classic"], "coordinatorId")?;
+        let owner = identity_field(&t["classic"], "coordinatorId")?;
         let delivery = mail::command(db, "p", owner, "message.recv", &json!({"replyTo":t["id"]}))?
             ["deliveries"][0]
             .clone();

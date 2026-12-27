@@ -175,7 +175,7 @@ fn offer(db: &Connection, job: &work::ExternalJob) -> R<Option<Vec<Value>>> {
     if attempt["id"] != job.attempt_id {
         return fail("external_agent_cancelled");
     }
-    if task["classic"]["stage"] == "review" {
+    if workflow::independent(&task) {
         return Ok(Some(Vec::new()));
     }
     if let Some(delivery) = opt(attempt, "acceptedReplyDeliveryId") {

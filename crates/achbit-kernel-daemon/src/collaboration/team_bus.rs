@@ -115,7 +115,7 @@ fn descriptor(
         // task.created owns the actual assignment. This edge only names its inputs.
         "classic.material" => state("classic", Value::Null, "attached"),
         "classic.assigned" => state("classic", Value::Null, req(payload, "stage")?),
-        "classic.reviewed" => message(actor, json!([id(payload, "ownerId")?]), kind),
+        "classic.reviewed" => message(actor, json!([identity_field(payload, "ownerId")?]), kind),
         "classic.reported" => state("classic", json!("review"), "reported"),
         "classic.escalated" => state("classic", Value::Null, "escalated"),
         "project.accepted" => message(actor, json!(["@user"]), kind),

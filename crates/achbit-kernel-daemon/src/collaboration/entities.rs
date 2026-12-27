@@ -170,7 +170,9 @@ pub(super) fn registry_action(db: &Connection, a: &str, v: &Value) -> R<Value> {
                 data["expectedEndpoint"] = json!(u.as_str());
             }
             if let Some(policy) = opt(e, "officialSubagents") {
-                if !matches!(kind, "dsh" | "codex") || !matches!(policy, "allowed" | "disabled") {
+                if !crate::external_agent::supports_subagent_control(kind)
+                    || !matches!(policy, "allowed" | "disabled")
+                {
                     return fail("This driver has no verified official subagent control");
                 }
                 data["officialSubagents"] = json!(policy);

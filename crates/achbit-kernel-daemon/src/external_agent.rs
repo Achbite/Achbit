@@ -346,6 +346,20 @@ fn installed_package_version(kind: Kind, program: &Path) -> Option<String> {
     None
 }
 
+pub(crate) fn supports_subagent_control(kind: &str) -> bool {
+    matches!(kind, "codex" | "dsh")
+}
+
+// Independent reports always run managed in a fresh home, even for a vendor registration.
+// Managed Pi disables auto-loaded extensions and has no official subagent switch.
+pub(crate) fn review_subagents(kind: &str, transport: &str) -> Result<Option<bool>, &'static str> {
+    match (kind, transport) {
+        ("pi", "native-protocol") => Ok(None),
+        (driver, "native-protocol") if supports_subagent_control(driver) => Ok(Some(false)),
+        _ => Err("external_agent_official_subagents_unsupported"),
+    }
+}
+
 /// The coordinator can discover the adapter contract before a process is started.
 pub(crate) fn registered_adapter(registration: &Value) -> Option<Value> {
     if registration["launchMode"] == "manual" {

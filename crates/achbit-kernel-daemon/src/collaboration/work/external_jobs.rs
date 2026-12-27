@@ -148,6 +148,19 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
         };
         let base = id(reg, "id")?;
         let independent_report = workflow::independent(&task_data);
+        let kind = req(reg, "kind")?;
+        let transport = opt(reg, "transport").unwrap_or("native-protocol");
+        let official_subagents = if independent_report {
+            match crate::external_agent::review_subagents(kind, transport) {
+                Ok(control) => control,
+                Err(reason) => {
+                    reject_launch(db, &project_id, &task_data, reason)?;
+                    continue;
+                }
+            }
+        } else {
+            opt(reg, "officialSubagents").map(|policy| policy == "allowed")
+        };
         let mut prompt = String::new();
         if let Some(role) = opt(&attempt_data, "roleDescription").filter(|_| !independent_report) {
             prompt.push_str(role);
@@ -243,15 +256,11 @@ fn claim_external_job(db: &Transaction<'_>) -> R<Option<ExternalJob>> {
             storage_key: crate::external_agent::registration_storage_key(reg).map_err(Failure)?,
             #[cfg(unix)]
             account_profile: opt(reg, "accountProfile").unwrap_or("managed").into(),
-            kind: req(reg, "kind")?.into(),
+            kind: kind.into(),
             provider_profile: opt(reg, "providerProfile").map(str::to_owned),
             expected_endpoint: opt(reg, "expectedEndpoint").map(str::to_owned),
-            official_subagents: if independent_report {
-                Some(false)
-            } else {
-                opt(reg, "officialSubagents").map(|policy| policy == "allowed")
-            },
-            transport: opt(reg, "transport").unwrap_or("native-protocol").into(),
+            official_subagents,
+            transport: transport.into(),
             args: reg["args"]
                 .as_array()
                 .into_iter()

@@ -60,7 +60,7 @@ pub(super) fn configure(
 /// Use the original attempt's events. A member can send ordinary letters with
 /// the same tags before settling, and a retry can address the same recipient.
 pub(super) fn receipt(db: &Connection, p: &str, task: &Value, attempt: &Value) -> R<Value> {
-    let target = id(task, "deliverTo")?;
+    let target = identity_field(task, "deliverTo")?;
     let row = read_json(db,
         concat!("SELECT json_object(
            'recipientId',?4,'messageId',coalesce(e.payload->>'$.messageId',e.payload->>'$.message.messageId'),

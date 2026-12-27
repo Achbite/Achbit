@@ -655,30 +655,32 @@ pub(super) fn external_command(
     attempt: &str,
     command_body: &Value,
 ) -> R<Value> {
-    let independent: Option<bool> = db
+    let active: Option<(String, bool)> = db
         .query_row(
-            "SELECT (t.data->>'$.classic.stage') IS 'review' FROM collab_attempts a
+            "SELECT t.data, (a.data->>'$.dutyReadOnly') IS 1 FROM collab_attempts a
          JOIN collab_tasks t ON t.project=a.project AND t.id=a.task
          JOIN collab_members m ON m.project=t.project AND m.id=t.member
          WHERE a.project=? AND a.id=? AND t.member=? AND a.status='running' AND t.status='running'
          AND json_extract(a.data,'$.registration.id')=json_extract(m.data,'$.registrationId')
          AND coalesce(json_extract(t.data,'$.cancelRequested'),0)=0",
             params![p, attempt, m],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    match independent {
-        None => return fail("No active mandate for this attempt"),
-        Some(true) => {
-            return fail("An independent report cannot use the team mailbox or manage tasks")
-        }
-        Some(false) => {}
+    let (task, read_only) =
+        active.ok_or_else(|| Failure("No active mandate for this attempt".into()))?;
+    if workflow::independent(&serde_json::from_str(&task)?) {
+        return fail("An independent report cannot use the team mailbox or manage tasks");
     }
     let me = enabled_member(db, p, m)?;
-    if matches!(command_body["action"].as_str(), Some("task.create" | "task.retry" | "task.review")) && db.query_row(
-        "SELECT json_extract(data,'$.dutyReadOnly') IS 1 FROM collab_attempts WHERE project=? AND id=?",
-        params![p,attempt], |row|row.get::<_,bool>(0)
-    )?{return fail("Read-only duty cannot delegate new work");}
+    if read_only
+        && matches!(
+            command_body["action"].as_str(),
+            Some("task.create" | "task.retry" | "task.review")
+        )
+    {
+        return fail("Read-only duty cannot delegate new work");
+    }
     match req(command_body, "action")? {
         "message.send" => repeat(db, p, m, command_body, || {
             send(db, p, &me, command_body, Some(attempt))

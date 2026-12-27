@@ -348,7 +348,7 @@ async fn windows_scoped_attempt_read_with_official_pi() {
     ] {
         let mut foreign = cmd.clone();
         foreign[key] = json!(value);
-        assert!(st.command_is_rejected(foreign), "{key}");
+        assert!(st.rejected(foreign), "{key}");
     }
     for (_, path, original) in &jobs {
         assert_eq!(std::fs::read(path).unwrap(), *original);
