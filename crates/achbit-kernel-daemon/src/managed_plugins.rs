@@ -6,6 +6,7 @@ mod jobs;
 mod leases;
 pub(crate) mod market_search;
 pub(crate) use leases::ReaderLease;
+mod status_projection;
 mod store;
 
 use crate::{ApiResponse, ReadyState};
@@ -148,7 +149,7 @@ fn status_entry(plugin: NativePlugin) -> Result<Value, String> {
     let error = reg
         .current
         .as_ref()
-        .and_then(|item| access::validate(plugin, &root, item, true).err());
+        .and_then(|item| status_projection::check(plugin, &root, item).err());
     let state = if error.is_some() {
         "damaged"
     } else if reg.current.is_some() {

@@ -244,14 +244,29 @@ pub(super) fn validate(
         );
     }
     if full {
-        let mut reader = fs::File::open(&file).map_err(|e| e.to_string())?;
-        let mut hash = Sha256::new();
-        std::io::copy(&mut reader, &mut hash).map_err(|e| e.to_string())?;
-        if format!("{:x}", hash.finalize()) != item.release.executable_sha256 {
-            return Err("Native plugin digest mismatch. Repair the installed version.".into());
-        }
+        verify_digest(&file, &item.release.executable_sha256)?;
     }
     Ok(file)
+}
+
+pub(super) fn verify_digest(file: &Path, expected: &str) -> Result<(), String> {
+    let mut opts = fs::File::options();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut reader = opts.open(file).map_err(|e| e.to_string())?;
+    if !reader.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("Expected a regular native program".into());
+    }
+    let mut hash = Sha256::new();
+    std::io::copy(&mut reader, &mut hash).map_err(|e| e.to_string())?;
+    if format!("{:x}", hash.finalize()) != expected {
+        return Err("Native plugin digest mismatch. Repair the installed version.".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn selection(plugin: NativePlugin) -> Result<Selection, String> {
