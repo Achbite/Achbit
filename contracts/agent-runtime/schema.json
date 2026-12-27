@@ -2299,6 +2299,8 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["schemaVersion", "type", "commandId", "sessionId", "runId", "callId", "approvalId", "decision"],
+          "if": {"required": ["authorizationScope"]},
+          "then": {"properties": {"decision": {"const": "allow"}}},
           "properties": {
             "schemaVersion": {"const": "achbit.command.v3"},
             "type": {"const": "approval.respond"},
@@ -2418,8 +2420,8 @@
             "commandId": {"$ref": "#/$defs/Id"},
             "sessionId": {"$ref": "#/$defs/Id"},
             "messageId": {"$ref": "#/$defs/Id"},
-            "expectedRevision": {"type": "integer", "minimum": 0},
-            "text": {"$ref": "#/$defs/Id"},
+            "expectedRevision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+            "text": {"type": "string"},
             "hostBinding": {
               "type": "object",
               "additionalProperties": false,
@@ -2954,7 +2956,7 @@
                   "commandId": {"$ref": "#/$defs/Id"},
                   "messageId": {"$ref": "#/$defs/Id"},
                   "text": {"type": "string"},
-                  "filesystemReferences": {"type": "array", "items": {"$ref": "#/$defs/FilesystemReference"}},
+                  "filesystemReferences": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/FilesystemReference"}},
                   "pluginSelections": {"type": "array", "items": {"$ref": "#/$defs/PluginSelectionInput"}},
                   "guidanceReferences": {"type": "array", "items": {"$ref": "#/$defs/GuidanceReference"}}
                 }
@@ -4468,6 +4470,10 @@
         "contextWindowTokens": {"type": "integer", "minimum": 1},
         "cacheReadInputTokens": {"type": "integer", "minimum": 0},
         "cacheMissInputTokens": {"type": "integer", "minimum": 0}
+      },
+      "dependentRequired": {
+        "cacheReadInputTokens": ["cacheMissInputTokens"],
+        "cacheMissInputTokens": ["cacheReadInputTokens"]
       }
     },
     "ContextCompositionReceipt": {
@@ -4837,6 +4843,7 @@
         },
         "filesystemReferences": {
           "type": "array",
+          "maxItems": 8,
           "items": {
             "$ref": "#/$defs/FilesystemReference"
           }
@@ -5002,8 +5009,17 @@
         "secondaryError": {"type": "object", "required": ["code"], "additionalProperties": false, "properties": {"code": {"const": "shell_cleanup_failed"}}},
         "stdout": {"type": "string", "maxLength": 2000}, "stderr": {"type": "string", "maxLength": 2000}, "truncated": {"const": true}
       },
-      "if": {"properties": {"commandOutcome": {"const": "exited"}}},
-      "then": {"required": ["exitCode"], "properties": {"exitCode": {"type": "integer"}}}, "else": {"properties": {"exitCode": {"type": "null"}}}
+      "allOf": [
+        {
+          "if": {"properties": {"commandOutcome": {"const": "exited"}}},
+          "then": {"required": ["exitCode"], "properties": {"exitCode": {"type": "integer"}}},
+          "else": {"properties": {"exitCode": {"type": "null"}}}
+        },
+        {
+          "if": {"anyOf": [{"required": ["cleanupOsError"]}, {"required": ["secondaryError"]}]},
+          "then": {"properties": {"tempCleanup": {"const": "failed"}}}
+        }
+      ]
     },
     "ShellActivityProjection": {
       "type": "object",

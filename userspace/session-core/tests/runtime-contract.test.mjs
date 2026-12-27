@@ -87,3 +87,62 @@ test('the public schema validates Session producers and rejects missing executio
   const unknownProjectionFact = { ...projection, inferredSuccess: true };
   assert.throws(() => assertRuntimeContract('SessionProjection', unknownProjectionFact), /inferredSuccess/);
 });
+
+test('message edits require a positive safe revision and can keep attachments without text', () => {
+  const edit = { ...messageCommand('session:edit', 'command:edit', ''), type: 'message.edit', messageId: 'message:1' };
+  const validate = expectedRevision => assertRuntimeContract('ConversationCommand', { ...edit, expectedRevision });
+  validate(1);
+  validate(Number.MAX_SAFE_INTEGER);
+  for (const revision of [0, Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => validate(revision), /expectedRevision/u);
+});
+
+test('only approval grants can carry an authorization scope', () => {
+  const respond = fields => assertRuntimeContract('ConversationCommand', {
+    schemaVersion: 'achbit.command.v3', type: 'approval.respond', sessionId: 's', commandId: 'c',
+    runId: 'r', callId: 'call', approvalId: 'approval', ...fields,
+  });
+  respond({ decision: 'deny' });
+  respond({ decision: 'allow' });
+  respond({ decision: 'allow', authorizationScope: 'sessionFiles' });
+  assert.throws(() => respond({ decision: 'deny', authorizationScope: 'sessionFiles' }), /decision/u);
+});
+
+test('submission, queued events and queued projections share the eight-reference limit', () => {
+  const refs = Array.from({ length: 9 }, (_, i) => ({
+    referenceId: 'ref:' + i, workspaceId: 'workspace:' + i, logicalPath: '.', displayName: 'Folder ' + i, kind: 'directory',
+  }));
+  const command = messageCommand('session:queue', 'command:queue', 'Queue files');
+  const event = { schemaVersion: 'achbit.session-event.v5', type: 'input.queued', sessionId: command.sessionId,
+    eventId: 'event:queue', runId: 'run:queue', occurredAt: '2026-01-01T00:00:00Z', sequence: 1 };
+  const payload = { commandId: command.commandId, messageId: 'message:queue', text: command.text };
+  const projection = { ...payload, runId: event.runId, sequence: event.sequence, createdAt: event.occurredAt,
+    status: 'queued', pluginSelections: [] };
+  for (const validate of [
+    filesystemReferences => assertRuntimeContract('ConversationCommand', { ...command, filesystemReferences }),
+    filesystemReferences => assertRuntimeContract('SessionEvent', { ...event, payload: { ...payload, filesystemReferences } }),
+    filesystemReferences => assertRuntimeContract('QueuedInputProjection', { ...projection, filesystemReferences }),
+  ]) {
+    validate(refs.slice(0, 8));
+    assert.throws(() => validate(refs), /filesystemReferences/u);
+  }
+});
+
+test('provider cache counters are optional as a pair', () => {
+  const validate = fields => assertRuntimeContract('ProviderTokenUsage',
+    { inputTokens: 100, outputTokens: 1, contextWindowTokens: 1024, ...fields });
+  validate({});
+  validate({ cacheReadInputTokens: 40, cacheMissInputTokens: 60 });
+  assert.throws(() => validate({ cacheReadInputTokens: 40 }), /cacheMissInputTokens/u);
+  assert.throws(() => validate({ cacheMissInputTokens: 60 }), /cacheReadInputTokens/u);
+});
+
+test('host shell cleanup errors require a failed cleanup independently of the command outcome', () => {
+  const validate = (tempCleanup, fields) => assertRuntimeContract('HostShellReceipt',
+    { executionScope: 'host', commandOutcome: 'exited', exitCode: 1, tempCleanup, ...fields });
+  validate('removed', {});
+  validate('failed', {});
+  for (const error of [{ cleanupOsError: 5 }, { secondaryError: { code: 'shell_cleanup_failed' } }]) {
+    validate('failed', error);
+    assert.throws(() => validate('removed', error), /tempCleanup/u);
+  }
+});
