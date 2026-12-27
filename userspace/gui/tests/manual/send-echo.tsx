@@ -81,12 +81,18 @@ if (scenario === 'unsent-attachments') {
       mediaType: name.endsWith('.pdf') ? 'application/pdf' : 'text/plain', byteLength: 1024 })) }] };
 }
 const attempts: ConversationCommand[] = [];
-function setApproval(phase: 'automatic' | 'human', decision?: 'question' | 'plan') {
+function setApproval(phase: 'automatic' | 'human', decision?: 'question' | 'plan' | 'github-read' | 'github-write') {
   if (scenario !== 'approval-message') throw Error('Not the approval fixture');
   const seq = p.revision + 1, identity = { runId: run.runId, sequence: seq, createdAt: epoch };
   const a: NonNullable<SessionProjection['pendingApproval']> = { ...identity, approvalId: 'approval:fixture-read', callId: 'call:read',
     preview: { summary: 'Read fixture.txt', effects: ['workspaceRead'], logicalTargets: ['fixture.txt'], approvalReviewer: 'agent',
       ...(phase === 'human' ? {review: {decision:'ask',reason:'Fixture requires a human decision.'}} : {}) } };
+  if (decision === 'github-read' || decision === 'github-write') {
+    const write = decision === 'github-write';
+    a.preview = { summary: 'GitHub', effects: write ? ['network', 'external'] : ['network'],
+      operation: { toolName: write ? 'github.issue.create' : 'github.actions.logs', arguments: {} },
+      reviewPolicy: { githubConnection: true }, logicalTargets: ['fixture/demo'] };
+  }
   const question: SessionProjection['pendingInteraction'] = decision !== 'question' ? null : { ...identity, kind: 'question', mode: 'wait',
     interactionId: 'question:separate', callId:'call:q', status:'pending', prompt:'Which layout?', allowFreeform:true };
   const plan = decision === 'plan' ? { ...identity, planId:'plan:separate', revision:1, callId:'call:p',

@@ -70,8 +70,14 @@ export default function GitHubPluginAccount({ chinese, inline = false, deferResu
         }
       }
     };
+    const refocus = () => setRefreshKey(value => value + 1);
+    window.addEventListener('focus', refocus);
     void refresh();
-    return () => { abort.abort(); clearTimeout(timer); };
+    return () => {
+      window.removeEventListener('focus', refocus);
+      abort.abort();
+      clearTimeout(timer);
+    };
   }, [pauseRefresh, refreshKey, language]);
 
   useEffect(() => {

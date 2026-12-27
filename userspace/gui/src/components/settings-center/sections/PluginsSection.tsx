@@ -11,7 +11,7 @@ import { localizePlugin, pluginSearchTerms, uiPluginText } from '../../../plugin
 import { useUiLanguage } from '../../../useUiLanguage';
 import { useSettingsSearchEntries } from '../settingsSearch';
 import { useInterfaceReloadGuard } from '../../../services/interfaceReload';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, useEffect, useMemo, useRef, useState } from 'react';
 import type { PluginCatalogItem } from '@achbit/protocol';
 import { normalizeUiLanguage, t, activeT } from '../../../i18n';
 import { getPluginCatalog } from '../../../services/localAgentApi';
@@ -65,7 +65,7 @@ const managedSettings = { guidance: 'skills.mounts', cli: 'plugins.sources', ser
 /** Inventory reads the existing settings owners and live display registry; saving does not invent runtime state. */
 export interface PluginsView { tab: 'all' | 'enabled' | 'discover'; search: string }
 
-export default function PluginsSection({ view, setView }: { view: PluginsView; setView(view: PluginsView): void }) {
+export default function PluginsSection({ active = true, view, setView }: { active?: boolean; view: PluginsView; setView(view: PluginsView): void }) {
   const { tab, search } = view;
   const settings = useSettingsStore((state) => state.effectiveSettings);
   const patch = useSettingsStore((state) => state.patchUserSetting);
@@ -506,7 +506,11 @@ export default function PluginsSection({ view, setView }: { view: PluginsView; s
                     </div>
                   </details>
                 )}
-                {item.id === 'plugin://github@first-party' && item.enabled && <GitHubPluginAccount chinese={chinese} />}
+                {item.id === 'plugin://github@first-party' && item.enabled && (
+                  <Activity mode={active && tab !== 'discover' ? 'visible' : 'hidden'}>
+                    <GitHubPluginAccount chinese={chinese} />
+                  </Activity>
+                )}
                 {item.key === 'mcp.servers' && item.source && (
                   <PluginConnectionForm
                     source={item.source}

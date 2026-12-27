@@ -40,6 +40,7 @@ import { checkRichFormatBoundaries } from './rich-format-boundary-check.mjs';
 import { checkFileAttachmentCards } from './file-attachment-cards-check.mjs';
 import { checkAttachmentThumbnails } from './attachment-thumbnails-check.mjs';
 import { checkDisplayPlugins } from './display-plugin-check.mjs';
+import { checkGitHubAccount } from './github-account-check.mjs';
 import { checkPluginMarketplace } from './plugin-marketplace-check.mjs';
 import { checkSettingsPages, checkCompletionWindow } from './settings-system-check.mjs';
 import { checkReleaseHighlights } from './release-highlights-check.mjs';
@@ -311,7 +312,9 @@ try {
     await evaluate(`(()=>{const e=document.querySelector('select[aria-label="${label}"]');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change',{bubbles:true}))})()`);
     await frame();
   };
-  if (process.argv.includes('--plugin-marketplace')) {
+  if (process.argv.includes('--github-account')) {
+    await checkGitHubAccount(controls);
+  } else if (process.argv.includes('--plugin-marketplace')) {
     await checkPluginMarketplace({ navigate, evaluate, cmd, until, click, frame, key, type, selectFixture, record });
   } else if (process.argv.includes('--member-rich-scale')) {
     await checkMemberRichScale(controls);
