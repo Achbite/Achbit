@@ -72,7 +72,7 @@ export function requestOutputLimit(
 type BudgetSnapshot = { events: readonly SessionEvent[]; state: SessionState };
 
 function matchingMeasurement(snapshot: BudgetSnapshot, runtime: RunRuntimeSnapshot) {
-  const usage = snapshot.state.contextUsage ?? snapshot.state.inputCalibrationBeforeSearch;
+  const usage = snapshot.state.contextUsage ?? snapshot.state.inputCalibration;
   const prior = usage && snapshot.state.contextCompositions.find((item) => item.providerRequestId === usage.providerRequestId);
   const checkpointAfterUsage = usage && snapshot.events.some((event) => event.type === 'context.compacted' && event.sequence > usage.sequence);
   const previousProvider = usage && snapshot.state.runRuntimeSnapshots[usage.runId]?.provider;
@@ -94,8 +94,8 @@ export function pressureReached(
   budget: ReturnType<typeof conversationBudget>,
 ): boolean {
   const measurement = matchingMeasurement(snapshot, runtime);
-  const last = snapshot.state.contextUsage;
-  if (budget.daily && measurement && last && last.inputTokens + last.outputTokens >= budget.pressureAt) return true;
+  const last = measurement?.usage;
+  if (budget.daily && last && last.inputTokens + last.outputTokens >= budget.pressureAt) return true;
   return estimateInput(receipt, measurement) >= budget.pressureAt;
 }
 
