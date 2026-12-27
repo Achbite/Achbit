@@ -480,7 +480,12 @@ fn host_proxy_path_allowed(method: &str, path: &str) -> bool {
     if method == Method::OPTIONS.as_str() {
         return true;
     }
-    if method == "POST" && path == "/api/conversation/storage/maintenance" {
+    if method == "POST"
+        && matches!(
+            path,
+            "/api/conversation/storage/maintenance" | "/api/host/plugins/github/link"
+        )
+    {
         return true;
     }
     let segments = path
@@ -657,6 +662,18 @@ mod tests {
     #[test]
     fn plugin_installation_has_one_explicit_host_proxy_route() {
         assert_exact_route("POST", "GET", "/api/host/plugins/install");
+    }
+
+    #[test]
+    fn github_account_link_exposes_only_the_exact_post_route() {
+        let path = "/api/host/plugins/github/link";
+        assert_exact_route("POST", "GET", path);
+        for method in ["DELETE", "PATCH", "PUT"] {
+            assert!(!host_proxy_path_allowed(method, path));
+        }
+        for other in [format!("{path}/"), path.replace("/github", "//github")] {
+            assert!(!host_proxy_path_allowed("POST", &other));
+        }
     }
 
     #[tokio::test]
