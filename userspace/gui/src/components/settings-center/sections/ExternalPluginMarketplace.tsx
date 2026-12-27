@@ -1,3 +1,4 @@
+import { PluginFailure } from './PluginFailure';
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { t, type UiLanguage } from '../../../i18n';
 import { adaptationMessage, fetchExternalDirectory, type ExternalDirectory, type ExternalListing, type ExternalSource } from '../../../services/externalPluginMarketplace';
@@ -62,7 +63,7 @@ function AdaptationDialog({ language, entry, assessment, close }: {
           setDraft({ requestId: crypto.randomUUID(), message: event.target.value });
         }} />
       </label>
-      {error && <p className="settings-error" role="alert">{error}</p>}
+      {error && <PluginFailure language={language} summary={t(language, 'settings.plugins.market.sendFailed')} detail={error} />}
       {!conversations && <p role="status">{t(language, 'settings.plugins.market.unavailable')}</p>}
       <div className="settings-actions">
         <Button disabled={busy} onClick={close}>{t(language, 'settings.plugins.cancel')}</Button>
@@ -144,7 +145,7 @@ function ExternalListingRow({ item, language, link }: Pick<Props, 'language' | '
         <Button size="compact" variant="secondary" onClick={() => setEditing(true)}>{label('adaptSnapshot')}</Button>
       </div>
     </div>}
-    {error && <p role="alert" className="plugin-market__error settings-error">{error}</p>}
+    {error && <PluginFailure language={language} summary={label(assessment ? 'saveFailed' : 'inspectFailed')} detail={error} />}
     {editing && <AdaptationDialog language={language} entry={item} assessment={assessment} close={() => setEditing(false)} />}
   </article>;
 }
@@ -195,7 +196,7 @@ export default function ExternalPluginMarketplace({ language, source, link }: Pr
     <p className="plugin-market__meta">{label(github ? 'githubHint' : source + 'Hint')} {label('externalHint')}</p>
     {ready && !result && <p role="status">{label('loading')}</p>}
     {result && 'error' in result && <>
-      <p role="alert" className="settings-error">{label('failed', { error: result.error })}</p>
+      <PluginFailure language={language} summary={label('failed')} detail={result.error} />
       <Button onClick={() => load(request.query, request.page)}>{label('retry')}</Button>
     </>}
     {directory && github && <div className="plugin-market__tools">

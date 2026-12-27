@@ -500,6 +500,7 @@
 .plugin-native__failure [role=alert] { color:var(--ac-danger); }
 .plugin-native__failure details { min-width:0; }
 .plugin-native__releases { grid-column:2/-1; min-width:0; }
+.plugin-native__releases.plugin-market__action { grid-column:3; grid-row:1; padding-block:0; }
 .plugin-native__releases select { width:auto; max-width:100%; }
 .plugin-import.plugin-native__plan { width:min(440px,calc(100vw - 32px)); }
 .plugin-native__plan .settings-actions { justify-content:flex-end; padding-block-end:0; flex-wrap:wrap; }

@@ -2,15 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { t, type UiLanguage } from '../../../i18n';
 import {
   displayState, nativePlugins, readNativeReleases, registrations,
-  type NativeAction, type NativeId, type NativeRegistration, type NativeRelease, type NativeStatus,
+  type NativeAction, type NativeId, type NativeRegistration, type NativeRelease,
 } from '../../../services/managedNative';
-import { remoteHostLabel } from '../../../services/hostTarget';
+import { isRemoteHost, remoteHostLabel } from '../../../services/hostTarget';
 import { Button, DisclosureSummary, ModalDialog, NativeSelect, UiIcon } from '../../../ui-components';
 import { errorText } from '../../../ui-plugins/runtime';
+import { PluginFailure } from './PluginFailure';
 import type { ManagedNative } from './useManagedNative';
 
 interface Props { language: UiLanguage; manager: ManagedNative }
-const target = (host: NativeStatus) => [remoteHostLabel(), host.target, host.platform].filter(Boolean).join(' · ');
 const download = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(2)} MiB`;
 const actionLabel = (language: UiLanguage, action: NativeAction) => t(language, 'settings.native.' + action);
 const pluginName = (language: UiLanguage, id: NativeId) => t(language, 'plugins.builtin.' + nativePlugins[id].slug + '.name');
@@ -19,12 +19,8 @@ function Failure({ language, message, retry, market }: {
   language: UiLanguage; message: string; market?: boolean; retry(): void;
 }) {
   return <div className="plugin-native__failure">
-    <span role="alert">{t(language, market ? 'settings.native.marketFailed' : 'settings.native.failed')}</span>
+    <PluginFailure language={language} summary={t(language, market ? 'settings.native.marketFailed' : 'settings.native.failed')} detail={message} />
     <Button size="compact" onClick={retry}>{t(language, 'settings.plugins.refresh')}</Button>
-    <details className="settings-disclosure">
-      <DisclosureSummary>{t(language, 'settings.native.details')}</DisclosureSummary>
-      <code>{message}</code>
-    </details>
   </div>;
 }
 
@@ -50,7 +46,7 @@ export function NativeFeedback({ language, manager }: Props) {
       onClose={cancel} initialFocusRef={cancelButton} returnFocusRef={opener}>
       <section className="plugin-import plugin-native__plan">
         <h3>{name} · {label}</h3>
-        <strong>{target(host)}</strong>
+        <strong>{remoteHostLabel()?.trim() || t(language, isRemoteHost() ? 'settings.native.remoteHost' : 'settings.native.currentHost')}</strong>
         <p>{t(language, plan.action === 'remove' && entry.bundledAvailable === false
           ? 'settings.native.removeOnlyCopy' : 'settings.native.' + plan.action + 'Effect', { name })}</p>
         {replacing && <>
@@ -98,9 +94,9 @@ export function NativeManagement({ language, manager, entry, openMarket }: Entry
     </Button>
   );
   return <div className="plugin-native__management">
-    <span>{[t(language, 'settings.native.state.' + state), entry.version, target(host)].filter(Boolean).join(' · ')}</span>
+    <span>{[t(language, 'settings.native.state.' + state), entry.version && 'v' + entry.version].filter(Boolean).join(' · ')}</span>
     {!host.marketConfigured && (state === 'missing' || state === 'damaged') &&
-      <p>{t(language, 'settings.native.marketUnavailable.' + nativePlugins[id].slug)}</p>}
+      <p>{t(language, 'settings.native.marketUnavailable', { name: pluginName(language, id) })}</p>}
     {entry.revision !== null && <div className="settings-actions">
       {host.marketConfigured && <Button size="compact" variant="outline" onClick={() => openMarket(id)}>
         {t(language, state === 'missing' ? 'settings.native.viewReleases' : 'settings.plugins.market.discover')}
@@ -110,6 +106,10 @@ export function NativeManagement({ language, manager, entry, openMarket }: Entry
       {entry.bundledAvailable !== false && state !== 'bundled' && button('restore')}
       {installed && button('remove')}
     </div>}
+    <details className="settings-disclosure">
+      <DisclosureSummary>{t(language, 'settings.native.hostDetails')}</DisclosureSummary>
+      <code>{host.target} · {host.platform}</code>
+    </details>
   </div>;
 }
 
@@ -185,6 +185,10 @@ export function NativeMarketEntry({ language, manager, manage, entry, versions, 
   }, [release, selected, select]);
   if (!host) return null;
   const action = entry.version ? 'update' : 'install';
+  const canManage = entry.state !== 'removed';
+  const canRestore = entry.state === 'removed' && entry.bundledAvailable !== false && entry.revision !== null;
+  const chooseVersion = list && (list.choices.length > 1 || !release);
+  const singleAction = !canManage && !canRestore && release && !chooseVersion;
   const name = pluginName(language, id);
   return <article className="plugin-market__entry plugin-native" aria-label={name}>
     <span className="plugin-market__icon" aria-hidden="true"><UiIcon name="artifact" size={19} /></span>
@@ -193,21 +197,24 @@ export function NativeMarketEntry({ language, manager, manage, entry, versions, 
       <p className="plugin-market__description">{t(language, 'plugins.builtin.' + nativePlugins[id].slug + '.description')}</p>
       <div className="plugin-market__meta">{version ? 'Achbit · v' + version : 'Achbit'}</div>
     </div>
-    <div className="plugin-market__action">
+    {canManage && <div className="plugin-market__action">
       <Button size="compact" variant="secondary" onClick={() => manage(id)}>{t(language, 'settings.plugins.market.manage')}</Button>
-    </div>
-    <div className="plugin-native__releases">
+    </div>}
+    <div className={'plugin-native__releases' + (singleAction ? ' plugin-market__action' : '')}>
+      {canRestore && <Button size="compact" variant="secondary" disabled={busy}
+        onClick={event => review(event.currentTarget, id, 'restore')}>{actionLabel(language, 'restore')}</Button>}
       {!list && !failed && <span role="status">{t(language, 'settings.plugins.market.loading')}</span>}
       {release === null && <span role="status">{t(language, 'settings.native.withdrawn')}</span>}
       {list && entry.revision !== null && (list.choices.length ? <>
-        <NativeSelect value={release?.version ?? ''} disabled={busy || failed} aria-label={t(language, 'settings.native.version', { name })}
+        {chooseVersion && <NativeSelect value={release?.version ?? ''} disabled={busy || failed} aria-label={t(language, 'settings.native.version', { name })}
           onChange={event => {
             const match = list.choices.find(v => v.version === event.target.value);
             if (match) select(match);
           }}>
           {!release && <option disabled value="">{t(language, 'settings.native.reselect')}</option>}
           {list.choices.map(v => <option key={v.version} value={v.version}>{v.version} · {download(v.bytes)}</option>)}
-        </NativeSelect>
+        </NativeSelect>}
+        {!chooseVersion && entry.version && release && <span>v{release.version} · {download(release.bytes)}</span>}
         <Button variant="outline" size="compact" disabled={busy || failed || !release}
           onClick={event => { if (release) review(event.currentTarget, id, action, release); }}>{actionLabel(language, action)}</Button>
       </> : release !== null && <span>{t(language, list.latest ? 'settings.native.latest' : 'settings.native.noVersion')}</span>)}

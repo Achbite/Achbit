@@ -1,18 +1,16 @@
+import trustedPlugins from '../../session-core/src/local-agent/pluginCapabilities.json';
 import searchTerms from '../../../config/ui/plugin-search-terms.json';
 import { bundledSkills } from '@achbit/protocol';
 import type { GuidanceReference, PluginCatalogItem, PluginCatalogProjection, PluginSelectionInput } from '@achbit/protocol';
 import { t, type UiLanguage } from './i18n';
 
 const builtinText: Record<string, string> = {
-  'plugin://documents@builtin': 'documents',
+  ...Object.fromEntries(trustedPlugins.map(({ uri, slug }) => [uri, slug])),
   'plugin://achbit-documents@builtin': 'documentDesign',
   'plugin://achbit-frontend-design@builtin': 'frontendDesign',
   'plugin://achbit-backend-design@builtin': 'backendDesign',
   'plugin://achbit-code-simplification@builtin': 'codeSimplification',
   'plugin://achbit-skill-creator@builtin': 'skillCreator',
-  'plugin://github@first-party': 'github',
-  'plugin://pdf@first-party': 'pdf',
-  'plugin://arxiv@first-party': 'arxiv',
   'plugin://computer-use@builtin': 'computerUse',
   'plugin://chrome-devtools@builtin': 'chrome',
   'plugin://containers@builtin': 'containers',

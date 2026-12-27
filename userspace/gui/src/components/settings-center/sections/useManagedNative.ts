@@ -123,7 +123,7 @@ export function useManagedNative(refreshInstalled: () => Promise<void>, publishe
   }
 
   function confirm() {
-    if (!host || transfer.phase !== 'confirm') return;
+    if (!host || transfer.phase !== 'confirm' || reviewedPlan.current === transfer.plan) return;
     const signal = begin();
     setTransfer({ phase: 'applying', id: transfer.id });
     reviewedPlan.current = transfer.plan;

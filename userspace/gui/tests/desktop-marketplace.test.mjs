@@ -66,3 +66,63 @@ test('market row metadata never exposes backend target, platform or state as the
     assert.doesNotMatch(html, /linux-arm64|a7d88d8b0efc-817fd79964dead37|独立安装|native:achbit-arxiv/);
   }
 });
+
+test('all trusted native plugins share local effects, labels, setup summaries and market discovery', async t => {
+  const { nativePlugins, nativeIdFor, planNativeAction } = await loadGuiModule(t, '/src/services/managedNative.ts');
+  const { pluginSetupSummary } = await loadGuiModule(t, '/src/components/local-agent/ApprovalOperationDetails.tsx');
+  const { marketplaceView } = await loadGuiModule(t, view);
+  const { t: translate } = await loadGuiModule(t, '/src/i18n.ts');
+  const release = { version: '1.1.0', bytes: 990, sha256: 'd'.repeat(64) };
+  let plan;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, data: plan }));
+  const local = { ...host, platform: 'linux-arm64' };
+  for (const [slug, effect] of [['pdf', 'workspaceRead'], ['arxiv', 'networkRead'], ['documents', 'workspaceWrite'], ['github', 'external']]) {
+    const registrationId = 'native:achbit-' + slug;
+    const contract = nativePlugins[registrationId];
+    assert.equal(contract?.effect, effect);
+    assert.equal(nativeIdFor(contract.uri), registrationId);
+    const current = { registrationId, state: 'removed', enabled: true, version: null, revision: 17 };
+    const target = { ...local, plugins: { [registrationId]: current } };
+    const catalog = { target: target.target, entries: [], native: [{ registrationId, versions: [release] }] };
+    for (const language of ['zh-CN', 'en-US']) {
+      const name = translate(language, 'plugins.builtin.' + slug + '.name');
+      for (const key of ['settings.native.permissions.' + slug, 'plugins.builtin.' + slug + '.name']) {
+        assert.ok(translate(language, key) && translate(language, key) !== key);
+      }
+      assert.equal(marketplaceView(catalog, target, { ...filter, language, query: name }).total, 1);
+      const logical = 'official-market:' + registrationId;
+      const preview = { effects: ['external'], logicalTargets: [logical], summary: 'Run plugin.install: ' + logical,
+        operation: { toolName: 'plugin.install', arguments: { registrationId } } };
+      const label = pluginSetupSummary(preview, language);
+      assert.ok(label?.includes(name) && !label.includes(registrationId));
+      assert.equal(pluginSetupSummary({ ...preview, authorizationScope: 'runCommand' }, language), undefined);
+    }
+    plan = { ...release, registrationId, effect, currentVersion: null, enabled: true, planId: 'plan-17', revision: 17,
+      target: target.target, platform: target.platform, action: 'install' };
+    const review = () => planNativeAction(target, registrationId, 'install', new AbortController().signal, release);
+    assert.deepEqual(await review(), plan);
+    plan = { ...plan, effect: 'untrusted' };
+    await assert.rejects(review(), /plan changed/);
+  }
+});
+
+test('missing plugins offer install without manage or a redundant version selector, installed plugins retain management', async t => {
+  const { NativeMarketEntry, NativeManagement } = await loadGuiModule(t, '/src/components/settings-center/sections/ManagedNative.tsx');
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const release = { version: '1.1.0', bytes: 990, sha256: 'd'.repeat(64) };
+  const missing = { ...registration, state: 'removed', version: null, revision: 1, bundledAvailable: false };
+  const props = { manager: { host: { ...host, platform: 'linux-arm64' } }, language: 'en-US', entry: missing,
+    versions: [release], failed: false, manage() {}, selections: [{}, () => {}] };
+  const render = changes => renderToStaticMarkup(createElement(NativeMarketEntry, { ...props, ...changes }));
+  const html = render({});
+  assert.match(html, />Install</u);
+  assert.doesNotMatch(html, /Manage|<select|linux-arm64|a7d88d8b0efc-817fd79964dead37/u);
+  assert.match(render({ versions: [release, { ...release, version: '1.0.0' }] }), /<select/u);
+  const installed = { ...missing, state: 'installed', version: '1.1.0', previousVersion: '1.0.0' };
+  assert.match(render({ entry: installed }), /Manage/u);
+  const management = renderToStaticMarkup(createElement(NativeManagement, { ...props, entry: installed }));
+  assert.match(management, /Roll back/u);
+  assert.match(management, /<details class="settings-disclosure">.*a7d88d8b0efc-817fd79964dead37.*linux-arm64.*<\/details>/u);
+  assert.doesNotMatch(management.split('<details')[0], /linux-arm64|a7d88d8b0efc-817fd79964dead37/u);
+});

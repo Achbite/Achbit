@@ -1,3 +1,4 @@
+import { PluginFailure } from './PluginFailure';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t, type UiLanguage } from '../../../i18n';
 import { Button, DisclosureSummary, IconButton, NativeSelect, SegmentedControl, UiIcon } from '../../../ui-components';
@@ -17,7 +18,7 @@ import { useAutoDismiss } from '../../shared/useAutoDismiss';
 
 type Kind = PluginMarketplaceEntry['kind'];
 type Installed = Awaited<ReturnType<typeof fetchInstalledMarketplacePlugins>>[number];
-type Operation = { phase: 'busy' } | { phase: 'error'; message: string };
+type Operation = { phase: 'busy' } | { phase: 'error'; reason: 'activationFailed' | 'refreshFailed' | 'installFailed'; message?: string };
 type Catalog = { phase: 'loading'; data?: Directory } | { phase: 'ready'; data: Directory }
   | { phase: 'failed'; message: string; data?: Directory };
 const kinds = ['all', 'ui', 'guidance', 'cli', 'service'] as const;
@@ -107,18 +108,20 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
   const install = async (entry: PluginMarketplaceEntry, key: string) => {
     if (pending.current.has(key)) return;
     pending.current.add(key);
+    let installedOnHost = false;
     setOperations(current => ({ ...current, [key]: { phase: 'busy' } }));
     try {
       const { plugin, application } = await installMarketplacePlugin(entry);
+      installedOnHost = true;
       setInstalled(current => [...current.filter(item => item.registrationId && plugin.registrationId
         ? item.registrationId !== plugin.registrationId : item.kind !== plugin.kind || item.path !== plugin.path), plugin]);
       const failure = application.status === 'failed'
-        ? { phase: 'error' as const, message: [label('activationFailed'), application.error].filter(Boolean).join(' ') } : undefined;
+        ? { phase: 'error' as const, reason: 'activationFailed' as const, message: application.error || undefined } : undefined;
       await onInstalled();
       setOperations(current => ({ ...current, [key]: failure }));
       setLastInstalled(failure ? null : key);
     } catch (error) {
-      setOperations(current => ({ ...current, [key]: { phase: 'error', message: String(error) } }));
+      setOperations(current => ({ ...current, [key]: { phase: 'error', reason: installedOnHost ? 'refreshFailed' : 'installFailed', message: String(error) } }));
     } finally {
       pending.current.delete(key);
       inventoryGeneration.current++;
@@ -175,7 +178,7 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
       </NativeSelect>
       <span className="plugin-market__meta">{label(source === 'achbit' ? 'reviewed' : 'unreviewed')}</span>
     </label>
-    {linkError && <p role="alert" className="settings-error">{linkError}</p>}
+    {linkError && <PluginFailure language={language} summary={label('linkFailed')} detail={linkError} />}
     {source !== 'achbit' ? <ExternalPluginMarketplace key={source} source={source} language={language} link={link} /> : <>
     <div className="plugin-market__tools">
       <label className="plugin-market__search"><UiIcon name="search" size={16} />
@@ -207,10 +210,11 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
         {label(expanded ? 'lessTags' : 'moreTags')}
       </Button>}
     </div>}
-    {inventoryError && <p role="alert" className="settings-error">{label('inventoryFailed', { error: inventoryError })}</p>}
+    {inventoryError && <PluginFailure language={language} summary={label('inventoryFailed')} detail={inventoryError} />}
     {loading && <p role="status">{label('loading')}</p>}
     {(catalog.phase === 'failed' || wrongTarget) && <div>
-      <p role="alert" className="settings-error">{wrongTarget ? label('targetChanged') : catalog.phase === 'failed' && label('failed', { error: catalog.message })}</p>
+      <PluginFailure language={language} summary={label(wrongTarget ? 'targetChanged' : 'failed')}
+        detail={catalog.phase === 'failed' ? catalog.message : undefined} />
       <Button onClick={refresh}>{label('retry')}</Button>
     </div>}
     {!wrongTarget && (modern ? view.native.map(({ entry, listing }) =>
@@ -248,7 +252,7 @@ export default function PluginMarketplace({ active, language, onInstalled, onMan
         {local && !verifiedMatches.length && !inventoryLoading && !inventoryError &&
           <p className="plugin-market__details">{label('localOnly')}</p>}
         {lastInstalled === key && verifiedMatches.length > 0 && !inventoryLoading && !inventoryError && <p role="status" className="plugin-market__success">{label('installed')}</p>}
-        {operation?.phase === 'error' && <p role="alert" className="plugin-market__error settings-error">{operation.message}</p>}
+        {operation?.phase === 'error' && <PluginFailure language={language} summary={label(operation.reason)} detail={operation.message} />}
         <details className="plugin-market__details">
           <DisclosureSummary>{label('details')}</DisclosureSummary>
           <dl>

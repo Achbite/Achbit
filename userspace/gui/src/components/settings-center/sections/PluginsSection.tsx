@@ -1,3 +1,4 @@
+import { PluginFailure } from './PluginFailure';
 import { useRemoteConnectionId } from '../../../state/appStatusStore';
 import { ConfirmRemoval } from '../ConfirmRemoval';
 import PluginMarketplace from './PluginMarketplace';
@@ -596,11 +597,9 @@ function HostPlugins({ active = true, view, setView }: PluginProps) {
                 onClick={() => setExpanded(expanded === item.id ? null : item.id)}
                />
             </div>
-            {(item.error || itemErrors[item.id]) && (
-              <p role="alert" className="settings-error">
-                {itemErrors[item.id] ?? item.error}
-              </p>
-            )}
+            {(item.error || itemErrors[item.id]) && (item.native
+              ? <PluginFailure language={language} summary={t(language, 'settings.plugins.failed')} detail={itemErrors[item.id] ?? item.error} />
+              : <p role="alert" className="settings-error">{itemErrors[item.id] ?? item.error}</p>)}
             {expanded === item.id && (
               <div className="plugin-manager__detail">
                 <dl>

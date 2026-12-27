@@ -1,13 +1,14 @@
+import trustedPlugins from '../../../session-core/src/local-agent/pluginCapabilities.json';
 import { getHostConnectionHeaders, getKernelApiBase } from './hostTarget';
 import { isRecord as objectRecord } from './local-agent/shape';
 
 // The client owns the names and permission descriptions presented for approval.
 // Never derive either from strings in a downloaded release.
-export const nativePlugins = {
-  'native:achbit-pdf': { slug: 'pdf', query: 'PDF', effect: 'workspaceRead', uri: 'plugin://pdf@first-party' },
-  'native:achbit-arxiv': { slug: 'arxiv', query: 'arXiv', effect: 'networkRead', uri: 'plugin://arxiv@first-party' },
-} as const;
-export type NativeId = keyof typeof nativePlugins;
+export type NativeId = `native:achbit-${string}`;
+export const nativePlugins = Object.fromEntries(
+  trustedPlugins.map(({ registrationId, slug, query, effect, uri }) => [registrationId, { slug, query, effect, uri }]),
+) as Record<NativeId, Pick<typeof trustedPlugins[number], 'slug' | 'query' | 'effect' | 'uri'>>;
+
 const pdfId: NativeId = 'native:achbit-pdf';
 export const pdfReaderUri = nativePlugins[pdfId].uri;
 const nativeIds = Object.keys(nativePlugins) as NativeId[];

@@ -2,6 +2,14 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
   const root = 'https://github.com/example/achbit-market-fixture', commit = 'a'.repeat(40);
   const source = root + '/tree/' + commit, license = root + '/blob/' + commit + '/LICENSE';
   const download = root + '/releases/download/1.0.0/echo.zip';
+  const revealFailure = async (scope, message) => {
+    const alert = scope + ' [role=alert]';
+    const field = 'document.querySelector(' + JSON.stringify(alert) + ')';
+    await until(field + '?.textContent.includes(' + JSON.stringify(message) + ')');
+    await until(field + '?.querySelector("details:not([open])") && !' + field + '.innerText.includes(' + JSON.stringify(message) + ')');
+    await click(alert + ' summary');
+    await until(field + '?.innerText.includes(' + JSON.stringify(message) + ')');
+  };
   const waitForAction = (selector, label) => until(`(() => {
     const button = document.querySelector(${JSON.stringify(selector)});
     return button?.textContent === ${JSON.stringify(label)} && !button.disabled;
@@ -34,6 +42,7 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
       && await showsAdd() && enabledRows.length === 1 && allRows.includes(enabledRows[0]) && !enabledRows.includes('Layout preview plugin'));
     await click(marketButton);
     await until(`document.querySelector(${target})?.querySelector('[role=alert]')?.textContent.includes('503')`);
+    await revealFailure(market, '503');
     const failedOnce = await evaluate('window.marketplaceFixture.requests === 1');
     await click(market + ' [role="alert"] + button');
     await until(`document.querySelector(${target})?.querySelectorAll('details').length === 2`);
@@ -106,7 +115,7 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
     let retriedInstall = false;
     if (lang === 'en-US') {
       await evaluate("window.marketplaceFixture.finish('reject')");
-      await until(`document.querySelector(${JSON.stringify(echoRow + ' [role="alert"]')})?.innerText.includes('Archive checksum mismatch')`);
+      await revealFailure(echoRow, 'Archive checksum mismatch');
       await attempt();
       retriedInstall = await evaluate('window.marketplaceFixture.commands.length===2');
     }
@@ -114,6 +123,7 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
     const manage = lang === 'zh-CN' ? '管理' : 'Manage';
     await waitForAction(echoBtn, manage);
     const success = await evaluate(`document.querySelector(${JSON.stringify(echoRow + ' [role="status"]')})?.innerText || ''`);
+    if (lang === 'en-US') await revealFailure(echoRow, 'Fixture startup failed');
     const error = await evaluate(`document.querySelector(${JSON.stringify(echoRow + ' [role="alert"]')})?.innerText || ''`);
     await click(echoBtn);
     await until("[...document.querySelectorAll('.plugin-manager__summary[aria-expanded=true]')].some(b=>b.textContent.includes('Echo Tools'))");
@@ -196,7 +206,7 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
       !refresh.guards[0].busy && refresh.guards[0].label.includes('@example/long-pi'));
     const send = '.plugin-market__draft .settings-actions button:last-child';
     await click(send);
-    await until("document.querySelector('.plugin-market__draft [role=alert]')?.innerText.includes('Lost acknowledgement')");
+    await revealFailure('.plugin-market__draft', 'Lost acknowledgement');
     const retained = await evaluate(`window.marketplaceFixture.guardedWhileSending && window.marketplaceFixture.refresh().status === 'needsUser' &&
       !window.marketplaceFixture.guards()[0].busy && document.querySelector('.plugin-market__draft textarea').value==='Edited request for review'`);
     await click(send);
@@ -210,7 +220,7 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
     await selectFixture(sourcePicker, 'dsh');
     await until("document.querySelector('.plugin-market article h3')?.innerText==='example/sample-dsh'");
     await click(inspect);
-    await until("document.querySelector('.plugin-market article [role=alert]')?.innerText.includes('503')");
+    await revealFailure('.plugin-market article', '503');
     await click(inspect);
     await until("document.querySelector('.plugin-market__assessment')");
     const runtime = await assessed();
@@ -266,7 +276,7 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
   await selectFixture('Language','en-US');
   await selectFixture('Page','plugins');
   await click('#setting-plugin-marketplace');
-  await until("document.querySelector('.plugin-market [role=alert]')?.innerText.includes('503')");
+  await revealFailure('.plugin-market', '503');
   await click('.plugin-market [role="alert"] + button');
   const titles = () => evaluate("[...document.querySelectorAll('.plugin-market article h3')].map(e => e.innerText)");
   await until("document.querySelector('.plugin-market nav button:last-child')");
@@ -302,6 +312,7 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
   await evaluate('window.marketplaceFixture.installElsewhere()');
   await click(echoButton);
   await waitForAction(echoButton, 'Manage');
+  await revealFailure('.plugin-market article', 'Plugin already registered');
   const conflict = await evaluate("({error:document.querySelector('.plugin-market article [role=alert]')?.innerText,commands:window.marketplaceFixture.commands.length,requests:window.marketplaceFixture.requests})");
   await record('plugin-market-concurrent-install', conflict, conflict.error?.includes('Plugin already registered') && conflict.commands === 1 && conflict.requests === requests);
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -385,6 +396,7 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
   await evaluate('marketplaceFixture.catalogFailed = true');
   await click(reload);
   await until("document.querySelector('.plugin-market [role=alert]')?.textContent.includes('Invalid signature')");
+  await revealFailure('.plugin-market', 'Invalid signature');
   const failure = await evaluate(`({ publicReads: marketplaceFixture.requests, writes: marketplaceFixture.commands.length,
     articles: document.querySelectorAll('.plugin-market article').length })`);
   await record('market-signature-stop', failure, !failure.publicReads && !failure.writes && !failure.articles);
@@ -396,9 +408,21 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
   await click('.plugin-market [role="alert"] + button');
   await until("marketplaceFixture.catalogReads === 5");
   await frame();
-  const retry = await evaluate(`({ status:marketplaceFixture.statusReads, ready:!!document.querySelector('.plugin-native__releases select'),
+  const retry = await evaluate(`({ status:marketplaceFixture.statusReads, ready:document.querySelector('.plugin-native__releases button:enabled')?.textContent === 'Install',
+    version:document.querySelector('.plugin-native .plugin-market__meta')?.textContent,
+    buttons:document.querySelectorAll('.plugin-native button').length,
+    selects:document.querySelectorAll('.plugin-native select').length,
     alert:document.querySelector('.plugin-market [role=alert]')?.textContent })`);
-  await record('market-host-changed', retry, retry.status === reads + 1 && retry.ready && !retry.alert);
+  await record('market-host-changed', retry, retry.status === reads + 1 && retry.ready && !retry.alert
+    && retry.version === 'Achbit · v1.1.0' && retry.buttons === 1 && retry.selects === 0);
+  await evaluate("marketplaceFixture.withdraw = false");
+  await click(reload);
+  await until("marketplaceFixture.catalogReads === 6");
+  await frame();
+  const more = await evaluate(`({ ready:!!document.querySelector('.plugin-native__releases select'),
+    version:document.querySelector('.plugin-native__releases select')?.value,
+    choices:document.querySelectorAll('.plugin-native__releases option').length })`);
+  await record('market-host-version-options', more, more.ready && more.version === '1.1.0' && more.choices === 2);
 
   await navigate('settings-layout', { taggedMarket: '1', slowLegacy: '1' });
   await selectFixture('Page', 'plugins');
@@ -406,8 +430,9 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
   await until("typeof marketplaceFixture.releasePublic === 'function'");
   await frame();
   const early = await evaluate(`({ native:marketplaceFixture.nativeReads, requests:marketplaceFixture.requests,
-    install:document.querySelector('.plugin-native__releases button')?.disabled })`);
+    install:document.querySelector('.plugin-native__releases button')?.disabled,
+    redundant:!!document.querySelector('.plugin-native select') || document.querySelectorAll('.plugin-native button').length!==1 })`);
   await evaluate('marketplaceFixture.releasePublic()');
   await until("document.querySelectorAll('.plugin-market article').length===3");
-  await record('market-old-independent', early, early.native === 1 && early.requests === 1 && early.install === false);
+  await record('market-old-independent', early, early.native === 1 && early.requests === 1 && early.install === false && !early.redundant);
 }
