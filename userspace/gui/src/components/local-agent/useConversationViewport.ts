@@ -467,6 +467,12 @@ export function useReadingViewport({
   }
   const bodyHandlers: React.HTMLAttributes<HTMLDivElement> = {
     tabIndex: 0,
+    onClick: (event) => {
+      // Native fragment navigation needs to release a pinned message or leave the tail.
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = event.target instanceof Element && event.target.closest('a[data-footnote-ref], a[data-footnote-backref]');
+      if (link) readerGesture(link.hasAttribute('data-footnote-ref') ? 1 : -1);
+    },
     onWheel: (event) => {
       if (event.defaultPrevented || event.ctrlKey) return;
       if (!event.deltaY || innerConsumesScroll(event.target, event.deltaY)) return;
