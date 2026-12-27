@@ -85,12 +85,8 @@ fn print_help() {
         language().text("cli.collaborationUsage"),
         language().text("terminal.launchHelp")
     );
-    for key in [
-        "cli.pluginsUsage",
-        "cli.manageUsage",
-        "cli.configUsage",
-        "cli.chatManagement",
-    ] {
+    command_help("plugins");
+    for key in ["cli.manageUsage", "cli.configUsage", "cli.chatManagement"] {
         println!("{}", language().text(key));
     }
 }
@@ -117,9 +113,8 @@ fn offline_help_topic(args: &[String]) -> Option<&str> {
 
 fn command_help(topic: &str) {
     let key = match topic.trim_start_matches('/') {
-        "plugins" => return println!("{}", plugins::USAGE),
+        "plugins" => return println!("{}", plugins::usage()),
         "auth" => "cli.authUsage",
-        "plugins" => "cli.pluginsUsage",
         "config" | "settings" => "cli.configUsage",
         "session" | "sessions" | "list" | "new" | "resume" | "fork" | "rename" | "delete"
         | "move" | "status" => "cli.manageUsage",

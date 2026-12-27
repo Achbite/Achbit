@@ -1,10 +1,17 @@
 //! Local, advisory inventory before replacing an old CLI. No Host is started
 //! and no executable, account or workspace in the old directory is opened.
-use achbit_host_connection::UserDirectories;
+use achbit_host_connection::{plugin_artifact::NativePlugin, UserDirectories};
 use serde_json::{json, Value};
 use std::{fs, io::Read, path::Path};
 
 fn metadata(path: &Path) -> Result<Option<Value>, String> {
+    // Reject links and special files before opening old package metadata.
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err("Expected a regular metadata file".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+        _ => {}
+    }
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -44,36 +51,48 @@ fn inventory(dirs: &UserDirectories, previous: &Path) -> Result<Value, String> {
         "achbit-first-party-provider{}",
         std::env::consts::EXE_SUFFIX
     ));
-    let known = provider.is_file() && old.as_ref().is_some_and(|item| item["version"].is_string());
+    let version = old
+        .as_ref()
+        .and_then(|info| info["version"].as_str())
+        .filter(|v| !v.trim().is_empty());
+    let declared = old
+        .as_ref()
+        .and_then(|info| info.get("bundledNativePlugins"));
+    let bundles = declared.and_then(Value::as_array).filter(|rows| {
+        let mut seen = std::collections::BTreeSet::new();
+        rows.iter().all(|row| {
+            row.as_str()
+                .is_some_and(|uri| NativePlugin::from_uri(uri).is_some() && seen.insert(uri))
+        })
+    });
+    let package = match (version, declared, bundles, provider.is_file()) {
+        (Some(_), None, _, true) => "providerPresent",
+        (Some(_), Some(_), Some(rows), false) if rows.is_empty() => "coreOnly",
+        (Some(_), Some(_), Some(rows), true) if !rows.is_empty() => "providerPresent",
+        _ => "unknown",
+    };
     let mut entries = Vec::new();
-    for uri in [
-        "plugin://pdf@first-party",
-        "plugin://documents@builtin",
-        "plugin://arxiv@first-party",
-        "plugin://github@first-party",
-    ] {
-        let requires_check = if let Some(plugin) =
-            achbit_host_connection::plugin_artifact::NativePlugin::from_uri(uri)
-        {
-            !plugin.bundled()
-                || dirs
-                    .data_dir
-                    .join(plugin.descriptor().storage)
-                    .join("registry-v2.sqlite3")
-                    .try_exists()
-                    .map_err(|e| e.to_string())?
-        } else {
-            false
-        };
-        entries.push(
-            json!({"uri":uri,"disabled":disabled.iter().any(|id|id==uri),
-               "policy":if requires_check {"checkHostRegistration"} else {"keepBundled"}}),
-        );
+    for plugin in NativePlugin::ALL {
+        let uri = plugin.uri();
+        let previously_bundled = bundles
+            .filter(|_| package != "unknown")
+            .map(|rows| rows.iter().any(|row| row == uri));
+        let registry = dirs
+            .data_dir
+            .join(plugin.descriptor().storage)
+            .join("registry-v2.sqlite3")
+            .try_exists()
+            .map_err(|e| e.to_string())?;
+        let check = !plugin.bundled() || registry;
+        entries.push(json!({
+            "uri":uri, "registrationId":plugin.registration_id(), "disabled":disabled.iter().any(|id|id==uri),
+            "previouslyBundled":previously_bundled, "bundled":plugin.bundled(), "registryPresent":registry,
+            "policy":if check {"checkHostRegistration"} else {"keepBundled"}
+        }));
     }
     Ok(
         json!({"schemaVersion":1,"oldDirectory":previous,"configRoot":dirs.config_dir,"dataRoot":dirs.data_dir,
-        "previousVersion":old.as_ref().and_then(|item| item["version"].as_str()),
-        "previousPackage":if known {"providerPresent"} else {"unknown"},
+        "previousVersion":version, "previousPackage":package,
         "settingsPresent":settings.is_some(),"plugins":entries,"automaticDownloads":false,
         "beforeChangingReader":"plugins status native:achbit-pdf"}),
     )
@@ -105,5 +124,58 @@ mod tests {
         assert_eq!(result["settingsPresent"], false);
         assert_eq!(result["automaticDownloads"], false);
         assert!(!missing.exists());
+    }
+
+    #[test]
+    fn inventories_new_and_legacy_distributions_without_inventing_missing_choices() {
+        let old =
+            std::env::temp_dir().join(format!("achbit-preflight-{:x}", getrandom::u64().unwrap()));
+        fs::create_dir(&old).unwrap();
+        let dirs = UserDirectories::isolated(&old.join("user"));
+        let meta = old.join("BUILDINFO.json");
+        let report = || inventory(&dirs, &old).unwrap();
+        fs::write(&meta, r#"{"version":"0.8.12","bundledNativePlugins":[]}"#).unwrap();
+        let core = report();
+        assert_eq!(core["previousPackage"], "coreOnly");
+        assert_eq!(
+            core["plugins"].as_array().unwrap().len(),
+            NativePlugin::ALL.len()
+        );
+        assert!(core["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["previouslyBundled"] == false));
+        fs::write(
+            old.join(format!(
+                "achbit-first-party-provider{}",
+                std::env::consts::EXE_SUFFIX
+            )),
+            b"do not execute",
+        )
+        .unwrap();
+        assert_eq!(report()["previousPackage"], "unknown");
+        fs::write(&meta, r#"{"version":"0.8.11"}"#).unwrap();
+        assert_eq!(report()["previousPackage"], "providerPresent");
+        assert!(report()["plugins"][0]["previouslyBundled"].is_null());
+        let list = NativePlugin::ALL.map(|p| p.uri());
+        fs::write(
+            &meta,
+            json!({"version":"0.8.12","bundledNativePlugins":list}).to_string(),
+        )
+        .unwrap();
+        assert!(report()["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["previouslyBundled"] == true));
+        fs::write(
+            &meta,
+            json!({"version":"0.8.12","bundledNativePlugins":[list[0],list[0]]}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(report()["previousPackage"], "unknown");
+        assert!(!dirs.data_dir.exists());
+        fs::remove_dir_all(old).unwrap();
     }
 }

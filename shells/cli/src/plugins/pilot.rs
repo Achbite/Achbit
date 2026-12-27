@@ -5,7 +5,7 @@ use achbit_kernel_client::HttpKernelClient;
 use serde_json::{json, Value};
 use std::io::{self, IsTerminal, Write};
 
-pub(crate) const USAGE: &str = "plugins list | status [registrationId] | inspect/install <path> | update <registrationId> <path> | preflight --previous-dir <old package directory> | search pdf|arxiv | search --market [--tag <id> ...] [--kind <kind>] [--query <text>] [--limit <n>] [--offset <n>] [--revision <revision>] | status native:achbit-pdf|native:achbit-arxiv | install --market achbit-pdf|achbit-arxiv [--version X.Y.Z] [--plan] | install [registrationId] --offline <zip> [--plan] | update <registrationId> --market [--version X.Y.Z] [--plan] | repair|rollback|remove|restore|enable|disable <registrationId> [--plan] | apply <planId> --request-id <id> [--async] | operation|cancel <operationId>";
+pub(crate) const USAGE: &str = "plugins preflight --previous-dir <old package directory> | search <plugin-id> | search --market [--tag <id> ...] [--kind <kind>] [--query <text>] [--limit <n>] [--offset <n>] [--revision <revision>] | status <native-registration-id> | install --market <plugin-id> [--version X.Y.Z] [--plan] | install [registrationId] --offline <zip> [--plan] | update <registrationId> --market [--version X.Y.Z] [--plan] | repair|rollback|remove|restore|enable|disable <registrationId> [--plan] | apply <planId> --request-id <id> [--async] | operation|cancel <operationId>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -187,7 +187,7 @@ async fn apply(
     Ok(op)
 }
 
-fn status_for(status: &Value, plugin: NativePlugin) -> Result<&Value, String> {
+pub(super) fn status_for(status: &Value, plugin: NativePlugin) -> Result<&Value, String> {
     let entry = if !status["plugins"].is_object() && plugin == NativePlugin::Pdf {
         &status["pdf"]
     } else {
@@ -276,12 +276,12 @@ pub(super) async fn run(client: &HttpKernelClient, command: Command) -> Result<O
                 if action == "remove" {
                     if entry["bundledAvailable"] == false {
                         eprintln!(
-                            "This Host has no bundled reader. Reinstall {} to use it again.",
+                            "This Host has no bundled copy. Reinstall {} to use it again.",
                             plugin.name()
                         );
                     } else {
                         eprintln!(
-                            "This also withdraws the bundled reader until explicitly restored."
+                            "This also withdraws the bundled copy until explicitly restored."
                         );
                     }
                 }
@@ -444,5 +444,27 @@ mod tests {
         let mismatched =
             json!({"plugins":{"native:achbit-arxiv":{"registrationId":"native:achbit-pdf"}}});
         assert!(status_for(&mismatched, NativePlugin::Arxiv).is_err());
+    }
+
+    #[test]
+    fn every_native_identity_uses_its_own_host_registration() {
+        for plugin in NativePlugin::ALL {
+            let id = plugin.registration_id();
+            let host = json!({"plugins":{id:{"registrationId":id,"state":"bundled"}}});
+            assert_eq!(status_for(&host, plugin).unwrap()["state"], "bundled");
+            assert_eq!(
+                parse(&["search", plugin.slug()]).unwrap(),
+                Some(Command::Market(plugin))
+            );
+            assert_eq!(
+                parse(&["status", id]).unwrap(),
+                Some(Command::Status(plugin))
+            );
+            for other in NativePlugin::ALL {
+                if other != plugin {
+                    assert!(status_for(&host, other).is_err());
+                }
+            }
+        }
     }
 }

@@ -3,8 +3,16 @@ mod pilot;
 pub(crate) mod preflight;
 use crate::Outcome;
 use achbit_kernel_client::HttpKernelClient;
-pub(crate) use pilot::USAGE;
+
 use serde_json::{json, Value};
+
+pub(crate) fn usage() -> String {
+    format!(
+        "{}\n{}",
+        crate::language().text("cli.pluginsUsage"),
+        pilot::USAGE
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginCommand {
@@ -46,7 +54,7 @@ impl PluginCommand {
             ["enable", target] => Ok(Self::Enable((*target).into())),
             ["disable", target] => Ok(Self::Disable((*target).into())),
             ["remove", target] => Ok(Self::Remove((*target).into())),
-            _ => Err(crate::language().text("cli.pluginsUsage").into()),
+            _ => Err(usage()),
         }
     }
 }
@@ -131,7 +139,7 @@ pub async fn run(client: &HttpKernelClient, command: PluginCommand) -> Result<Ou
                     let status=client.plugin_pilot("status", None).await.map_err(|e|format!(
                         "Unable to disambiguate {target}. Use an exact registrationId from plugins list. {e}"
                     ))?;
-                    if status[plugin.slug()]["state"] != "bundled" {
+                    if pilot::status_for(&status, plugin)?["state"] != "bundled" {
                         return Err(format!(
                             "Use {} or an exact registrationId from plugins list.",
                             plugin.registration_id()
