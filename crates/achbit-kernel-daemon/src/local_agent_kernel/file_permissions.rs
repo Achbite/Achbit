@@ -122,12 +122,30 @@ impl LocalAgentKernel {
         request: &LocalToolExecutionRequest,
         prepared: &mut PreparedEffect,
     ) -> Result<(), LocalAgentKernelError> {
-        if prepared.workspace_root.is_none() {
+        let Some(root) = prepared.workspace_root.as_deref() else {
             return Ok(());
-        }
+        };
         let (working_directories, formal) =
             self.journal
                 .run_workspace_scopes(&request.session_id, &request.run_id, i64::MAX)?;
+        // A built-in read inside its captured project needs neither the other
+        // mounts' Git metadata nor the dependencies of a process sandbox.
+        if let (Some(id), [target]) = (
+            &prepared.workspace_id,
+            prepared.private_resolved_targets.as_slice(),
+        ) {
+            if matches!(
+                prepared.input,
+                PreparedToolInput::Builtin(KernelCanonicalInvocation::FsRead { .. })
+            ) && matches!(prepared.workspace_access, Some(WorkspaceAccess::Project))
+                && working_directories.contains(id)
+                && formal.contains(id)
+                && request.input.get("requestFileAccess").is_none()
+                && Path::new(target).starts_with(root)
+            {
+                return Ok(());
+            }
+        }
         let mut selected_reads = Vec::new();
         let mut bindings = Vec::new();
         let mut attachment = None;
@@ -636,6 +654,58 @@ mod tests {
     }
 
     #[test]
+    fn bound_file_read_needs_only_its_selected_project() {
+        use crate::local_agent_kernel::attempt_control_tests::kernel_with_workspaces;
+        let dirs = resources();
+        let (kernel, mut read, _) = kernel_with_workspaces(
+            dirs.clone(),
+            "fs.read",
+            json!({"workspaceId":"workspace:test","path":"src/target.txt"}),
+            crate::local_agent_product_tools::test_product_tools(),
+            KernelExecutorConfig::default(),
+            json!([{"workspaceId":"workspace:test","displayName":"A"},
+                {"workspaceId":"resource:outside","displayName":"B"}]),
+        );
+        let other = dirs.0.join("outside");
+        let renamed = dirs.0.join("moved");
+        std::fs::rename(&other, &renamed).unwrap();
+        let mut missing = read.clone();
+        missing.input["workspaceId"] = json!("resource:outside");
+        assert_eq!(
+            kernel.execute(missing).unwrap_err().code,
+            "workspace_root_unavailable"
+        );
+        let result = kernel.execute(read.clone()).unwrap();
+        assert_eq!(result["record"]["output"]["content"], "original");
+        std::fs::rename(&renamed, &other).unwrap();
+        std::fs::write(other.join(".git"), "malformed").unwrap();
+        read.call_id = "call:second".into();
+        read.attempt_id = "attempt:second".into();
+        let result = kernel.execute(read.clone()).unwrap();
+        assert_eq!(
+            result["record"]["output"]["content"], "original",
+            "{result}"
+        );
+        std::fs::remove_file(other.join(".git")).unwrap();
+        let runtime = dirs.0.join("runtime");
+        std::fs::create_dir_all(runtime.join("tools")).unwrap();
+        update_permissions(
+            &kernel,
+            &read,
+            json!({"agent.permissions.runtimeReadRoots":[runtime.join("tools")]}),
+        );
+        std::fs::rename(&runtime, dirs.0.join("old-runtime")).unwrap();
+        std::fs::write(&runtime, "no longer a directory").unwrap();
+        read.call_id = "call:third".into();
+        read.attempt_id = "attempt:third".into();
+        let result = kernel.execute(read).unwrap();
+        assert_eq!(
+            result["record"]["output"]["content"], "original",
+            "{result}"
+        );
+    }
+
+    #[test]
     fn native_assignment_reads_only_its_current_frozen_owner_workdir() {
         use crate::local_agent_kernel::attempt_control_tests::kernel_with_workspaces;
 
@@ -1057,6 +1127,10 @@ mod tests {
             authority_id: "authority:read".into(),
             decision: "allow".into(),
         });
+        assert!(effect.file_authority_required);
+        assert!(matches!(kernel.admit(&request, &effect).unwrap(),
+            Admission::Allowed(fact) if fact["externalAuthority"]["source"] == "agent"
+                && fact["externalAuthority"]["authorityId"] == "authority:read"));
         let resumed = kernel.prepare_tool(&request).unwrap();
         assert!(matches!(
             kernel.admit(&request, &resumed).unwrap(),

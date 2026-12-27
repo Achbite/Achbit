@@ -142,49 +142,52 @@ mod tests {
     use super::*;
     #[test]
     fn permission_matrix_separates_read_only_pixels_ax_and_input() {
-        for ax in [false, true] {
-            for screen in [false, true] {
-                assert_eq!(
-                    check_access(
-                        Kind::Ax,
-                        false,
-                        false,
-                        || ax,
-                        || panic!("AX queried screen preflight")
-                    )
-                    .is_ok(),
-                    ax
-                );
-                assert_eq!(
-                    check_access(
-                        Kind::Ax,
-                        true,
-                        false,
-                        || ax,
-                        || panic!("AX input queried screen preflight")
-                    )
-                    .is_ok(),
-                    ax
-                );
-                assert_eq!(
-                    check_access(Kind::AxWithImage, false, false, || ax, || screen).is_ok(),
-                    ax && screen
-                );
+        for granted in [false, true] {
+            for input in [false, true] {
+                for picker in [false, true] {
+                    assert_eq!(
+                        check_access(
+                            Kind::Ax,
+                            input,
+                            picker,
+                            || granted,
+                            || panic!("AX queried screen preflight")
+                        )
+                        .is_ok(),
+                        granted
+                    );
+                }
+            }
+            for picker in [false, true] {
                 assert_eq!(
                     check_access(
                         Kind::Pixels,
                         false,
-                        false,
+                        picker,
                         || panic!("pixel read queried AX"),
-                        || screen
+                        || {
+                            assert!(!picker, "picker should skip screen preflight");
+                            granted
+                        }
                     )
                     .is_ok(),
-                    screen
+                    picker || granted
                 );
-                assert_eq!(
-                    check_access(Kind::Pixels, true, false, || ax, || screen).is_ok(),
-                    ax && screen
-                );
+            }
+        }
+        for ax in [false, true] {
+            for screen in [false, true] {
+                for (kind, input) in [
+                    (Kind::AxWithImage, false),
+                    (Kind::AxWithImage, true),
+                    (Kind::Pixels, true),
+                ] {
+                    assert_eq!(
+                        check_access(kind, input, false, || ax, || screen).is_ok(),
+                        ax && screen,
+                        "{kind:?} input={input} ax={ax} screen={screen}"
+                    );
+                }
             }
         }
     }

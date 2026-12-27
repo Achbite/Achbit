@@ -1,5 +1,10 @@
 use super::*;
 
+pub(super) enum CheckedGrant {
+    Current(String),
+    Invalidated(&'static str),
+}
+
 impl LocalAgentKernel {
     pub(super) fn admit(
         &self,
@@ -75,9 +80,11 @@ impl LocalAgentKernel {
         } else {
             None
         };
-        if prepared.file_authority_required && !prepared.is_host_process() {
+        // Reuse the exact call grant only within this admission. Other policy
+        // gates and the fresh admission after the mutation lock still apply.
+        let approved_files = if prepared.file_authority_required && !prepared.is_host_process() {
             match self.admit_call_authority(request, prepared)? {
-                Some(Admission::Allowed(_)) => {}
+                Some(Admission::Allowed(authority)) => Some(authority),
                 Some(other) => return Ok(other),
                 None if request.non_workspace_authority.is_none()
                     && prepared.full_access_covers_file_read() =>
@@ -90,7 +97,9 @@ impl LocalAgentKernel {
                 }
                 None => return Ok(Admission::ApprovalRequired),
             }
-        }
+        } else {
+            None
+        };
         if prepared.is_host_process()
             && !is_shell_tool(&prepared.operation)
             && prepared.permissions.external == PermissionMode::Deny
@@ -98,7 +107,7 @@ impl LocalAgentKernel {
             return self.admit_non_workspace(request, prepared, PreparedEffectScope::External);
         }
         if is_shell_tool(&prepared.operation) {
-            return self.admit_shell(request, prepared);
+            return self.admit_shell(request, prepared, approved_files);
         }
         if matches!(
             prepared.scope,
@@ -106,6 +115,9 @@ impl LocalAgentKernel {
         ) && prepared.permissions.mode(prepared.scope) == Some(PermissionMode::Deny)
         {
             return self.admit_non_workspace(request, prepared, prepared.scope);
+        }
+        if let Some(authority) = approved_files {
+            return Ok(Admission::Allowed(authority));
         }
         if let Some(decision) = self.admit_call_authority(request, prepared)? {
             return Ok(decision);
@@ -186,6 +198,7 @@ impl LocalAgentKernel {
         &self,
         request: &LocalToolExecutionRequest,
         prepared: &PreparedEffect,
+        approved_files: Option<Value>,
     ) -> Result<Admission, LocalAgentKernelError> {
         if !prepared.is_host_process()
             && prepared.file_access.network_access
@@ -218,7 +231,11 @@ impl LocalAgentKernel {
         } else {
             json!({"decision":"allow","source":"workspaceBinding","workspaceId":prepared.workspace_id})
         };
-        if let Some(decision) = self.admit_call_authority(request, prepared)? {
+        let decision = match approved_files {
+            Some(authority) => Some(Admission::Allowed(authority)),
+            None => self.admit_call_authority(request, prepared)?,
+        };
+        if let Some(decision) = decision {
             return Ok(match decision {
                 Admission::Allowed(authority) => Admission::Allowed(
                     json!({"decision":"allow","source":"composite","workspaceAuthority":workspace,"externalAuthority":authority}),
@@ -280,85 +297,67 @@ impl LocalAgentKernel {
         request: &LocalToolExecutionRequest,
         prepared: &PreparedEffect,
     ) -> Result<Option<Admission>, LocalAgentKernelError> {
-        if let Some(authority) = request.non_workspace_authority.as_ref() {
-            if self
-                .call_authority_invalidation(request, prepared)?
-                .is_some()
-            {
-                return Ok(None);
-            }
-            let source = self
-                .journal
-                .approval_source(&request.session_id, &authority.authority_id)?;
-            if authority.decision == "allow" {
-                return Ok(Some(Admission::Allowed(json!({
-                    "decision": "allow", "source": source, "authorityId": authority.authority_id,
-                }))));
-            }
-            return Ok(Some(Admission::Denied {
-                authority: json!({"decision":"deny","source":source,"authorityId":authority.authority_id}),
-                error: json!({"code":"tool_effect_denied",
-                    "message":if source == "agent" { "The delegated reviewer denied this action." } else { "The user denied this action." }}),
-            }));
+        let Some(authority) = &request.non_workspace_authority else {
+            return Ok(None);
+        };
+        let CheckedGrant::Current(source) = self.check_call_grant(request, prepared, authority)?
+        else {
+            return Ok(None);
+        };
+        let fact = json!({"decision":authority.decision,"source":source,"authorityId":authority.authority_id});
+        if authority.decision == "allow" {
+            return Ok(Some(Admission::Allowed(fact)));
         }
-        Ok(None)
+        Ok(Some(Admission::Denied {
+            authority: fact,
+            error: json!({"code":"tool_effect_denied",
+                "message":if source == "agent" { "The delegated reviewer denied this action." } else { "The user denied this action." }}),
+        }))
     }
 
-    // A failed revalidation is an explicit Kernel fact, not a new unexplained ask.
-    pub(super) fn call_authority_invalidation(
+    pub(super) fn check_call_grant(
         &self,
         request: &LocalToolExecutionRequest,
         prepared: &PreparedEffect,
-    ) -> Result<Option<&'static str>, LocalAgentKernelError> {
-        if let Some(authority) = request.non_workspace_authority.as_ref() {
-            validate_id("authorityId", &authority.authority_id)?;
-            if !matches!(authority.decision.as_str(), "allow" | "deny")
-                || !self.journal.non_workspace_authority_is_committed(
-                    &request.session_id,
-                    &request.run_id,
-                    &request.call_id,
-                    &authority.authority_id,
-                    &authority.decision,
-                )?
-            {
-                return Err(LocalAgentKernelError::new(
-                    "non_workspace_authority_invalid",
-                    "Call approval authority differs from the current journal record.",
-                ));
-            }
-            if self.journal.authority_revoked(
-                &request.session_id,
-                &request.run_id,
-                &authority.authority_id,
-            )? {
-                return Ok(Some("revoked"));
-            }
-            let source = self
-                .journal
-                .approval_source(&request.session_id, &authority.authority_id)?;
-            if !self.journal.approval_matches_request(
+        authority: &NonWorkspaceAuthority,
+    ) -> Result<CheckedGrant, LocalAgentKernelError> {
+        validate_id("authorityId", &authority.authority_id)?;
+        let context = prepared.authorization_context();
+        self.journal
+            .inspect_call_grant(
                 &request.session_id,
                 &request.run_id,
                 &request.call_id,
                 &authority.authority_id,
-                &request.tool_name,
-                &request.input,
-                prepared.authorization_context().as_ref(),
-            )? {
-                return Ok(Some("scopeChanged"));
-            }
-            if source == "agent"
-                && (!prepared.agent_can_review()
-                    || !self.journal.approval_has_review(
-                        &request.session_id,
-                        &authority.authority_id,
-                        &authority.decision,
-                    )?)
-            {
-                return Ok(Some("reviewUnavailable"));
-            }
-        }
-        Ok(None)
+                &authority.decision,
+                |grant, revoked| {
+                    let source = grant.payload["source"].as_str().unwrap_or("user");
+                    if revoked {
+                        CheckedGrant::Invalidated("revoked")
+                    } else if grant.tool["toolName"] != request.tool_name
+                        || grant.tool["input"] != request.input
+                        || grant.requested.is_null()
+                        || context.as_ref().is_some_and(|context| {
+                            grant.requested["preview"]["authorizationContext"] != *context
+                        })
+                    {
+                        CheckedGrant::Invalidated("scopeChanged")
+                    } else if source == "agent"
+                        && (!prepared.agent_can_review()
+                            || grant.review.as_deref() != Some(authority.decision.as_str()))
+                    {
+                        CheckedGrant::Invalidated("reviewUnavailable")
+                    } else {
+                        CheckedGrant::Current(source.to_owned())
+                    }
+                },
+            )?
+            .ok_or_else(|| {
+                LocalAgentKernelError::new(
+                    "non_workspace_authority_invalid",
+                    "Call approval authority differs from the current journal record.",
+                )
+            })
     }
 
     fn admit_non_workspace(

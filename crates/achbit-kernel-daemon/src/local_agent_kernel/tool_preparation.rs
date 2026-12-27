@@ -614,11 +614,13 @@ pub(super) fn prepare_effect_target(
         ),
         _ => (None, None),
     };
-    let workspace_policy = workspace_root
-        .as_deref()
-        .map(|root| resolve_policy(Path::new(root)))
-        .transpose()?
-        .flatten();
+    // Project mutation policy is never consumed by a read.
+    let workspace_policy = match workspace_root.as_deref() {
+        Some(root) if scope != PreparedEffectScope::WorkspaceRead => {
+            resolve_policy(Path::new(root))?
+        }
+        _ => None,
+    };
     let prepared = PreparedEffect {
         permissions: permissions.with_constraints(generation.permissions.constraints),
         generation,
