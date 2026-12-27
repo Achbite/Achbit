@@ -28,6 +28,8 @@ export async function checkComposerOverlays({ navigate, evaluate, cmd, until, fr
   await checkComposerPet({ navigate, evaluate, cmd, until, click, key, record });
   const dock = '.conversation-change-dock', trigger = dock + ' .conversation-changes-heading', list = dock + ' .conversation-change-list';
   const input = '.local-agent__composer > textarea', row = list + ' .conversation-change-file';
+  const editorSettled = `!document.querySelector('${input}').getAnimations().length &&
+    !document.querySelector('${input}').closest('.local-agent__composer-shell').getAnimations().length`;
   const point = selector => evaluate(`(() => {const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
   const hover = async selector => { await cmd('Input.dispatchMouseEvent', {type:'mouseMoved', ...await point(selector)}); await frame(); };
   const visible = selector => `document.querySelector(${JSON.stringify(selector)})?.getClientRects().length`;
@@ -54,11 +56,11 @@ export async function checkComposerOverlays({ navigate, evaluate, cmd, until, fr
       return r.height>0 && document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===e;})()`);
     await frame(); await watch();
     await click(input);
-    await until(`!document.querySelector('${input}').getAnimations().length`);
+    await until(editorSettled);
     await frame();
     const raised = await evaluate(`document.querySelector('${input}').getBoundingClientRect().top`);
     await key('Tab');
-    await until(`!document.querySelector('${input}').getAnimations().length`);
+    await until(editorSettled);
     await frame();
     const resting = await evaluate(`document.querySelector('${input}').getBoundingClientRect().top`);
     const focus = await evaluate('window.endOverlayMeasurement()');
@@ -92,7 +94,7 @@ export async function checkComposerOverlays({ navigate, evaluate, cmd, until, fr
   await until(visible('.local-agent__shell-wait'));
   await until(`!document.querySelector('.local-agent__shell-wait').getAnimations().length`);
   await watch(); await click(input);
-  await until(`!document.querySelector('${input}').getAnimations().length`); await frame();
+  await until(editorSettled); await frame();
   const waiting = await evaluate('window.endOverlayMeasurement()');
   await record('composer-focus-shell', waiting, waiting.sameInput && waiting.frames > 2 && waiting.following
     && waiting.peak.input > 0 && waiting.before.wait > 0
@@ -168,7 +170,7 @@ export async function checkComposerOverlays({ navigate, evaluate, cmd, until, fr
       await record('composer-toolbar-overlays', {checked:[...checked],toolbar}, steady(toolbar) && toolbar.following);
       const before = await point(input);
       await click(input);
-      await until(`!document.querySelector('${input}').getAnimations().length`);
+      await until(editorSettled);
       await frame();
       assert.ok((await point(input)).y < before.y, 'the draft opens upward before the command menu');
       await watch();

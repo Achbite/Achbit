@@ -47,7 +47,8 @@ export async function checkComposerPet({ navigate, evaluate, cmd, until, click, 
   })()`);
   const idle = await editorBounds();
   await click(input);
-  await until(`!document.querySelector('${input}').getAnimations().length`);
+  await until(`!document.querySelector('${input}').getAnimations().length &&
+    !document.querySelector('${input}').closest('.local-agent__composer-shell').getAnimations().length`);
   const edge = await editorBounds();
   assert.ok(edge.top < idle.top && edge.bottom === idle.bottom, 'focus expands toward the conversation');
   const callY = edge.top - 9;

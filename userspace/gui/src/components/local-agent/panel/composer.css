@@ -219,24 +219,38 @@
   -webkit-text-fill-color: var(--ac-foreground);
 }
 
+/* Animate only the editor lift. A newly arrived question needs its space immediately. */
+@property --composer-lift {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 /* Borrow the focus rise from the space above the editor, not the reading row.
    A queued action or a decision needs its own reserved strip instead. */
 .local-agent__composer-shell[data-message-editor] {
-  --composer-rise: 0px;
+  --composer-lift: 0px;
+  --composer-rise: var(--composer-lift);
   --composer-room: 0px;
   &:has(.local-agent__composer[data-press-feedback] > textarea:focus, .local-agent__composer > textarea:not(:placeholder-shown)) {
-    --composer-rise: 16px;
+    --composer-lift: 16px;
   }
   &:is([data-message-editor='stacked'], .local-agent__composer-shell--decision, :has(> :not(.conversation-change-dock) ~ .local-agent__composer-content)) {
     --composer-room: 16px;
+  }
+  /* Round once so the margin and textarea cancel exactly throughout the motion. */
+  @supports (width: round(1px, 1px)) {
+    --composer-rise: round(nearest, var(--composer-lift), 0.25px);
+    @media (prefers-reduced-motion: no-preference) {
+      &:has(.local-agent__composer > textarea:focus) {
+        transition: --composer-lift var(--ac-motion-reveal) var(--ac-ease-out);
+      }
+    }
   }
   /* The pet follows the editor rim. A Shell or decision card stays in place. */
   &[data-message-editor='single'] > .local-agent__composer-content,
   &[data-message-editor='stacked'] .local-agent__composer--message {
     margin-block-start: calc(var(--composer-room) - var(--composer-rise));
-    @media (prefers-reduced-motion: no-preference) {
-      &:has(textarea:focus) { transition: margin-block-start var(--ac-motion-reveal) var(--ac-ease-out); }
-    }
   }
   &:not(.local-agent__composer-shell--decision) > .conversation-change-dock {
     bottom: calc(100% + max(0px, var(--composer-rise) - var(--composer-room)));
@@ -244,12 +258,6 @@
   & .local-agent__composer--message > textarea {
     height: 1lh;
     min-height: calc(50px + var(--composer-rise));
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    &:has(.local-agent__composer > textarea:focus) {
-      & > .conversation-change-dock { transition: bottom var(--ac-motion-reveal) var(--ac-ease-out); }
-      & .local-agent__composer--message > textarea:focus { transition: min-height var(--ac-motion-reveal) var(--ac-ease-out); }
-    }
   }
 }
 
