@@ -241,6 +241,11 @@ fn candidate(
 ) -> Result<Option<Release>, String> {
     use Action::*;
     let current = reg.current.as_ref().map(|v| &v.release);
+    if matches!(request.action, Install | Update | Repair)
+        || (request.action == Enable && current.is_some())
+    {
+        crate::local_agent_cli::NativeExecutable::check_runtime(plugin)?;
+    }
     let requested = request.version.as_deref();
     if !matches!(request.action, Install | Update | Repair) && request.offline.is_some() {
         return Err("This operation does not import an archive".into());

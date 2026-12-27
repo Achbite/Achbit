@@ -133,18 +133,12 @@ impl McpTool {
                 }))
             }
         };
-        if self.plugin_uri == "plugin://github@first-party" || self.instance.paper_cache.is_some() {
+        if let Some(cache) = &self.instance.paper_cache {
             let dirs = achbit_host_connection::UserDirectories::resolve()
                 .map_err(|e| McpRuntimeError::new("plugin_directory_unavailable", e.to_string()))?;
             let private = metadata.get_or_insert_with(|| json!({}));
-            if let Some(cache) = &self.instance.paper_cache {
-                private["achbit"]["arxivPaperCache"] = json!(cache.path());
-                private["achbit"]["arxivRateDirectory"] = json!(dirs.cache_dir.join("arxiv"));
-            } else {
-                private["achbit"]["githubAccountFile"] = json!(
-                    achbit_first_party_tools::github_account::binding_path(&dirs.config_dir)
-                );
-            }
+            private["achbit"]["arxivPaperCache"] = json!(cache.path());
+            private["achbit"]["arxivRateDirectory"] = json!(dirs.cache_dir.join("arxiv"));
         }
         let mut result = match &self.instance.client {
             ToolClient::Mcp(client) => {

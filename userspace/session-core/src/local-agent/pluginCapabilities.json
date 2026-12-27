@@ -1,22 +1,34 @@
 [
   {
+    "slug": "pdf",
+    "id": "achbit-pdf",
+    "registrationId": "native:achbit-pdf",
+    "name": "PDF Reader",
+    "query": "PDF",
+    "entry": "achbit-plugin-pdf",
+    "effect": "workspaceRead",
+    "runtime": "achbit.pdf-reader.process.v1",
+    "storage": "plugins/managed",
     "uri": "plugin://pdf@first-party",
     "queries": ["pdf", "pdf.read", "pdf reader", "read pdf", "pdf read", "阅读 pdf", "读取 pdf", "pdf 阅读", "pdf 读取", "pdf 阅读器"],
-    "qualifiedQueries": [
-      { "query": "pdf", "required": ["pdf"], "optional": ["read", "reader", "extract", "text", "page", "pages", "阅读", "读取", "提取", "文本"] }
-    ],
+    "qualifiedQueries": [{"query": "pdf", "required": ["pdf"], "optional": ["read", "reader", "extract", "text", "page", "pages", "阅读", "读取", "提取", "文本"]}],
     "capabilities": ["pdf:paged-text-read"],
-    "reader": { "mediaType": "application/pdf", "operation": "pdf.read", "query": "pdf", "format": "PDF" }
+    "reader": {"mediaType": "application/pdf", "operation": "pdf.read", "query": "pdf", "format": "PDF"}
   },
   {
+    "slug": "arxiv",
+    "id": "achbit-arxiv",
+    "registrationId": "native:achbit-arxiv",
+    "name": "arXiv",
+    "query": "arXiv",
+    "entry": "achbit-arxiv",
+    "effect": "networkRead",
+    "runtime": "achbit.arxiv.process.v1",
+    "storage": "plugins/managed-arxiv",
     "uri": "plugin://arxiv@first-party",
     "queries": ["arxiv"],
-    "reader": { "operation": "arxiv.read", "query": "arxiv.read", "format": "arXiv" },
-    "qualifiedQueries": [
-      { "query": "arxiv.read", "required": ["arxiv"], "optional": ["read", "reader", "fetch", "paper", "papers", "阅读", "读取", "论文"] },
-      { "query": "arxiv full text", "required": ["arxiv", "full", "text"], "optional": ["read", "reader", "fetch", "paper", "papers", "extract"] },
-      { "query": "arxiv 全文", "required": ["arxiv", "全文"], "optional": ["阅读", "读取", "论文", "提取"] }
-    ],
+    "reader": {"operation": "arxiv.read", "query": "arxiv.read", "format": "arXiv"},
+    "qualifiedQueries": [{"query": "arxiv.read", "required": ["arxiv"], "optional": ["read", "reader", "fetch", "paper", "papers", "阅读", "读取", "论文"]}, {"query": "arxiv full text", "required": ["arxiv", "full", "text"], "optional": ["read", "reader", "fetch", "paper", "papers", "extract"]}, {"query": "arxiv 全文", "required": ["arxiv", "全文"], "optional": ["阅读", "读取", "论文", "提取"]}],
     "operations": {
       "arxiv:metadata-search": ["arxiv.search", "search arxiv", "arxiv search", "搜索 arxiv", "arxiv 搜索"],
       "arxiv:paper-read": ["arxiv.read", "read arxiv", "arxiv read", "arxiv paper", "arxiv papers", "arxiv 论文", "读取 arxiv", "arxiv 阅读"],
@@ -30,13 +42,45 @@
     }
   },
   {
+    "slug": "documents",
+    "id": "achbit-documents",
+    "registrationId": "native:achbit-documents",
+    "name": "Documents",
+    "query": "Documents",
+    "entry": "achbit-documents",
+    "effect": "workspaceWrite",
+    "runtime": "achbit.documents.process.v1",
+    "storage": "plugins/managed-documents",
+    "uri": "plugin://documents@builtin",
+    "queries": ["documents", "document", "document.render", "render document", "export document", "export pdf", "render pdf", "create pdf", "create document", "生成文档", "导出文档", "导出 pdf", "生成 pdf"],
+    "capabilities": ["host:documents"]
+  },
+  {
+    "slug": "github",
+    "id": "achbit-github",
+    "registrationId": "native:achbit-github",
+    "name": "GitHub",
+    "query": "GitHub",
+    "entry": "achbit-github",
+    "effect": "external",
+    "runtime": "achbit.github.process.v1",
+    "storage": "plugins/managed-github",
     "uri": "plugin://github@first-party",
-    "queries": [],
-    "capabilities": [],
+    "queries": ["github", "github repository", "github issue", "github pr", "github pull request", "github 仓库"],
+    "capabilities": ["github:search", "github:contents-read", "github:issue-read", "github:pull-request-read", "github:account-status", "github:checks-read", "github:issue-write", "github:pull-request-write"],
     "links": {
       "protocols": ["https:"],
       "hosts": ["github.com", "www.github.com"],
       "path": "^/[\\w.-]+/[\\w.-]+(?:/(?:issues/[1-9]\\d*|pull/[1-9]\\d*(?:/(?:files|commits))?))?$"
-    }
+    },
+    "operations": {
+      "github:search": ["github.search", "github search", "search github", "搜索 github"],
+      "github:contents-read": ["github.read", "github read", "read github"],
+      "github:account-status": ["github.auth.status"],
+      "github:checks-read": ["github.checks", "github.actions.logs"],
+      "github:issue-write": ["github.issue.create", "github.issue.update", "github.comment"],
+      "github:pull-request-write": ["github.pr.create", "github.pr.update", "github.pr.review", "github.pr.merge"]
+    },
+    "reader": {"operation": "github.read", "query": "github.read", "format": "GitHub"}
   }
 ]

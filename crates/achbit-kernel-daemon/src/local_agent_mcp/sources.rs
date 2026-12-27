@@ -1,6 +1,6 @@
 //! Resolve configured, built-in and first-party registrations before run selection.
 use super::{McpPluginDescriptor, McpRuntimeError, RemoteToolDefinition};
-use crate::local_agent_cli::{unavailable_code, NativeBinding};
+use crate::local_agent_cli::{unavailable_code, NativeBinding, NativeExecutable};
 use crate::local_agent_first_party_plugins::{
     self, FirstPartyPluginDescriptor, FirstPartyToolDescriptor,
 };
@@ -77,12 +77,18 @@ pub(crate) fn available_server_sources(
     for descriptor in local_agent_first_party_plugins::descriptors()
         .map_err(|message| McpRuntimeError::new("first_party_manifest_invalid", message))?
     {
-        let plugin = NativePlugin::from_uri(&descriptor.uri);
-        let reader = plugin.map(|kind| (kind, selection(kind)));
-        if let Some(mut source) = first_party_server_source(descriptor, provider_binary, reader) {
+        let plugin = NativePlugin::from_uri(&descriptor.uri).ok_or_else(|| {
+            McpRuntimeError::new(
+                "first_party_manifest_invalid",
+                "Missing native plugin contract.",
+            )
+        })?;
+        if let Some(mut source) =
+            first_party_server_source(descriptor, provider_binary, plugin, selection(plugin))
+        {
             let mut configured = !disabled.contains(&source.descriptor.uri);
             // An adjacent Host sharing the config may have changed this preference.
-            if let Some(plugin) = plugin.filter(|_| !cfg!(test)) {
+            if !cfg!(test) {
                 configured = crate::managed_plugins::enabled(plugin).unwrap_or_else(|message| {
                     source.descriptor.error =
                         Some(McpRuntimeError::new(unavailable_code(plugin), message));
@@ -230,9 +236,10 @@ pub(super) fn chrome_devtools_source_at(
 }
 
 fn first_party_server_source(
-    plugin: FirstPartyPluginDescriptor,
+    descriptor: FirstPartyPluginDescriptor,
     provider_binary: &str,
-    reader: Option<(NativePlugin, Result<Selection, String>)>,
+    plugin: NativePlugin,
+    selected: Result<Selection, String>,
 ) -> Option<McpServerSource> {
     let FirstPartyPluginDescriptor {
         id,
@@ -245,7 +252,7 @@ fn first_party_server_source(
         capability_refs,
         capability_summary,
         tools,
-    } = plugin;
+    } = descriptor;
     let tool_names = tools
         .iter()
         .map(|tool| tool.canonical_name.as_str())
@@ -267,39 +274,25 @@ fn first_party_server_source(
     let mut command = provider_binary.to_owned();
     let mut args = format!("--plugin {id} --call");
     let mut error = None;
-    let binding = match reader {
-        None => None,
-        Some((_, Ok(Selection::Removed))) => return None,
-        Some((plugin, Ok(Selection::Bundled { generation }))) => {
-            Some(NativeBinding::Bundled { plugin, generation })
-        }
-        Some((
-            plugin,
-            Ok(Selection::Installed {
-                executable,
-                lease,
-                sha256,
-                generation,
-            }),
-        )) => {
-            args = "--call".into();
-            match executable.into_os_string().into_string() {
-                Ok(path) => command = path,
-                Err(_) => {
-                    error = Some(McpRuntimeError::new(
-                        unavailable_code(plugin),
-                        "Reader path is not UTF-8.",
-                    ))
+    let binding = match selected {
+        Ok(selected) => {
+            let bound =
+                NativeExecutable::from_selection(plugin, selected, Path::new(provider_binary))?;
+            if matches!(bound.binding, NativeBinding::Installed { .. }) {
+                args = "--call".into();
+                match bound.executable.into_os_string().into_string() {
+                    Ok(path) => command = path,
+                    Err(_) => {
+                        error = Some(McpRuntimeError::new(
+                            unavailable_code(plugin),
+                            "Native plugin path is not UTF-8.",
+                        ))
+                    }
                 }
             }
-            Some(NativeBinding::Installed {
-                plugin,
-                sha256,
-                generation,
-                _lease: lease,
-            })
+            Some(bound.binding)
         }
-        Some((plugin, Err(message))) => {
+        Err(message) => {
             error = Some(McpRuntimeError::new(unavailable_code(plugin), message));
             None
         }
@@ -639,6 +632,65 @@ mod reader_tests {
     use crate::local_agent_mcp::{McpRuntime, McpToolEffectScope, ToolClient};
 
     #[test]
+    fn installed_github_keeps_the_approved_destination_and_separate_write_authority() {
+        let plugin = NativePlugin::Github;
+        let github = local_agent_first_party_plugins::descriptors()
+            .unwrap()
+            .into_iter()
+            .find(|descriptor| descriptor.uri == plugin.uri())
+            .unwrap();
+        let source = first_party_server_source(
+            github,
+            "compat-provider",
+            plugin,
+            Ok(Selection::Installed {
+                executable: "installed-github".into(),
+                lease: crate::managed_plugins::ReaderLease::acquire("test-github".into()).unwrap(),
+                sha256: "selected".into(),
+                generation: 12,
+            }),
+        )
+        .unwrap();
+        let selected = BTreeMap::from([(plugin.uri().to_owned(), "instance:github".to_owned())]);
+        let runtime = McpRuntime::from_selected_sources(&[source], &selected, None).unwrap();
+        assert_eq!(runtime.tools().count(), 12);
+        for tool in runtime.tools() {
+            let ToolClient::Cli(client) = &tool.instance.client else {
+                panic!("Expected CLI")
+            };
+            assert_eq!(client.command, "installed-github");
+            assert_eq!(client.args, ["--call"]);
+            assert!(matches!(
+                &client.reader,
+                Some(NativeBinding::Installed {
+                    plugin: NativePlugin::Github,
+                    generation: 12,
+                    ..
+                })
+            ));
+            if matches!(
+                tool.remote_name.as_str(),
+                "auth.status" | "checks" | "actions.logs" | "search" | "read"
+            ) {
+                assert_eq!(tool.effect_scope, McpToolEffectScope::Network);
+            } else {
+                assert_eq!(tool.effect_scope, McpToolEffectScope::External);
+                assert_eq!(
+                    tool.logical_targets(
+                        &json!({"account":"reviewer","repository":"org/repo","headSha":"123"})
+                    )
+                    .unwrap(),
+                    [
+                        r#"account="reviewer""#,
+                        r#"repository="org/repo""#,
+                        r#"headSha="123""#
+                    ]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn replacement_keeps_the_host_contract_and_old_requests_remain_bound() {
         let pdf = local_agent_first_party_plugins::descriptors()
             .unwrap()
@@ -646,11 +698,7 @@ mod reader_tests {
             .find(|item| item.id == "pdf")
             .unwrap();
         let build = |choice| {
-            first_party_server_source(
-                pdf.clone(),
-                "compat-provider",
-                Some((NativePlugin::Pdf, choice)),
-            )
+            first_party_server_source(pdf.clone(), "compat-provider", NativePlugin::Pdf, choice)
         };
         let installed = |version: &str, generation| {
             build(Ok(Selection::Installed {

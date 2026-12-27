@@ -26,6 +26,9 @@ pub(crate) fn offer_generation(plugin: NativePlugin) -> Result<u64, String> {
     } else {
         Action::Enable
     };
+    if action == Action::Install && !catalog::installation_possible(plugin)? {
+        return Err("No compatible release in the current verified marketplace index.".into());
+    }
     let reg = inspect(plugin, action, true)?;
     generation(plugin, &reg)
 }
@@ -109,6 +112,9 @@ pub(super) fn check(
 ) -> Result<(), String> {
     if !allowed(action, reg, plugin.bundled(), access::enabled(plugin)?) {
         return Err("Plugin availability changed. Search again before requesting setup.".into());
+    }
+    if action == Action::Install || reg.current.is_some() {
+        crate::local_agent_cli::NativeExecutable::check_runtime(plugin)?;
     }
     if action == Action::Install && !catalog::distinct_signers() {
         return Err("This Host has no trusted signed plugin marketplace.".into());

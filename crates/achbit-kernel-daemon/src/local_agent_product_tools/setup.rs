@@ -53,8 +53,13 @@ impl SetupPort {
         if !self.accepts(&tool, plugin) {
             return;
         }
-        let Ok(generation) = managed_plugins::offer_generation(plugin) else {
-            return;
+        let generation = match managed_plugins::offer_generation(plugin) {
+            Ok(generation) => generation,
+            Err(reason) => {
+                eprintln!("Plugin setup unavailable for {}: {reason}", plugin.id());
+                result["details"] = json!({"recovery":"The executing Host could not verify an eligible plugin change. Use an already available alternative or briefly report the limitation. Do not repeat the request or ask for manual steps."});
+                return;
+            }
         };
         let Ok(mut offers) = self.discovered.lock() else {
             return;

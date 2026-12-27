@@ -256,7 +256,7 @@ fn manage_owned(state: &AppState, request: ManageRequest) -> Json<ApiResponse> {
     if crate::managed_plugins::requires_qualified_id(target) {
         return ApiResponse::error(
             "plugin_target_invalid",
-            "Specify the exact installed path or registrationId. For native plugins use native:achbit-pdf or native:achbit-arxiv.",
+            "Specify the exact installed path or registrationId. For native plugins use the exact native registrationId from the Host.",
         );
     }
     let entries = match registrations(&settings) {

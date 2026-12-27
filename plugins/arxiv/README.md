@@ -1,8 +1,7 @@
 # Achbit arXiv
 
-Build from this directory using its own lockfile. Keep the two shared Rust
-sources in the checkout, `../native-support/http.rs` and
-`../native-support/pdf_pages.rs`. The executable does not load Achbit, the
+Build from this directory using its own lockfile. Keep the shared Rust sources
+`http.rs`, `protocol.rs`, `parameters.rs`, `time.rs` and `pdf_pages.rs` in `../native-support/`. The executable does not load Achbit, the
 compatibility provider, Typst or the workspace PDF Reader at runtime.
 
 ```sh
@@ -46,8 +45,6 @@ restart the section after an upgrade or cache refresh.
 
 For release packaging use `scripts/package-native.py --plugin arxiv` from
 the product root. The default compatibility provider includes this same
-source. For a distribution without either reader, build the provider without
-default features, and build all binaries with both `ACHBIT_BUNDLED_ARXIV=0`
-and `ACHBIT_BUNDLED_PDF=0`. A distribution retaining one reader must enable
-its provider feature (`bundled-arxiv` or `bundled-pdf`) and corresponding Host
-setting together. Keeping arXiv requires the shared PDF decoder.
+source. Set `ACHBIT_BUNDLED_ARXIV=0` to omit this implementation. The build
+script maps each enabled plugin to its Cargo feature. Keeping arXiv requires
+the shared PDF decoder even when the PDF Reader is distributed separately.

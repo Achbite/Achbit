@@ -66,3 +66,14 @@ test('reader guidance respects native input, scoped tools, trusted origins and d
     selected: [{ uri, capabilityRefs: ['pdf:paged-text-read'] }] });
   assert.doesNotMatch(alternate.content, /find_plugins|approval card/);
 });
+
+test('GitHub discovery uses the declared reader and rejects unrelated links or disabled host tools', async () => {
+  const url = 'https://github.com/owner/project/pull/24/files';
+  const request = { text: 'Review ' + url, files: [] };
+  assert.match((await compose(request)).content, /find_plugins.*"github.read"/);
+  for (const text of [url.replace('.com', '.com.example'), url.replace('github', 'name@github'),
+    url.replace('https', 'http'), url.replace('pull/24/files', 'settings')]) {
+    assert.doesNotMatch((await compose({ text, files: [] })).content, /find_plugins|approval card/);
+  }
+  assert.doesNotMatch((await compose({ ...request, policy: { allowExternalTools: false } })).content, /find_plugins|approval card/);
+});

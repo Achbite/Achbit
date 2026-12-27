@@ -795,8 +795,17 @@ pub(super) fn policy_denial(prepared: &PreparedEffect) -> Option<Admission> {
             "Plugin setup is not permitted by the current Host or network policy.",
         ));
     }
+    let document_process = prepared.binding.starts_document_process(&prepared.input);
+    if document_process
+        && prepared.permissions.requested_plan == Some(RequestedPlanStage::Preparing)
+    {
+        return Some(Admission::denied(
+            "plan_confirmation_required",
+            "Confirm the task plan before starting the document plugin.",
+        ));
+    }
     if (!constraints.allow_host_execution || !constraints.allow_external_tools)
-        && prepared.binding.uses_external_runtime()
+        && (prepared.binding.uses_external_runtime() || document_process)
         || !constraints.allow_host_execution
             && (prepared.is_host_process()
                 || matches!(prepared.input, PreparedToolInput::Container { .. }))

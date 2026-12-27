@@ -235,6 +235,10 @@ impl Catalog {
 }
 
 struct Snapshot {
+    issued_at: u64,
+    expires_at: u64,
+    // Last expiry among compatible, unrevoked releases on this Host.
+    installable_until: BTreeMap<NativePlugin, u64>,
     revision: u64,
     digest: [u8; 32],
     revoked: BTreeSet<(NativePlugin, String)>,
@@ -261,6 +265,7 @@ fn parse_index(
     let mut ids = BTreeSet::new();
     let mut identities = BTreeMap::new();
     let mut versions = BTreeMap::new();
+    let mut installable_until = BTreeMap::new();
     // The original v2 consumer only knows the PDF directory and rejects
     // unknown top-level hashes. Other publishers scope withdrawals to their entry.
     let mut revoked = index
@@ -307,6 +312,8 @@ fn parse_index(
                 && !fresh_at.is_some_and(|at| manifest.expires_at <= at)
                 && !revoked.contains(&(kind, r.sha256.clone()))
             {
+                let until = installable_until.entry(kind).or_insert(0);
+                *until = (*until).max(manifest.expires_at);
                 selected.insert(version(&r.version)?, r);
             }
         }
@@ -321,6 +328,9 @@ fn parse_index(
     }
     Ok((
         Snapshot {
+            issued_at: index.issued_at,
+            expires_at: index.expires_at,
+            installable_until,
             revision: index.revision,
             digest: Sha256::digest(bytes).into(),
             revoked,
@@ -334,7 +344,32 @@ fn parse_index(
     ))
 }
 
+// No queries or network requests during discovery. A fresh verified snapshot
+// can rule out an impossible offer. On a cold/expired cache the existing
+// approval must still precede downloading the current index.
+pub(super) fn installation_possible(plugin: NativePlugin) -> Result<bool, String> {
+    let trust = Trust::load()?;
+    let at = now()?;
+    with_snapshot(&trust, |_, cache| {
+        Ok(cache
+            .as_ref()
+            .and_then(|(_, snapshot)| snapshot.availability(plugin, at))
+            != Some(false))
+    })
+}
+
 impl Snapshot {
+    fn availability(&self, plugin: NativePlugin, at: u64) -> Option<bool> {
+        if self.issued_at > at.saturating_add(300) || self.expires_at <= at {
+            return None;
+        }
+        Some(
+            self.installable_until
+                .get(&plugin)
+                .is_some_and(|until| *until > at),
+        )
+    }
+
     fn supersedes(&self, previous: &Self) -> Result<(), String> {
         if self.revision < previous.revision
             || self.revision == previous.revision && self.digest != previous.digest

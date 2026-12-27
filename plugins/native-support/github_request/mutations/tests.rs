@@ -228,25 +228,25 @@ fn creates_and_review_use_exact_paths_and_no_account_in_body() {
 #[test]
 fn explicit_auth_and_status_are_distinct_from_anonymous_access() {
     assert_eq!(
-        dispatch("auth.status", &json!({}), None, false).unwrap()["connected"],
+        access("auth.status", &json!({}), None, false)
+            .unwrap()
+            .unwrap()["connected"],
         false
     );
     for name in ["auth.status", "read", "search", "checks"] {
         assert_eq!(
-            dispatch(name, &json!({}), None, true).unwrap_err().code,
+            access(name, &json!({}), None, true).unwrap_err().code,
             "github_auth_required"
         );
     }
     assert_eq!(
-        dispatch("search", &json!({"kind":"code","query":"foo"}), None, false)
+        access("search", &json!({"kind":"code","query":"foo"}), None, false)
             .unwrap_err()
             .code,
         "github_code_search_auth_required"
     );
     assert_eq!(
-        dispatch("comment", &json!({}), None, false)
-            .unwrap_err()
-            .code,
+        access("comment", &json!({}), None, false).unwrap_err().code,
         "github_auth_required"
     );
 }

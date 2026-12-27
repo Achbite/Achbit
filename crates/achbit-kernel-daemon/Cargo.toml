@@ -17,7 +17,7 @@ tempfile = "3"
 axum.workspace = true
 achbit-kernel-abi.workspace = true
 achbit-host-connection.workspace = true
-achbit-first-party-tools.workspace = true
+achbit-first-party-tools = {workspace = true, features = ["github-host"]}
 achbit-kernel-runtime.workspace = true
 achbit-kernel-tools.workspace = true
 serde.workspace = true

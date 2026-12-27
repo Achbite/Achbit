@@ -5,13 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-/// First-party native contracts are part of the Host. A signed package can
-/// replace the implementation but cannot select its own authority or entry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub enum NativePlugin {
-    Pdf,
-    Arxiv,
-}
+include!(concat!(env!("OUT_DIR"), "/native_plugins.rs"));
 
 pub struct NativeDescriptor {
     pub slug: &'static str,
@@ -27,40 +21,6 @@ pub struct NativeDescriptor {
 }
 
 impl NativePlugin {
-    pub const ALL: [Self; 2] = [Self::Pdf, Self::Arxiv];
-
-    pub fn descriptor(self) -> &'static NativeDescriptor {
-        static PDF: NativeDescriptor = NativeDescriptor {
-            slug: "pdf",
-            id: "achbit-pdf",
-            registration_id: "native:achbit-pdf",
-            uri: "plugin://pdf@first-party",
-            name: "PDF Reader",
-            entry: "achbit-plugin-pdf",
-            effect: "workspaceRead",
-            runtime: "achbit.pdf-reader.process.v1",
-            bundled: bundled(option_env!("ACHBIT_BUNDLED_PDF")),
-            // The first pilot already owns this directory, including its pending jobs.
-            storage: "plugins/managed",
-        };
-        static ARXIV: NativeDescriptor = NativeDescriptor {
-            slug: "arxiv",
-            id: "achbit-arxiv",
-            registration_id: "native:achbit-arxiv",
-            uri: "plugin://arxiv@first-party",
-            name: "arXiv",
-            entry: "achbit-arxiv",
-            effect: "networkRead",
-            runtime: "achbit.arxiv.process.v1",
-            bundled: bundled(option_env!("ACHBIT_BUNDLED_ARXIV")),
-            storage: "plugins/managed-arxiv",
-        };
-        match self {
-            Self::Pdf => &PDF,
-            Self::Arxiv => &ARXIV,
-        }
-    }
-
     pub fn from_uri(uri: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.uri() == uri)
     }
@@ -96,7 +56,13 @@ impl NativePlugin {
     }
 }
 
+/// An explicit distribution choice. The user environment cannot change a running Host.
+pub const MINIMAL_CLI: bool = matches!(option_env!("ACHBIT_BUNDLED_PLUGINS"), Some(mode) if matches!(mode.as_bytes(), b"none"));
+
 const fn bundled(flag: Option<&str>) -> bool {
+    if MINIMAL_CLI {
+        return false;
+    }
     match flag {
         Some(value) => !matches!(value.as_bytes(), b"0"),
         None => true,

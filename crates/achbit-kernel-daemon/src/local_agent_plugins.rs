@@ -3,6 +3,7 @@ mod project_skill_tests;
 mod project_skills;
 pub(crate) use project_skills::SkillScope;
 
+use crate::local_agent_cli::NativeExecutable;
 use crate::local_agent_mcp::McpServerSource;
 use achbit_host_connection::plugin_artifact::skill_metadata;
 use achbit_kernel_runtime::file_access::{process_visible_path, SkillReadScope};
@@ -152,7 +153,7 @@ enum PluginContribution {
     },
     Host,
     Container,
-    Document,
+    Document(NativeExecutable),
     SessionDiagnostics,
     Mcp {
         plugin_uri: String,
@@ -177,7 +178,9 @@ impl PluginSource {
     // disclose its schemas, instructions or internal handles in the result.
     fn operation_names(&self) -> &'static str {
         match self.contribution {
-            PluginContribution::Document => crate::local_agent_tool_catalog::DOCUMENT_RENDER_TOOL,
+            PluginContribution::Document(_) => {
+                crate::local_agent_tool_catalog::DOCUMENT_RENDER_TOOL
+            }
             PluginContribution::Host => {
                 static NAMES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
                     crate::browser_tools::definitions()
@@ -311,11 +314,15 @@ impl ResolvedPluginSelection {
             .map(|plugin| plugin.plugin_instance_ref.clone())
     }
 
-    pub(crate) fn document_instance(&self) -> Option<String> {
+    pub(crate) fn document_instance(&self) -> Option<(String, NativeExecutable)> {
         self.plugins
             .iter()
-            .find(|plugin| matches!(plugin.contribution, PluginContribution::Document))
-            .map(|plugin| plugin.plugin_instance_ref.clone())
+            .find_map(|plugin| match &plugin.contribution {
+                PluginContribution::Document(binding) => {
+                    Some((plugin.plugin_instance_ref.clone(), binding.clone()))
+                }
+                _ => None,
+            })
     }
 
     pub(crate) fn diagnostics_instance(&self) -> Option<String> {
@@ -361,7 +368,7 @@ pub(crate) fn plugin_catalog_projection(settings: &Value) -> Result<Value, Strin
                         source.contribution,
                         PluginContribution::Host
                             | PluginContribution::Container
-                            | PluginContribution::Document
+                            | PluginContribution::Document(_)
                             | PluginContribution::SessionDiagnostics
                     ) =>
                 {
@@ -1039,6 +1046,51 @@ pub(crate) fn selected_plugin_snapshot(
     })
 }
 
+fn documents_source(disabled: &[String]) -> Result<Option<PluginCatalogEntry>, String> {
+    let plugin = NativePlugin::Documents;
+    let uri = plugin.uri();
+    let selected = NativeExecutable::documents().and_then(|binding| {
+        let enabled = if cfg!(test) {
+            !disabled.iter().any(|id| id == uri)
+        } else {
+            crate::managed_plugins::enabled(plugin)?
+        };
+        Ok((binding, enabled))
+    });
+    let enabled = matches!(selected, Ok((Some(_), true)));
+    let mut public = PublicPluginCatalogItem {
+        uri: uri.into(),
+        display_name: plugin.name().into(),
+        short_description: "Create and render HTML, PDF or Markdown documents with optional layout templates and font guidance.".into(),
+        icon_ref: None,
+        management: Some(json!({"key":"plugins.disabled","id":uri})),
+        activation_media_types: vec![],
+        enabled, available: enabled, error: None,
+    };
+    let executable = match selected {
+        Ok((None, _)) => return Ok(None),
+        Ok((Some(executable), _)) => executable,
+        Err(message) => {
+            public.error = Some(PluginCatalogError {
+                code: crate::local_agent_cli::unavailable_code(plugin),
+                message,
+            });
+            return Ok(Some(PluginCatalogEntry::Unavailable(public)));
+        }
+    };
+    Ok(Some(PluginCatalogEntry::Loaded(PluginSource {
+        public,
+        plugin_artifact_ref: crate::new_runtime_ref("plugin-artifact")?,
+        plugin_instance_ref: String::new(),
+        capability_refs: vec!["host:documents".into()],
+        capability_summary: "Create and deliver new HTML, PDF or Markdown documents.".into(),
+        tool_prompt_provider: None,
+        implementation: json!({"host":"native","plugin":plugin.slug(),"renderer":executable}),
+        contribution: PluginContribution::Document(executable),
+        content: Arc::from([]),
+    })))
+}
+
 fn plugin_catalog(
     settings: &Value,
     scope: &SkillScope,
@@ -1051,19 +1103,21 @@ fn plugin_catalog(
     String,
 > {
     let mut sources = BTreeMap::new();
-    let uri = "plugin://computer-use@builtin";
     let disabled_plugins = disabled_plugin_ids(settings)?;
-    let disabled = disabled_plugins.iter().any(|value| value == uri);
-    // Capture the source guides as part of the plugin identity; callable declarations carry model guidance.
-    #[cfg(windows)]
-    let desktop = include_str!("../../../plugins/computer-use/AGENT_GUIDE.windows.md");
-    #[cfg(not(windows))]
-    let desktop = include_str!("../../../plugins/computer-use/AGENT_GUIDE.macos.md");
-    let guide = format!(
-        "{}\n{desktop}",
-        include_str!("../../../plugins/computer-use/AGENT_GUIDE.md")
-    );
-    insert_plugin_source(
+    #[cfg(not(achbit_minimal))]
+    {
+        let uri = "plugin://computer-use@builtin";
+        let disabled = disabled_plugins.iter().any(|value| value == uri);
+        // Capture the source guides as part of the plugin identity; callable declarations carry model guidance.
+        #[cfg(windows)]
+        let desktop = include_str!("../../../plugins/computer-use/AGENT_GUIDE.windows.md");
+        #[cfg(not(windows))]
+        let desktop = include_str!("../../../plugins/computer-use/AGENT_GUIDE.macos.md");
+        let guide = format!(
+            "{}\n{desktop}",
+            include_str!("../../../plugins/computer-use/AGENT_GUIDE.md")
+        );
+        insert_plugin_source(
         &mut sources,
         PluginCatalogEntry::Loaded(PluginSource {
             public: PublicPluginCatalogItem {
@@ -1088,9 +1142,9 @@ fn plugin_catalog(
             content: Arc::from(guide.as_bytes()),
         }),
     )?;
-    let uri = "plugin://containers@builtin";
-    let guide = include_str!("../../../plugins/containers/README.md");
-    insert_plugin_source(
+        let uri = "plugin://containers@builtin";
+        let guide = include_str!("../../../plugins/containers/README.md");
+        insert_plugin_source(
         &mut sources,
         PluginCatalogEntry::Loaded(PluginSource {
             public: PublicPluginCatalogItem {
@@ -1114,60 +1168,37 @@ fn plugin_catalog(
             content: Arc::from(guide.as_bytes()),
         }),
     )?;
-    let uri = "plugin://documents@builtin";
-    let guide = include_str!("../../../skills/achbit-documents/SKILL.md");
-    insert_plugin_source(
-        &mut sources,
-        PluginCatalogEntry::Loaded(PluginSource {
-            public: PublicPluginCatalogItem {
-                uri: uri.into(),
-                display_name: "Documents".into(),
-                short_description:
-                    "Create and render HTML, PDF or Markdown documents with optional layout templates and font guidance.".into(),
-                icon_ref: None,
-                management: Some(json!({"key":"plugins.disabled","id":uri})),
-                activation_media_types: vec![],
-                enabled: !disabled_plugins.iter().any(|id| id == uri),
-                available: !disabled_plugins.iter().any(|id| id == uri),
-                error: None,
-            },
-            plugin_artifact_ref: crate::new_runtime_ref("plugin-artifact")?,
-            plugin_instance_ref: String::new(),
-            capability_refs: vec!["host:documents".into()],
-            capability_summary: "Create and deliver new HTML, PDF or Markdown documents.".into(),
-            tool_prompt_provider: None,
-            contribution: PluginContribution::Document,
-            implementation: json!({"host":"native","plugin":"documents"}),
-            content: Arc::from(guide.as_bytes()),
-        }),
-    )?;
-    let uri = SESSION_DIAGNOSTICS_URI;
-    let description = "Read run summaries, context and reasoning diagnostics for this session.";
-    let enabled = !disabled_plugins.iter().any(|id| id == uri);
-    insert_plugin_source(
-        &mut sources,
-        PluginCatalogEntry::Loaded(PluginSource {
-            public: PublicPluginCatalogItem {
-                uri: uri.into(),
-                display_name: "Session Diagnostics".into(),
-                short_description: description.into(),
-                icon_ref: None,
-                management: Some(json!({"key":"plugins.disabled","id":uri})),
-                activation_media_types: vec![],
-                enabled,
-                available: enabled,
-                error: None,
-            },
-            plugin_artifact_ref: crate::new_runtime_ref("plugin-artifact")?,
-            plugin_instance_ref: String::new(),
-            capability_refs: vec!["host:session-diagnostics".into()],
-            capability_summary: description.into(),
-            tool_prompt_provider: None,
-            contribution: PluginContribution::SessionDiagnostics,
-            implementation: json!({"host":"native","plugin":"session-diagnostics"}),
-            content: Arc::from(description.as_bytes()),
-        }),
-    )?;
+        let uri = SESSION_DIAGNOSTICS_URI;
+        let description = "Read run summaries, context and reasoning diagnostics for this session.";
+        let enabled = !disabled_plugins.iter().any(|id| id == uri);
+        insert_plugin_source(
+            &mut sources,
+            PluginCatalogEntry::Loaded(PluginSource {
+                public: PublicPluginCatalogItem {
+                    uri: uri.into(),
+                    display_name: "Session Diagnostics".into(),
+                    short_description: description.into(),
+                    icon_ref: None,
+                    management: Some(json!({"key":"plugins.disabled","id":uri})),
+                    activation_media_types: vec![],
+                    enabled,
+                    available: enabled,
+                    error: None,
+                },
+                plugin_artifact_ref: crate::new_runtime_ref("plugin-artifact")?,
+                plugin_instance_ref: String::new(),
+                capability_refs: vec!["host:session-diagnostics".into()],
+                capability_summary: description.into(),
+                tool_prompt_provider: None,
+                contribution: PluginContribution::SessionDiagnostics,
+                implementation: json!({"host":"native","plugin":"session-diagnostics"}),
+                content: Arc::from(description.as_bytes()),
+            }),
+        )?;
+    }
+    if let Some(documents) = documents_source(&disabled_plugins)? {
+        insert_plugin_source(&mut sources, documents)?;
+    }
     let (registered, claims) = skill_catalog_entries(settings, &disabled_plugins)?;
     for source in registered {
         insert_plugin_source(&mut sources, source)?;
@@ -1243,6 +1274,7 @@ struct BundledSkill {
     terms: String,
 }
 
+#[cfg(not(achbit_minimal))]
 fn bundled_skills() -> &'static BTreeMap<&'static str, BundledSkill> {
     static CATALOG: std::sync::LazyLock<BTreeMap<&str, BundledSkill>> =
         std::sync::LazyLock::new(|| {
@@ -1254,7 +1286,16 @@ fn bundled_skills() -> &'static BTreeMap<&'static str, BundledSkill> {
     &CATALOG
 }
 
+#[cfg(achbit_minimal)]
+fn bundled_skills() -> &'static BTreeMap<&'static str, BundledSkill> {
+    static EMPTY: BTreeMap<&str, BundledSkill> = BTreeMap::new();
+    &EMPTY
+}
+
 fn bundled_skill_entries(disabled: &[String]) -> Result<Vec<PluginCatalogEntry>, String> {
+    if bundled_skills().is_empty() {
+        return Ok(Vec::new());
+    }
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let runtime = achbit_host_connection::runtime_root(
         executable

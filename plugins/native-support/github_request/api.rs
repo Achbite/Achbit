@@ -78,10 +78,67 @@ pub(super) struct GitHub<'a> {
     client: Client,
     token: Option<&'a str>,
     deadline: Instant,
+    authorize: &'a dyn Fn() -> ToolResult<()>,
+    permit: WritePermit,
+}
+
+struct WritePermit {
+    target: Option<(Method, String)>,
+    sent: std::cell::Cell<bool>,
+}
+
+impl WritePermit {
+    fn approved(name: &str, input: &Value) -> ToolResult<Self> {
+        let target = match name {
+            "issue.create" | "pr.create" | "issue.update" | "pr.update" | "comment"
+            | "pr.review" | "pr.merge" => {
+                let repo = repository(input)?;
+                let endpoint = if name.starts_with("pr.") {
+                    "pulls"
+                } else {
+                    "issues"
+                };
+                let base = format!("/repos/{repo}/{endpoint}");
+                Some(match name {
+                    "issue.create" | "pr.create" => (Method::POST, base),
+                    _ => {
+                        let resource = format!("{base}/{}", number(&input["number"])?);
+                        match name {
+                            "comment" => (Method::POST, format!("{resource}/comments")),
+                            "pr.review" => (Method::POST, format!("{resource}/reviews")),
+                            "pr.merge" => (Method::PUT, format!("{resource}/merge")),
+                            _ => (Method::PATCH, resource),
+                        }
+                    }
+                })
+            }
+            _ => None,
+        };
+        Ok(Self {
+            target,
+            sent: std::cell::Cell::new(false),
+        })
+    }
+
+    fn consume(&self, method: &Method, path: &str) -> ToolResult<()> {
+        if self.sent.get() || !matches!(&self.target,Some((m,p)) if method==m && path==p) {
+            return Err(ToolError::new(
+                "github_write_denied",
+                "GitHub write was not approved or was already attempted",
+            ));
+        }
+        self.sent.set(true);
+        Ok(())
+    }
 }
 
 impl<'a> GitHub<'a> {
-    pub(super) fn new(token: Option<&'a str>) -> ToolResult<Self> {
+    pub(super) fn new(
+        token: Option<&'a str>,
+        authorize: &'a dyn Fn() -> ToolResult<()>,
+        name: &str,
+        input: &Value,
+    ) -> ToolResult<Self> {
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -91,6 +148,8 @@ impl<'a> GitHub<'a> {
         Ok(Self {
             client,
             token,
+            authorize,
+            permit: WritePermit::approved(name, input)?,
             deadline: Instant::now() + Duration::from_secs(44),
         })
     }
@@ -107,16 +166,20 @@ impl<'a> GitHub<'a> {
         body: Option<Value>,
     ) -> ToolResult<Response> {
         let read = method == Method::GET;
+        if !read {
+            self.permit.consume(&method, path)?;
+        }
         let mut request = self
             .client
             .request(method, format!("{API_ROOT}{path}"))
             .timeout(self.timeout()?);
-        for (key, value) in github_headers(self.token, false)? {
+        for (key, value) in github_headers(self.token)? {
             request = request.header(key, value);
         }
         if let Some(data) = body {
             request = request.json(&data);
         }
+        (self.authorize)()?;
         let response = request
             .send()
             .map_err(|_| if read { network_error() } else { unknown() })?;
@@ -146,6 +209,7 @@ impl<'a> GitHub<'a> {
     }
     pub(super) fn download_log(&self, url: reqwest::Url) -> ToolResult<Response> {
         // Separate request, no bearer header, no URL in diagnostics or results.
+        (self.authorize)()?;
         self.client
             .get(url)
             .timeout(self.timeout()?)
@@ -191,5 +255,26 @@ impl Api for GitHub<'_> {
             value["httpStatus"] = json!(status);
         }
         Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_the_expected_method_and_target_can_spend_a_write_once() {
+        let args = json!({"repository":"team/repo","number":7});
+        let permit = WritePermit::approved("pr.review", &args).unwrap();
+        let target = "/repos/team/repo/pulls/7/reviews";
+        assert!(permit.consume(&Method::PATCH, target).is_err());
+        assert!(permit
+            .consume(&Method::POST, "/repos/team/repo/pulls/6/reviews")
+            .is_err());
+        assert!(permit.consume(&Method::POST, target).is_ok());
+        assert!(permit.consume(&Method::POST, target).is_err());
+        assert!(WritePermit::approved("read", &args)
+            .unwrap()
+            .consume(&Method::POST, target)
+            .is_err());
     }
 }

@@ -1,4 +1,4 @@
-//! Host-owned account management for the bundled GitHub plugin.
+//! Host-owned account management shared by all releases of the GitHub plugin.
 use crate::prelude::*;
 use crate::*;
 use achbit_first_party_tools::github_account::{self, Account};

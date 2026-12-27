@@ -1,11 +1,14 @@
 //! Direct CLI execution, pinned to the prepared contribution and owned by one attempt.
+mod documents;
+mod github;
 mod native;
 use crate::local_agent_mcp::{McpRuntimeError, McpToolCallFailure, McpToolCallResult};
 use achbit_host_connection::process::{
     spawn_owned_host_process, terminate_owned_process_tree_checked, OwnedHostProcess,
 };
 use achbit_kernel_runtime::executors::KernelToolExecutionContext;
-pub(crate) use native::{unavailable_code, NativeBinding};
+pub(crate) use documents::{has_document_guide, read_document_guide};
+pub(crate) use native::{unavailable_code, NativeBinding, NativeExecutable};
 use serde_json::{json, Value};
 use std::{
     io::{Read, Write},
@@ -46,6 +49,20 @@ impl CliClient {
         context: &KernelToolExecutionContext,
         cleanup: &mut Option<StopFailure>,
     ) -> Result<McpToolCallResult, McpRuntimeError> {
+        if let Some(binding) = self.reader.as_ref().filter(|binding| binding.github()) {
+            return self.github_call(binding, name, arguments, context, cleanup);
+        }
+        self.run_process(name, arguments, metadata, context, cleanup)
+    }
+
+    fn run_process(
+        &self,
+        name: &str,
+        arguments: Value,
+        metadata: Option<Value>,
+        context: &KernelToolExecutionContext,
+        cleanup: &mut Option<StopFailure>,
+    ) -> Result<McpToolCallResult, McpRuntimeError> {
         let fail = |code, message| McpRuntimeError::new(code, message);
         if context.cancellation.is_cancelled() {
             return Err(fail(
@@ -64,14 +81,16 @@ impl CliClient {
             metadata["achbit"]["outputDirectory"] = json!(directory);
         }
         let executable = std::path::Path::new(&self.command);
-        let image = match &self.reader {
-            Some(binding @ NativeBinding::Installed { sha256, .. }) => Some(
-                native::ReaderImage::prepare(executable, sha256)
-                    .map_err(|error| binding.unavailable(error.to_string()))?,
-            ),
-            _ => None,
-        };
+        let image = self
+            .reader
+            .as_ref()
+            .map(|binding| binding.image(executable))
+            .transpose()?
+            .flatten();
         let mut command = match &image {
+            Some(image) if self.reader.as_ref().is_some_and(NativeBinding::github) => {
+                image.github_command()?
+            }
             Some(image) => {
                 let mut command = image.command();
                 if let Some(binding) = &self.reader {
@@ -100,7 +119,9 @@ impl CliClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if image.is_none() {
+        if image.is_none() && self.reader.as_ref().is_some_and(NativeBinding::github) {
+            command.env_clear();
+        } else if image.is_none() {
             if let Some(directory) = &context.workspace_root {
                 command.current_dir(directory);
             }
@@ -153,6 +174,13 @@ impl CliClient {
             errors,
         });
         let start = Instant::now();
+        // The two isolated GitHub phases only plan and project. Network
+        // and credential retrieval have their own deadlines in the Host.
+        let timeout_seconds = if self.reader.as_ref().is_some_and(NativeBinding::github) {
+            5
+        } else {
+            60
+        };
         // Most CLI readers exit within a few milliseconds. Bound the extra
         // checks to startup, then keep the existing cancellation cadence.
         let mut interval = Duration::from_millis(2);
@@ -160,8 +188,11 @@ impl CliClient {
             if context.cancellation.is_cancelled() {
                 break Err(fail("tool_cancelled", "CLI call cancelled".into()));
             }
-            if start.elapsed() >= Duration::from_secs(60) {
-                break Err(fail("cli_timeout", "CLI call exceeded 60 seconds".into()));
+            if start.elapsed() >= Duration::from_secs(timeout_seconds) {
+                break Err(fail(
+                    "cli_timeout",
+                    format!("CLI call exceeded {timeout_seconds} seconds"),
+                ));
             }
             match owned.process.child.try_wait() {
                 Ok(Some(status)) => break Ok(status),

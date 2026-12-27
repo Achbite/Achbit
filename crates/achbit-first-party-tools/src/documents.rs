@@ -1,4 +1,4 @@
-//! Built-in document contribution. Kernel prepares the destination and owns
+//! Host document contribution. Kernel prepares the destination and owns
 //! authority; this executor writes that file and reports the actual artifact.
 use crate::{ToolError, ToolResult};
 use achbit_host_connection::process::{
@@ -21,6 +21,12 @@ pub struct DocumentInput {
     pub path: String,
     format: String,
     content: String,
+}
+
+impl DocumentInput {
+    pub fn needs_renderer(&self) -> bool {
+        self.format == "pdf"
+    }
 }
 
 pub struct DocumentContext<'a> {
@@ -79,15 +85,30 @@ pub fn prepare(input: Value) -> ToolResult<DocumentInput> {
 }
 
 pub fn render(input: &DocumentInput, context: DocumentContext<'_>) -> ToolResult<Value> {
+    let command = Command::new(context.renderer);
+    render_bound(input, context, command, || Ok(()))
+}
+
+/// The Host supplies a pinned command and revalidates its selection under the
+/// launch lock. The renderer only receives source, never a workspace path.
+pub fn render_bound<G>(
+    input: &DocumentInput,
+    context: DocumentContext<'_>,
+    command: Command,
+    authorize: impl FnOnce() -> ToolResult<G>,
+) -> ToolResult<Value> {
     check_cancelled(context.cancelled)?;
-    let bytes = if input.format == "pdf" {
+    let bytes = if input.needs_renderer() {
         render_pdf(
             &input.content,
-            context.renderer,
+            command,
             context.cancelled,
             PDF_TIMEOUT,
+            authorize,
         )?
     } else {
+        // Plain text needs the same valid selection but no renderer process.
+        drop(authorize()?);
         input.content.as_bytes().to_vec()
     };
     check_cancelled(context.cancelled)?;
@@ -159,21 +180,27 @@ impl Drop for RendererProcess {
     }
 }
 
-fn render_pdf(
+fn render_pdf<G>(
     source: &str,
-    program: &Path,
+    mut command: Command,
     cancelled: &dyn Fn() -> bool,
     timeout: Duration,
+    authorize: impl FnOnce() -> ToolResult<G>,
 ) -> ToolResult<Vec<u8>> {
-    let mut command = Command::new(program);
     command
         .arg("--render-pdf")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    let guard = authorize()?;
+    check_cancelled(cancelled)?;
     let owned = spawn_owned_host_process(&mut command).map_err(|error| {
-        ToolError::new("document_renderer_unavailable", format!("Cannot start {}: {error}. The bundled document renderer is required for PDF output.", program.display()))
+        ToolError::new(
+            "document_renderer_unavailable",
+            format!("Cannot start Documents renderer: {error}"),
+        )
     })?;
+    drop(guard);
     let mut process = RendererProcess {
         owned,
         stopped: false,
@@ -347,6 +374,30 @@ mod tests {
     }
 
     #[test]
+    fn revoked_selection_cannot_replace_plain_text_or_start_a_pdf() {
+        let directory = tempfile::tempdir().unwrap();
+        for (format, name) in [
+            ("pdf", "test.pdf"),
+            ("html", "test.html"),
+            ("markdown", "test.md"),
+        ] {
+            let target = directory.path().join(name);
+            std::fs::write(&target, "original").unwrap();
+            let input =
+                prepare(json!({"path": name, "format": format, "content": "replacement"})).unwrap();
+            let error = render_bound(
+                &input,
+                context(&target, &|| false),
+                Command::new("unreachable"),
+                || Err::<(), _>(ToolError::new("revoked", "selection changed")),
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "revoked");
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "original");
+        }
+    }
+
+    #[test]
     fn unavailable_pdf_renderer_keeps_the_existing_file() {
         let directory = tempfile::tempdir().unwrap();
         let target = directory.path().join("report.pdf");
@@ -377,7 +428,14 @@ mod tests {
     fn renderer_output_is_bounded_and_deadline_stops_the_process() {
         let directory = tempfile::tempdir().unwrap();
         let oversized = renderer_script(directory.path(), "head -c 33554433 /dev/zero");
-        let error = render_pdf("= Report", &oversized, &|| false, PDF_TIMEOUT).unwrap_err();
+        let error = render_pdf(
+            "= Report",
+            Command::new(&oversized),
+            &|| false,
+            PDF_TIMEOUT,
+            || Ok(()),
+        )
+        .unwrap_err();
         assert_eq!(error.code, "document_output_invalid");
 
         let pid_file = directory.path().join("pid");
@@ -386,8 +444,14 @@ mod tests {
             &format!("echo $$ > '{}'\nexec sleep 30", pid_file.display()),
         );
         let started = Instant::now();
-        let error =
-            render_pdf("= Report", &script, &|| false, Duration::from_millis(250)).unwrap_err();
+        let error = render_pdf(
+            "= Report",
+            Command::new(&script),
+            &|| false,
+            Duration::from_millis(250),
+            || Ok(()),
+        )
+        .unwrap_err();
         assert_eq!(error.code, "document_render_timeout");
         assert!(started.elapsed() < Duration::from_secs(5));
         let pid = std::fs::read_to_string(pid_file).unwrap();

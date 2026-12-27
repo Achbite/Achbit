@@ -58,7 +58,7 @@ enum ToolExecutorBinding {
     Unavailable,
     Container(Arc<crate::container_tools::Containers>),
     Document {
-        renderer: std::path::PathBuf,
+        renderer: crate::local_agent_cli::NativeExecutable,
     },
 }
 
@@ -183,12 +183,11 @@ pub(crate) const DOCUMENT_RENDER_TOOL: &str = "document.render";
 
 struct DocumentToolProvider {
     instance: String,
+    renderer: crate::local_agent_cli::NativeExecutable,
 }
 
 impl ToolProvider for DocumentToolProvider {
     fn install(self: Box<Self>) -> Result<InstalledToolProvider, ToolCatalogError> {
-        let renderer = crate::local_agent_first_party_plugins::provider_binary()
-            .map_err(|message| ToolCatalogError::new("document_renderer_unavailable", message))?;
         Ok(InstalledToolProvider {
             tools: vec![PendingToolContribution {
                 origin: "extension",
@@ -203,7 +202,7 @@ impl ToolProvider for DocumentToolProvider {
                 effect_scope: CatalogEffectScope::WorkspaceMutation,
                 availability: ToolAvailability::Callable,
                 availability_reason: None, runtime_status: None, logical_target: None,
-                binding: ToolExecutorBinding::Document { renderer },
+                binding: ToolExecutorBinding::Document { renderer: self.renderer },
             }],
             dispose: Box::new(|| Ok(())),
         })
@@ -717,13 +716,13 @@ impl ToolCatalogSnapshot {
                 })
             })
             .transpose()?;
-        let document_provider =
-            product
-                .document_instance
-                .as_ref()
-                .map(|instance| DocumentToolProvider {
-                    instance: instance.clone(),
-                });
+        let document_provider = product
+            .document_instance
+            .as_ref()
+            .map(|(instance, renderer)| DocumentToolProvider {
+                instance: instance.clone(),
+                renderer: renderer.clone(),
+            });
         let builtin =
             BuiltinToolProvider::prepare(executor_config, secret_provider, enable_web_search)?;
         let mut providers: Vec<Box<dyn ToolProvider>> = vec![
@@ -1100,6 +1099,25 @@ impl PreparedCatalogBinding {
         matches!(&self.entry().binding, ToolExecutorBinding::Mcp(_))
     }
 
+    /// Some workspace and read tools launch a separate executable only for
+    /// specific inputs. Keep their write scope and background semantics intact.
+    pub(crate) fn starts_document_process(&self, input: &PreparedToolInput) -> bool {
+        match (&self.entry().binding, input) {
+            (ToolExecutorBinding::Document { .. }, PreparedToolInput::Document(doc)) => {
+                doc.needs_renderer()
+            }
+            (
+                ToolExecutorBinding::Product(product),
+                PreparedToolInput::Dynamic { arguments, .. },
+            ) => {
+                self.tool_name() == "skill.read"
+                    && arguments["name"] == "achbit-documents"
+                    && product.independent_guide().is_some()
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn container_adapter(&self) -> Option<&crate::container_tools::Containers> {
         match &self.entry().binding {
             ToolExecutorBinding::Container(adapter) => Some(adapter),
@@ -1382,13 +1400,13 @@ impl PreparedCatalogBinding {
                     0,
                     "before",
                 );
-                let result = documents::render(
+                let result = renderer.render_document(
                     &input,
                     DocumentContext {
                         invocation_id,
                         workspace_id,
                         target: std::path::Path::new(target),
-                        renderer,
+                        renderer: &renderer.executable,
                         cancelled: &|| context.cancellation.is_cancelled(),
                     },
                 );
@@ -1457,7 +1475,12 @@ impl PreparedCatalogBinding {
                 let result = if is_setup(self.tool_name()) {
                     product.apply_setup(self.tool_name(), &input, &context.cancellation)
                 } else {
-                    product.call(self.tool_name(), input)
+                    product.call_with_execution(
+                        self.tool_name(),
+                        input,
+                        &context.cancellation,
+                        cleanup,
+                    )
                 };
                 Ok(match result {
                     Ok(output) => KernelToolExecutionResult {

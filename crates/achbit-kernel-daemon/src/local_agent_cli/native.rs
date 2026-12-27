@@ -1,5 +1,5 @@
 //! Bind a native call to the executable selected when preparing the model request.
-use crate::managed_plugins::{verify_bundled_execution, verify_execution};
+use crate::managed_plugins::{verify_bundled_execution, verify_execution, Selection};
 use achbit_host_connection::plugin_artifact::NativePlugin;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -37,12 +37,99 @@ pub(crate) enum NativeBinding {
     },
 }
 
+/// A prepared provider is immutable for the life of a model request. Installed
+/// bytes stay leased while later requests can pick up a different release.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct NativeExecutable {
+    pub executable: PathBuf,
+    pub binding: NativeBinding,
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const SANDBOX_LIBRARIES: [&str; 4] = [
+    "/lib/ld-linux-aarch64.so.1",
+    "/lib/aarch64-linux-gnu/libc.so.6",
+    "/lib/aarch64-linux-gnu/libm.so.6",
+    "/lib/aarch64-linux-gnu/libgcc_s.so.1",
+];
+
+impl NativeExecutable {
+    /// Discovery may inspect local prerequisites, but must never spawn a process.
+    pub(crate) fn check_runtime(plugin: NativePlugin) -> Result<(), String> {
+        if plugin != NativePlugin::Github {
+            return Ok(());
+        }
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if fs::metadata("/usr/bin/bwrap")
+                .is_ok_and(|f| f.is_file() && f.permissions().mode() & 0o111 != 0)
+                && SANDBOX_LIBRARIES
+                    .iter()
+                    .all(|library| Path::new(library).is_file())
+                && !fs::read_to_string("/proc/sys/user/max_user_namespaces")
+                    .is_ok_and(|n| n.trim() == "0")
+            {
+                return Ok(());
+            }
+        }
+        Err("Independent GitHub requires Bubblewrap, user namespaces and the supported Linux ARM64 runtime on this Host.".into())
+    }
+
+    pub(crate) fn from_selection(
+        plugin: NativePlugin,
+        selection: Selection,
+        bundled: &Path,
+    ) -> Option<Self> {
+        let (executable, binding) = match selection {
+            Selection::Removed => return None,
+            Selection::Bundled { generation } => (
+                bundled.to_owned(),
+                NativeBinding::Bundled { plugin, generation },
+            ),
+            Selection::Installed {
+                executable,
+                sha256,
+                generation,
+                lease,
+            } => (
+                executable,
+                NativeBinding::Installed {
+                    plugin,
+                    sha256,
+                    generation,
+                    _lease: lease,
+                },
+            ),
+        };
+        Some(Self {
+            executable,
+            binding,
+        })
+    }
+}
+
 impl NativeBinding {
+    pub(super) fn image(
+        &self,
+        executable: &Path,
+    ) -> Result<Option<ReaderImage>, super::McpRuntimeError> {
+        match self {
+            Self::Installed { sha256, .. } => ReaderImage::prepare(executable, sha256)
+                .map(Some)
+                .map_err(|error| self.unavailable(error.to_string())),
+            Self::Bundled { .. } => Ok(None),
+        }
+    }
+
     pub(super) fn unavailable(&self, message: String) -> super::McpRuntimeError {
         let plugin = match self {
             Self::Bundled { plugin, .. } | Self::Installed { plugin, .. } => *plugin,
         };
-        super::McpRuntimeError::new(unavailable_code(plugin), format!("{message} Ask the user to check {} on the executing Host with achbit-cli plugins status {}.", plugin.name(), plugin.registration_id()))
+        super::McpRuntimeError::new(
+            unavailable_code(plugin),
+            format!("{message} The selected {} is unavailable. Use plugin.search to check alternatives if needed. Do not repeat denied requests or run management commands.", plugin.name()),
+        )
     }
 
     pub(super) fn configure_network(
@@ -165,6 +252,66 @@ impl ReaderImage {
     }
 }
 
+impl ReaderImage {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    pub(super) fn github_command(&self) -> Result<Command, super::McpRuntimeError> {
+        use std::os::{fd::AsRawFd, unix::process::CommandExt};
+        let fd = self._file.as_raw_fd();
+        if fd < 3 || NativeExecutable::check_runtime(NativePlugin::Github).is_err() {
+            return Err(super::McpRuntimeError::new(
+                "github_isolation_unavailable",
+                "GitHub requires a working Bubblewrap sandbox on this Host.",
+            ));
+        }
+        let mut command = Command::new("/usr/bin/bwrap");
+        command
+            .current_dir(self.directory.path())
+            .env_clear()
+            .args([
+                "--unshare-all",
+                "--die-with-parent",
+                "--cap-drop",
+                "ALL",
+                "--clearenv",
+                "--chdir",
+                "/",
+            ]);
+        // Use individual system runtime files. Do not mount /usr, Host /proc,
+        // account configuration, the plugin store or the workspace.
+        for library in SANDBOX_LIBRARIES {
+            command.args(["--ro-bind", library, library]);
+        }
+        command.args([
+            "--perms",
+            "0500",
+            "--ro-bind-data",
+            &fd.to_string(),
+            "/plugin",
+            "--",
+            "/plugin",
+        ]);
+        // The immutable image was hashed to EOF and unlinked. Only the child
+        // grants bwrap this fd, which is consumed before plugin execution.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::lseek(fd, 0, libc::SEEK_SET) < 0 || libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Ok(command)
+    }
+
+    #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+    pub(super) fn github_command(&self) -> Result<Command, super::McpRuntimeError> {
+        Err(super::McpRuntimeError::new(
+            "github_isolation_unavailable",
+            "Independent GitHub isolation is unavailable on this Host.",
+        ))
+    }
+}
+
 fn valid_exclusions(text: &str) -> bool {
     !text.is_empty()
         && !text.contains(['@', '?', '#'])
@@ -221,6 +368,81 @@ fn proxy_environment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revoked_binding_preserves_failure_and_routes_back_to_discovery() {
+        let binding = NativeBinding::Bundled {
+            plugin: NativePlugin::Github,
+            generation: 1,
+        };
+        let error = binding.unavailable("Selection was revoked.".into());
+        assert_eq!(error.code, "native_plugin_unavailable");
+        assert!(error.message.starts_with("Selection was revoked."));
+        assert!(error.message.contains("plugin.search"));
+        assert!(!error.message.contains("achbit-cli"));
+        assert!(!error.message.contains("Ask the user"));
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[test]
+    fn github_has_no_host_config_or_network_environment() {
+        let root = tempfile::tempdir().unwrap();
+        let source = Path::new("/usr/bin/env");
+        let expected = format!("{:x}", Sha256::digest(fs::read(source).unwrap()));
+        let image = ReaderImage::copy_from(source, &expected, root.path()).unwrap();
+        let result = image.github_command().unwrap().output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let env = String::from_utf8(result.stdout).unwrap();
+        assert!(env.lines().all(|line| line == "PWD=/"), "{env}");
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[test]
+    fn isolated_github_cannot_reach_private_files_commands_or_host_loopback() {
+        let root = tempfile::tempdir().unwrap();
+        let private = root.path().join("private");
+        fs::write(&private, b"fixture").unwrap();
+        let probe = root.path().join("probe.rs");
+        fs::write(&probe,r#"
+            fn main() {
+                let mut args=std::env::args().skip(1);
+                assert!(std::fs::read(args.next().unwrap()).is_err());
+                for path in ["/bin/sh","/usr/bin/gh","/proc/1/environ"] {assert!(!std::path::Path::new(path).exists());}
+                assert!(std::process::Command::new("gh").output().is_err());
+                let addr=args.next().unwrap().parse().unwrap();
+                assert!(std::net::TcpStream::connect_timeout(&addr,std::time::Duration::from_millis(100)).is_err());
+                println!("isolated");
+            }
+        "#).unwrap();
+        let source = root.path().join("observer");
+        assert!(Command::new("rustc")
+            .arg(&probe)
+            .arg("-o")
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success());
+        let expected = format!("{:x}", Sha256::digest(fs::read(&source).unwrap()));
+        let image = ReaderImage::copy_from(&source, &expected, root.path()).unwrap();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let result = image
+            .github_command()
+            .unwrap()
+            .arg(private)
+            .arg(server.local_addr().unwrap().to_string())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(result.stdout, b"isolated\n");
+    }
 
     #[test]
     fn independent_network_call_keeps_only_public_routing_values() {

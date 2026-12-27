@@ -263,6 +263,7 @@ fn prepare(
     plan: &mut Plan,
     cancelled: &mut tokio::sync::watch::Receiver<()>,
 ) -> Result<(Installed, tempfile::TempDir), String> {
+    crate::local_agent_cli::NativeExecutable::check_runtime(plugin)?;
     let parent = store::objects(plugin, root)?;
     fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
     let staging = tempfile::Builder::new()

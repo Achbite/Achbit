@@ -34,7 +34,7 @@ achbit-kernel-runtime = { path = "crates/achbit-kernel-runtime" }
 achbit-kernel-daemon = { path = "crates/achbit-kernel-daemon" }
 achbit-kernel-client = { path = "crates/achbit-kernel-client" }
 achbit-host-connection = { path = "crates/achbit-host-connection" }
-# Daemon consumers use documents and account bindings, not the optional readers.
+# The daemon needs the write and account bindings. Only the bundled provider needs plugin implementations.
 achbit-first-party-tools = { path = "crates/achbit-first-party-tools", default-features = false }
 axum = "0.7"
 serde = { version = "1", features = ["derive"] }

@@ -149,6 +149,8 @@ impl Setup {
             Some(item) if !item.enabled =>
                 ("enable",format!("{name} is disabled. To enable it on the executing Host, use Settings > Plugins or preview with achbit-cli plugins enable {registration} --plan.")),
             Some(_) => return None,
+            None if !plugin.bundled() && crate::local_agent_cli::NativeExecutable::check_runtime(plugin).is_err() =>
+                ("check",format!("{name} cannot run on the executing Host because a required runtime is unavailable. Do not ask to install it.")),
             None => ("install", format!("{name} is missing on the executing Host. Install it via Settings > Plugins or preview achbit-cli plugins install --market {} --plan if the marketplace is configured. Offline installation requires a trusted signed ZIP.",plugin.id())),
         };
         Some(Self {
@@ -185,9 +187,22 @@ mod tests {
     fn discovery_contracts_agree_with_the_registered_tools() {
         let contracts = crate::local_agent_first_party_plugins::descriptors().unwrap();
         for plugin in NativePlugin::ALL {
-            let descriptor = contracts.iter().find(|d| d.uri == plugin.uri()).unwrap();
             let c = Capability::for_query(plugin.id()).unwrap();
             assert_eq!(c.native(), Some(plugin));
+            for term in c.queries.iter().chain(c.operations.values().flatten()) {
+                assert_eq!(Capability::for_query(term).unwrap().native(), Some(plugin));
+            }
+            if plugin == NativePlugin::Documents {
+                let documents = super::super::documents_source(&[]).unwrap().unwrap();
+                let super::super::PluginCatalogEntry::Loaded(source) = documents else {
+                    panic!("missing document renderer")
+                };
+                assert_eq!(c.capabilities, source.capability_refs);
+                assert_eq!(source.public.uri, plugin.uri());
+                assert!(c.provider(&source, "document.render"));
+                continue;
+            }
+            let descriptor = contracts.iter().find(|d| d.uri == plugin.uri()).unwrap();
             assert_eq!(c.capabilities, descriptor.capability_refs);
             assert!(c.operations.keys().all(|id| c.capabilities.contains(id)));
             for variant in &c.qualified_queries {

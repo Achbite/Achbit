@@ -271,3 +271,28 @@ fn synchronous_tool_worker_observes_cancellation_before_sending_index_request() 
         "Operation cancelled"
     );
 }
+
+#[test]
+fn discovery_uses_only_fresh_signed_availability_and_keeps_offline_withdrawals() {
+    let f = Fixture::new();
+    let r = f.release(&target(), "1.0.0");
+    for fresh_at in [Some(200), None] {
+        let (snapshot, _) =
+            parse_index(&f.index(&[r.clone()], 1, &[]), &f.trust, fresh_at).unwrap();
+        assert_eq!(snapshot.availability(NativePlugin::Pdf, 200), Some(true));
+        assert_eq!(
+            snapshot.availability(NativePlugin::Github, 200),
+            Some(false)
+        );
+        assert_eq!(snapshot.availability(NativePlugin::Github, 300), None);
+        let (withdrawn, _) = parse_index(
+            &f.index(&[r.clone()], 2, &[r.sha256.clone()]),
+            &f.trust,
+            fresh_at,
+        )
+        .unwrap();
+        assert_eq!(withdrawn.availability(NativePlugin::Pdf, 200), Some(false));
+        assert_eq!(withdrawn.availability(NativePlugin::Pdf, 300), None);
+        assert!(withdrawn.check(NativePlugin::Pdf, &r).is_err());
+    }
+}

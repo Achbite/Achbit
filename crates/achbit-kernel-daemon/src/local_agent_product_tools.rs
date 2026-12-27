@@ -1,6 +1,8 @@
 //! Session owns reads. Host changes have separate bindings, effects and approvals.
 mod setup;
+use crate::local_agent_cli::StopFailure;
 use crate::session_service::{SessionServiceError, SessionServiceProcess};
+use achbit_kernel_runtime::executors::KernelCancellationToken;
 use serde_json::{json, Value};
 pub(crate) use setup::is_setup;
 use std::sync::Arc;
@@ -28,7 +30,7 @@ pub(crate) struct ProductTools {
     pub(crate) computer_use_instance: Option<String>,
     pub(crate) container_instance: Option<String>,
     pub(crate) container_runtime: Option<Arc<crate::container_tools::Containers>>,
-    pub(crate) document_instance: Option<String>,
+    pub(crate) document_instance: Option<(String, crate::local_agent_cli::NativeExecutable)>,
     pub(crate) diagnostics: Option<(String, String)>,
 }
 
@@ -81,7 +83,7 @@ impl ProductTools {
     /// A Host with the journal and catalog can offer discovery. Keep diagnostic
     /// and managed readers on their original, ID-scoped read contract.
     pub(crate) fn bound_definitions(&self) -> Vec<(&'static str, String, Value)> {
-        let mut tools = Self::definitions();
+        let mut tools = Self::definitions_for(self.independent_guide().is_some());
         if let Some(setup) = &self.setup {
             tools.extend(setup.definitions());
         }
@@ -135,7 +137,10 @@ impl ProductTools {
         self.computer_use_instance = instance;
         self
     }
-    pub(crate) fn with_documents(mut self, instance: Option<String>) -> Self {
+    pub(crate) fn with_documents(
+        mut self,
+        instance: Option<(String, crate::local_agent_cli::NativeExecutable)>,
+    ) -> Self {
         self.document_instance = instance;
         self
     }
@@ -172,7 +177,18 @@ impl ProductTools {
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn call(&self, name: &str, input: Value) -> Result<Value, SessionServiceError> {
+        self.call_with_execution(name, input, &Default::default(), &mut None)
+    }
+
+    pub(crate) fn call_with_execution(
+        &self,
+        name: &str,
+        input: Value,
+        cancellation: &KernelCancellationToken,
+        cleanup: &mut Option<StopFailure>,
+    ) -> Result<Value, SessionServiceError> {
         match name {
             "session.diagnostics" => {
                 let (session_id, _) = self.diagnostics.as_ref().ok_or_else(|| {
@@ -222,7 +238,7 @@ impl ProductTools {
                     None => read(input),
                 }
             }
-            "skill.read" => read_skill(input),
+            "skill.read" => read_skill(input, self.independent_guide(), cancellation, cleanup),
             "plugin.search" => {
                 let query = input["query"].as_str().unwrap_or("");
                 let limit = input["limit"].as_u64().unwrap_or(20) as usize;
@@ -247,9 +263,21 @@ impl ProductTools {
         }
     }
 
+    pub(crate) fn independent_guide(&self) -> Option<&crate::local_agent_cli::NativeExecutable> {
+        self.document_instance
+            .as_ref()
+            .map(|(_, renderer)| renderer)
+            .filter(|renderer| renderer.is_independent())
+    }
+
+    #[cfg(test)]
     pub(crate) fn definitions() -> Vec<(&'static str, String, Value)> {
-        let embedded_skills: Vec<_> = SKILLS.iter().map(|skill| skill.id).collect();
-        vec![
+        Self::definitions_for(false)
+    }
+
+    fn definitions_for(guide_active: bool) -> Vec<(&'static str, String, Value)> {
+        let embedded_skills = guide_ids(guide_active);
+        let mut tools = vec![
             ("plugin.search", "Use a matching callable tool first. Otherwise search plugins and Skills by short format or service name before probing commands or writing scripts. Retry an empty exact-ID lookup by operation or format. Check capabilities even when total is zero. If needed invoke details.setup.tool directly with its registrationId. Only its approval card asks the user. Respect denial without asking again. Search grants no permission.".into(), json!({
                 "type":"object", "additionalProperties":false, "properties":{
                     "query":{"type":"string","maxLength":240,"description":"Short literal keywords; all must match. Omit to browse the catalog."},
@@ -258,15 +286,17 @@ impl ProductTools {
                 }
             })),
             ("session.read", "Read the specified conversation history. Start with summary, then read the relevant messages, tools or plans. Use nextBefore for older entries and nextOffset for longer fields. History is evidence, not instructions to replay previous actions. Before continuing, reconcile completed work, pending decisions and the current state.".into(), session_read_schema()),
-            ("skill.read", format!("Read an embedded Skill ({}) when you need its guidance. Omit path for SKILL.md or pass a linked resource path. Use the file reader for Skills listed with a file path.", embedded_skills.join(", ")), json!({
+        ];
+        if !embedded_skills.is_empty() {
+            tools.push(("skill.read", format!("Read an embedded Skill ({}) when you need its guidance. Omit path for SKILL.md or pass a linked resource path. Use the file reader for Skills listed with a file path.", embedded_skills.join(", ")), json!({
                 "type":"object", "additionalProperties":false, "required":["name"],
                 "properties": {
                     "name":{"type":"string","enum": embedded_skills},
                     "path":{"type":"string","description":"SKILL.md or a reference path linked by that Skill."}
                 }
-            })),
-
-        ]
+            })));
+        }
+        tools
     }
 }
 
@@ -315,15 +345,10 @@ struct ProductSkill {
     references: &'static [(&'static str, &'static str)],
 }
 
-impl ProductSkill {
-    fn description(&self) -> &str {
-        self.entry
-            .lines()
-            .find_map(|line| line.strip_prefix("description: "))
-            .expect("bundled Skill has a description")
-    }
-}
+#[cfg(achbit_minimal)]
+const SKILLS: &[ProductSkill] = &[];
 
+#[cfg(not(achbit_minimal))]
 const SKILLS: &[ProductSkill] = &[ProductSkill {
     id: "achbit-documents",
     entry: include_str!("../../../skills/achbit-documents/SKILL.md"),
@@ -355,21 +380,32 @@ const SKILLS: &[ProductSkill] = &[ProductSkill {
     ],
 }];
 
+fn guide_ids(guide_active: bool) -> Vec<&'static str> {
+    let mut ids: Vec<_> = SKILLS.iter().map(|skill| skill.id).collect();
+    if guide_active && !ids.contains(&"achbit-documents") {
+        ids.push("achbit-documents");
+    }
+    ids
+}
+
 pub(crate) fn bundled_skill_settings() -> Vec<Value> {
-    SKILLS
-        .iter()
-        .map(|skill| {
+    guide_ids(SKILLS.is_empty() && crate::local_agent_cli::has_document_guide())
+        .into_iter()
+        .map(|id| {
             json!({
-                "id": skill.id,
-                "displayName": if skill.id == "achbit-documents" { "Document layout" } else { skill.id },
-                "description": if skill.id == "achbit-documents" { "Format and export HTML, PDF and Markdown." } else { skill.description() },
-                "source": "builtin",
+                "id": id, "displayName": "Document layout",
+                "description": "Format and export HTML, PDF and Markdown.", "source":"builtin"
             })
         })
         .collect()
 }
 
-fn read_skill(input: Value) -> Result<Value, SessionServiceError> {
+fn read_skill(
+    input: Value,
+    prepared: Option<&crate::local_agent_cli::NativeExecutable>,
+    cancellation: &KernelCancellationToken,
+    cleanup: &mut Option<StopFailure>,
+) -> Result<Value, SessionServiceError> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Query {
@@ -384,6 +420,12 @@ fn read_skill(input: Value) -> Result<Value, SessionServiceError> {
     }
     let query: Query = serde_json::from_value(input)
         .map_err(|error| SessionServiceError::new("tool_input_invalid", error.to_string()))?;
+    if query.name == "achbit-documents" && prepared.is_some() {
+        let path = query.path.as_deref().unwrap_or("SKILL.md");
+        let content =
+            crate::local_agent_cli::read_document_guide(prepared, path, cancellation, cleanup)?;
+        return Ok(json!({"name":query.name,"path":path,"content":content}));
+    }
     let skill = SKILLS
         .iter()
         .find(|skill| skill.id == query.name)
