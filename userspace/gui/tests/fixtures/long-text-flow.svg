@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="160" viewBox="0 0 640 160" role="img" aria-label="RenderLab rendering pipeline">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#e7f5ff"/>
+      <stop offset="1" stop-color="#f8f0fc"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="638" height="158" rx="14" fill="url(#bg)" stroke="#1971c2" stroke-width="2"/>
+  <text x="24" y="32" font-family="sans-serif" font-size="14" font-weight="700" fill="#1864ab">RenderLab · Long-Text Rendering Pipeline</text>
+  <g font-family="sans-serif" font-size="13" text-anchor="middle" fill="#1c2b3a">
+    <rect x="24" y="58" width="120" height="52" rx="8" fill="#ffffff" stroke="#74c0fc"/>
+    <text x="84" y="89">Markdown</text>
+    <rect x="184" y="58" width="120" height="52" rx="8" fill="#ffffff" stroke="#74c0fc"/>
+    <text x="244" y="89">Parse</text>
+    <rect x="344" y="58" width="120" height="52" rx="8" fill="#ffffff" stroke="#74c0fc"/>
+    <text x="404" y="89">Layout</text>
+    <rect x="504" y="58" width="112" height="52" rx="8" fill="#ffffff" stroke="#2f9e44"/>
+    <text x="560" y="89">Render</text>
+  </g>
+  <g stroke="#495057" stroke-width="2" fill="none">
+    <path d="M148 84 H180 M188 84 H180 M180 84 l6 -5 M180 84 l6 5"/>
+    <path d="M308 84 H340 M348 84 H340 M340 84 l6 -5 M340 84 l6 5"/>
+    <path d="M468 84 H500 M508 84 H500 M500 84 l6 -5 M500 84 l6 5"/>
+  </g>
+  <text x="320" y="138" font-family="sans-serif" font-size="12" text-anchor="middle" fill="#495057">blocks · tables · code · quotes · math · diagrams · html</text>
+</svg>

@@ -35,6 +35,7 @@ import { checkPreviewDesign } from './preview-design-check.mjs';
 import { checkPreviewLayout } from './preview-layout-check.mjs';
 import { checkLiveWindows } from './live-windows-check.mjs';
 import { checkArtifactOpening } from './artifact-opening-check.mjs';
+import { checkLongText } from './long-text-check.mjs';
 import { checkRichFormatBoundaries } from './rich-format-boundary-check.mjs';
 import { checkFileAttachmentCards } from './file-attachment-cards-check.mjs';
 import { checkAttachmentThumbnails } from './attachment-thumbnails-check.mjs';
@@ -371,6 +372,8 @@ try {
     await checkReaderSplit(controls);
     await checkPaneMotion(controls);
     await checkSendEcho({ ...controls, type });
+  } else if (process.argv.includes('--long-text')) {
+    await checkLongText(controls);
   } else if (process.argv.includes('--artifact-opening-checks')) {
     await checkArtifactOpening(controls);
     if (process.argv.includes('--delivered-sample')) await checkArtifactOpening(controls, true);
@@ -424,7 +427,7 @@ try {
     checkWorkbenchScrollbarOwners, checkDisplayPlugins, checkReviewStabilization,
     c => checkScrollbars(c, '/built-reminder/completion.html'),
     checkNavigationRail, checkReadingRail, checkWorkbenchEdges, checkComposerAccessories, checkReaderLocationAndSize,
-    checkArtifactOpening, checkLiveWindows, completionChecks, checkUnappliedReminders, checkSettingsPages, checkPluginTip, checkCollaborationEditors,
+    checkArtifactOpening, checkLongText, checkLiveWindows, completionChecks, checkUnappliedReminders, checkSettingsPages, checkPluginTip, checkCollaborationEditors,
     checkComposerPluginMentions, checkReaderFileMenu, checkReaderSplit, checkReaderTreeReplay, checkPaneMotion, checkComposerOverlays, checkAttachmentThumbnails,
   ]) {
     await resetFixture();

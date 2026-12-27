@@ -1,6 +1,9 @@
 import { useLocalAgentStore } from '../../src/state/localAgentStore';
 import zipFixtureUrl from './artifact-download.fixture?url';
 import designDocument from '../../../../examples/inline-design-preview/conversation.html?raw';
+import longText from '../fixtures/long-text-render-test-50k.md?raw';
+import longTextPreview from '../fixtures/long-text-preview.html?raw';
+import flowImage from '../fixtures/long-text-flow.svg?url';
 import type { ArtifactProjection, SessionProjection } from '@achbit/protocol';
 import { ConversationRequestError } from '../../src/services/localAgentApi';
 import type { ConversationHost } from '../../src/components/local-agent/ConversationHost';
@@ -16,6 +19,22 @@ export function artifactOpeningSession(base: SessionProjection, host: Conversati
   const scrolling = mode === 'scroll' || mode === 'inline-sample';
   const old = artifact('artifact:review-v1'), latest = artifact('artifact:review-v2'), broken = artifact('artifact:missing-bytes');
   const design = { ...artifact('artifact:design'), label: '一句话的旅程' };
+  const preview = mode === 'long-text' ? {
+    artifact: { ...artifact('artifact:long-text-preview'), label: 'long-text-preview.html', logicalPath: 'long-text-preview.html' },
+    document: longTextPreview, content: longText,
+  } : mode === 'design' ? {
+    artifact: design,
+    document: designDocument,
+    content: ['先在正文试一试：切换场景，再调整这一轮对话的外观。', '', '```achbit-preview', design.uri, '```', '', '调整只在这个预览里生效。'].join('\n'),
+  } : null;
+  if (mode === 'long-text') {
+    host.loadImage = async (owner, source) => {
+      if (owner !== sessionId) throw Error('wrong_image_owner');
+      if (source === 'workspace://fixture/long-text-flow.svg') return { url: flowImage };
+      if (source === 'workspace://fixture/missing-flow.svg') throw Error('missing-flow.svg');
+      throw Error('unexpected_image_source');
+    };
+  }
   const installer = mode === 'mac-installer', zip = mode.endsWith('-zip'), binary = installer || mode === 'binary' || zip;
   const name = installer ? 'Achbit.pkg' : zip ? 'T-052 PC0.zip' : 'game.APK';
   const binaryId = installer ? 'artifact:installer' : zip ? 'artifact:session:qa:attempt:zip:bn' : 'artifact:apk';
@@ -32,7 +51,7 @@ export function artifactOpeningSession(base: SessionProjection, host: Conversati
     if (zip && id === missing.artifactId) return (await fetch(zipFixtureUrl, {signal})).blob();
     if (binary && id === missing.artifactId) return new Blob([new Uint8Array(installer ? [120,97,114,33,0,0xff] : [0x50,0x4b,3,4,0,0xff])], {type:'application/octet-stream'});
     if (id === broken.artifactId) throw Error('test_archive_unavailable');
-    if (id === design.artifactId && mode === 'design') return new Blob([designDocument], {type:'text/html'});
+    if (preview && id === preview.artifact.artifactId) return new Blob([preview.document], {type:'text/html'});
     if (id !== old.artifactId && id !== latest.artifactId) throw Error('unexpected_archive');
     if (mode === 'scroll' && id === old.artifactId) {
       // A responsive canvas player updates its controls every frame even at a fixed size.
@@ -116,11 +135,22 @@ export function artifactOpeningSession(base: SessionProjection, host: Conversati
     finishRefresh() { release?.(); },
   } });
   const common = {createdAt, filesystemReferences:[], pluginSelections:[], feedback:null};
-  const content = scrolling ? ['上文。\n\n'.repeat(18), '```achbit-preview', old.uri, '```', '', '预览下方的附件。'].join('\n') : boundary ? `[新到的归档](ARTIFACT://${binaryId}) · [不在本会话](artifact://artifact:Neighbour)` : binary ? `[安装包](${buildOutput.uri}) · [无扩展提示](workspace://fixture/${opaque}) · [已删除原件](${missing.uri})` : mode === 'design' ? ['先在正文试一试：切换场景，再调整这一轮对话的外观。', '', '```achbit-preview', design.uri, '```', '', '调整只在这个预览里生效。'].join('\n') : `[体验多窗口实时预览（离线动态样例）](${old.uri}) · [更新后的版本](${latest.uri}) · [缺失归档](${broken.uri})\n\n[只读打开工作区文件](workspace://fixture/${logicalPath})`;
-  return { ...base, revision:2, artifacts:boundary ? [{...buildOutput,sessionId:'session:neighbour',logicalPath:'foreign.zip'}] : binary ? [buildOutput,missing] : mode === 'design' ? [design] : [old,latest,broken], deliverables:[{ ...(binary ? buildOutput : mode === 'design' ? design : scrolling ? old : latest), deliveryId:'delivery:review', presentationRunId:runId, updatedAt:createdAt, presentedAt:createdAt, sequence:2 }],
-    messages:[{ ...common, sequence:1, role:'user', messageId:'request', content:'请给我交互预览。' },
-      { ...common, sequence:2, role:'assistant', messageId:'answer', providerRequestId:'provider:review', runId, content }],
-    timeline:[{kind:'message',sequence:1,timelineId:'timeline:req',messageId:'request'},
-      {kind:'message',sequence:2,timelineId:'timeline:ans',messageId:'answer',streamId:'stream:review'}],
+  const content = preview ? preview.content
+    : scrolling ? ['上文。\n\n'.repeat(18), '```achbit-preview', old.uri, '```', '', '预览下方的附件。'].join('\n')
+    : boundary ? `[新到的归档](ARTIFACT://${binaryId}) · [不在本会话](artifact://artifact:Neighbour)`
+    : binary ? `[安装包](${buildOutput.uri}) · [无扩展提示](workspace://fixture/${opaque}) · [已删除原件](${missing.uri})`
+    : `[体验多窗口实时预览（离线动态样例）](${old.uri}) · [更新后的版本](${latest.uri}) · [缺失归档](${broken.uri})\n\n[只读打开工作区文件](workspace://fixture/${logicalPath})`;
+  const artifacts = boundary ? [{...buildOutput,sessionId:'session:neighbour',logicalPath:'foreign.zip'}]
+    : binary ? [buildOutput,missing] : preview ? [preview.artifact] : [old,latest,broken];
+  const delivered = binary ? buildOutput : preview ? preview.artifact : scrolling ? old : latest;
+  // Two user entries expose the message navigation rail, including its pinned reading position.
+  const messages: SessionProjection['messages'] = [];
+  if (mode === 'long-text') messages.push({ ...common, sequence:1, role:'user', messageId:'intro', content:'请提供完整的长文样本。' });
+  messages.push({ ...common, sequence:messages.length + 1, role:'user', messageId:'request', content:'请给我交互预览。' });
+  messages.push({ ...common, sequence:messages.length + 1, role:'assistant', messageId:'answer', providerRequestId:'provider:review', runId, content });
+  return { ...base, revision:messages.length, artifacts, messages,
+    deliverables:[{ ...delivered, deliveryId:'delivery:review', presentationRunId:runId, updatedAt:createdAt, presentedAt:createdAt, sequence:messages.length }],
+    timeline:messages.map(({ messageId, sequence, role }) => ({ kind:'message', sequence, timelineId:'timeline:' + messageId, messageId,
+      ...(role === 'assistant' && { streamId:'stream:review' }) })),
   } satisfies SessionProjection;
 }

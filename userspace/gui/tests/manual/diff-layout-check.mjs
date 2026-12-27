@@ -34,6 +34,7 @@ export async function checkDiffLayout({ navigate, cmd, evaluate, until, frame, c
     return {sides:pane.querySelectorAll('.cm-editor').length, removed:removed?.textContent, added:added?.textContent,
       font:getComputedStyle(node('.cm-scroller')).fontFamily, collapsed:node('.cm-collapsedLines')?.innerText,
       minus:sign('div.cm-deletedLine,.cm-merge-a .cm-changedLine'),plus:sign('.cm-merge-b .cm-changedLine'),
+      mixed: pane.textContent.includes('背景模糊 Blur'),
       flat:[added,removed].every(el=>el && getComputedStyle(el).backgroundImage==='none'),
       partial:[added,removed].every(el=>el && getComputedStyle(el).backgroundColor!=='rgba(0, 0, 0, 0)'),
       whole:[...pane.querySelectorAll('.cm-merge-b .cm-changedLine')].filter(el=>el.textContent.includes('font-family:')).map(el=>
@@ -46,7 +47,7 @@ export async function checkDiffLayout({ navigate, cmd, evaluate, until, frame, c
     await frame();
     const view=await details();
     await record('diff-'+layout,view,view.sides===(layout==='split'?2:1) && view.reads===1 && !view.editable &&
-      view.font.includes('monospace') && view.flat && view.minus.includes('−') && view.plus.includes('+') &&
+      view.font.includes('monospace') && view.mixed && view.flat && view.minus.includes('−') && view.plus.includes('+') &&
       view.partial && view.whole.length===1 && view.whole[0] && view.added!==view.removed && view.collapsed.includes('未更改') && view.overflow===0);
   }
   await click(root+' .reader-diff__toolbar button:last-child');
@@ -84,6 +85,7 @@ export async function checkDiffLayout({ navigate, cmd, evaluate, until, frame, c
   await size(1280);
   await open('changes','en-US');
   assert.match((await details()).collapsed,/unchanged lines/);
+  assert.ok((await details()).mixed);
   await record('diff-dark-english',await details(),await evaluate(`document.querySelector('${root} .cm-editor').classList.contains('cm-merge-b') && document.documentElement.dataset.theme==='dark'`));
   // Change only the code role, independently of the UI label size and system monospace stack.
   await evaluate(`document.documentElement.style.setProperty('--ac-font-code', 'Courier, monospace');
