@@ -42,6 +42,12 @@ function recoveredDraftContent(state: ComposerState) {
     restoredInputIds: state.restoredInputIds ?? [], submissionId: state.submissionId };
 }
 
+interface DraftAttachments {
+  key: string;
+  pending: number;
+  error: string | null;
+}
+
 interface PendingFilesystemPath {
   path: string;
   kind: 'file' | 'directory';
@@ -163,8 +169,6 @@ export function useAgentComposer(
   const [pluginQuery, setPluginQuery] = useState('');
   const [pluginTrigger, setPluginTrigger] = useState<{ start: number; end: number } | null>(null);
   const [pluginActiveIndex, setPluginActiveIndex] = useState(0);
-  const [readingImages, setReadingImages] = useState(0);
-  const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
   const [attachmentDialogOpen, setAttachmentDialogOpen] = useState(false);
   const [permissionMenuOpen, setPermissionMenuOpen] = useState(false);
@@ -176,8 +180,23 @@ export function useAgentComposer(
   const permissionControlRef = useRef<HTMLDivElement | null>(null);
   const permissionMenuRef = useRef<HTMLDivElement | null>(null);
   const composerStatesRef = useRef(new Map<string, ComposerState>());
-  const [, refreshInteractionDrafts] = useState(0);
-  const pendingSubmissionsRef = useRef(new Map<string, ComposerState>());
+  const attachmentsByDraft = useRef(new Map<string, DraftAttachments>());
+  const attachmentState = attachmentsByDraft.current.get(composerStateKey);
+  const attachmentsFor = (key: string): DraftAttachments =>
+    attachmentsByDraft.current.get(key) ?? { key, pending: 0, error: null };
+  const [, refreshDrafts] = useState(0);
+  const updateAttachments = (owner: DraftAttachments) => {
+    if (owner.pending || owner.error) attachmentsByDraft.current.set(owner.key, owner);
+    else attachmentsByDraft.current.delete(owner.key);
+    refreshDrafts(value => value + 1);
+  };
+  const setAttachmentError = (error: string | null) => {
+    const owner = attachmentsFor(composerStateKey);
+    if (owner.error === error) return;
+    owner.error = error;
+    updateAttachments(owner);
+  };
+  const pendingSubmissionsRef = useRef(new Map<string, { key: string; restoredInputIds?: string[] }>());
   const [failedDrafts, setFailedDrafts] = useState<Record<string, ComposerState[]>>({});
   const currentComposerStateRef = useRef<ComposerState>(emptyComposerState());
   currentComposerStateRef.current = { ...recoveredContent, draft, pastedTexts, pastedImages, filesystemPaths: pendingFilesystemPaths,
@@ -235,7 +254,7 @@ export function useAgentComposer(
     const previous = activeComposerStateKeyRef.current === key ? currentComposerStateRef.current
       : composerStatesRef.current.get(key) ?? readComposerDraft(key);
     setComposerStateForKey(key, { ...previous, draft: text, selectionStart: text.length, selectionEnd: text.length });
-    refreshInteractionDrafts(value => value + 1);
+    refreshDrafts(value => value + 1);
   };
 
   const canEditMessage = Boolean(sessionId && projection && !loading && !submitting && !catalogBusy
@@ -258,6 +277,33 @@ export function useAgentComposer(
   }, [projection, sessionId, conversationKey, canEditMessage, setComposerStateForKey]);
   const cancelMessageEdit = () => { if (!submitting) setMessageEdit(null); };
 
+  // Preparation and the first send both promote a temporary draft to a Session.
+  // A paste may still be reading, and the user may already be editing the next message.
+  const adoptComposerDraft = (previousKey: string, key: string, state: ComposerState) => {
+    composerStatesRef.current.delete(previousKey);
+    saveComposerDraft(previousKey, emptyComposerState());
+    composerStatesRef.current.set(key, state);
+    saveComposerDraft(key, state);
+    const attachments = attachmentsByDraft.current.get(previousKey);
+    if (attachments) {
+      attachmentsByDraft.current.delete(previousKey);
+      attachments.key = key;
+      attachmentsByDraft.current.set(key, attachments);
+    }
+    const pending = pendingSubmissionsRef.current.get(previousKey);
+    if (pending) {
+      pending.key = key;
+      pendingSubmissionsRef.current.set(key, pending);
+      pendingSubmissionsRef.current.delete(previousKey);
+    }
+    setFailedDrafts(current => {
+      if (!current[previousKey]) return current;
+      const next = { ...current, [key]: current[previousKey] };
+      delete next[previousKey];
+      return next;
+    });
+  };
+
   useLayoutEffect(() => {
     const previousKey = activeComposerStateKeyRef.current;
     if (previousKey === composerStateKey) return;
@@ -279,20 +325,12 @@ export function useAgentComposer(
     const preparedIndependent = !!preparedSessionId && independentDraftSessionId === preparedSessionId && projection?.collaborationRole==='planner';
     const preparingSameDraft = (preparedFromProjectId || preparedIndependent) && composerStateKey === preparedSessionId
       && previousKey === `new:${preparedFromProjectId ?? 'independent'}`;
-    const previousDraft = preparingSameDraft ? emptyComposerState() : outgoing;
-    composerStatesRef.current.set(previousKey, previousDraft);
-    saveComposerDraft(previousKey, previousDraft);
-
     const incoming = cloneComposerState(preparingSameDraft ? outgoing :
       composerStatesRef.current.get(composerStateKey) ?? { ...readComposerDraft(composerStateKey), focused: outgoing.focused });
-    if (preparingSameDraft) {
-      composerStatesRef.current.set(composerStateKey, incoming);
-      setFailedDrafts(current => {
-        if (!current[previousKey]) return current;
-        const next = { ...current, [composerStateKey]: current[previousKey] };
-        delete next[previousKey];
-        return next;
-      });
+    if (preparingSameDraft) adoptComposerDraft(previousKey, composerStateKey, incoming);
+    else {
+      composerStatesRef.current.set(previousKey, outgoing);
+      saveComposerDraft(previousKey, outgoing);
     }
     activeComposerStateKeyRef.current = composerStateKey;
     pendingComposerRestoreRef.current = { key: composerStateKey, state: incoming };
@@ -309,7 +347,6 @@ export function useAgentComposer(
     setModelPanelRequest(null);
     setCommandDismissed(false);
     setCommandActiveIndex(0);
-    setAttachmentError(null);
   }, [composerStateKey]);
 
   useEffect(() => {
@@ -373,25 +410,15 @@ export function useAgentComposer(
     }
     const submittedComposerKey = activeComposerStateKeyRef.current;
     if (!canSend || pendingSubmissionsRef.current.has(submittedComposerKey)) return;
-    const submission = { key: submittedComposerKey };
+    setAttachmentError(null);
+    const submission = { key: submittedComposerKey, restoredInputIds: recoveredContent.restoredInputIds };
     const onSessionCreated = (createdSessionId: string) => {
       const previousKey = submission.key;
-      submission.key = createdSessionId;
-      const cached = composerStatesRef.current.get(previousKey);
-      if (cached) composerStatesRef.current.set(createdSessionId, cached);
-      composerStatesRef.current.delete(previousKey);
-      const pending = pendingSubmissionsRef.current.get(previousKey);
-      if (pending) {
-        pendingSubmissionsRef.current.set(createdSessionId, pending);
-        pendingSubmissionsRef.current.delete(previousKey);
-      }
-      if (activeComposerStateKeyRef.current === previousKey) activeComposerStateKeyRef.current = createdSessionId;
-      setFailedDrafts((current) => {
-        if (!current[previousKey]) return current;
-        const next = { ...current, [createdSessionId]: current[previousKey] };
-        delete next[previousKey];
-        return next;
-      });
+      if (previousKey === createdSessionId) return;
+      const active = activeComposerStateKeyRef.current === previousKey;
+      adoptComposerDraft(previousKey, createdSessionId, active ? currentComposerStateRef.current
+        : composerStatesRef.current.get(previousKey) ?? readComposerDraft(previousKey));
+      if (active) activeComposerStateKeyRef.current = createdSessionId;
     };
     const submittedFilesystemPaths = pendingFilesystemPaths;
     const submittedPluginSelections = pluginSelections;
@@ -413,7 +440,7 @@ export function useAgentComposer(
     });
     setPluginPickerOpen(false);
     setLatestFollowMode(true);
-    pendingSubmissionsRef.current.set(submission.key, submittedComposerState);
+    pendingSubmissionsRef.current.set(submission.key, submission);
     const sent = await submitComposerState(submittedComposerKey, submittedComposerState, {
       read: () => activeComposerStateKeyRef.current === submission.key
         ? { ...currentComposerStateRef.current, draft: textareaRef.current?.value ?? currentComposerStateRef.current.draft }
@@ -443,10 +470,7 @@ export function useAgentComposer(
         }
       },
     }).finally(() => pendingSubmissionsRef.current.delete(submission.key));
-    if (sent && activeComposerStateKeyRef.current === submission.key) {
-      setAttachmentError(null);
-      if (editingMessage) setMessageEdit(null);
-    }
+    if (sent && editingMessage && activeComposerStateKeyRef.current === submission.key) setMessageEdit(null);
   };
 
   const beginComposition = () => {
@@ -782,23 +806,28 @@ export function useAgentComposer(
     if (images.length) {
       event.preventDefault();
       const key = activeComposerStateKeyRef.current;
-      const read = () => activeComposerStateKeyRef.current === key
-        ? currentComposerStateRef.current : composerStatesRef.current.get(key) ?? readComposerDraft(key);
+      const owner = attachmentsFor(key);
+      const read = () => activeComposerStateKeyRef.current === owner.key
+        ? currentComposerStateRef.current : composerStatesRef.current.get(owner.key) ?? readComposerDraft(owner.key);
       const fits = (state: ComposerState) => state.filesystemPaths.length + state.pastedTexts.length
         + state.pastedImages.length + (state.filesystemReferences?.length ?? 0) + images.length <= 8;
       if (!fits(read())) {
         setAttachmentError(t(language, 'agent.attachment.error.maxFiles'));
         return;
       }
-      setReadingImages((count) => count + 1);
+      owner.pending++;
+      owner.error = null;
+      updateAttachments(owner);
       void Promise.all(images.map((image) => readPastedImage(image, nextPanelId('image'), language === 'zh-CN')))
         .then((additions) => {
           const current = read();
           if (!fits(current)) throw new Error(t(language, 'agent.attachment.error.maxFiles'));
-          setComposerStateForKey(key, { ...current, pastedImages: [...current.pastedImages, ...additions] });
-          if (activeComposerStateKeyRef.current === key) setAttachmentError(null);
-        }).catch((error) => setAttachmentError(error instanceof Error ? error.message : String(error)))
-        .finally(() => setReadingImages((count) => count - 1));
+          setComposerStateForKey(owner.key, { ...current, pastedImages: [...current.pastedImages, ...additions] });
+        }).catch((error) => { owner.error = error instanceof Error ? error.message : String(error); })
+        .finally(() => {
+          owner.pending--;
+          updateAttachments(owner);
+        });
       return;
     }
     const text = event.clipboardData.getData('text/plain');
@@ -832,7 +861,7 @@ export function useAgentComposer(
     : retiredDraftSkillNotice(pluginCatalog, pluginSelections, recoveredContent.guidanceReferences, language);
   const recovery = current?.run?.approvalRecovery;
   const draftOnly = recovery === 'reassess' || recovery === 'stop';
-  const canSend = draftOnly || !runtimeReady || (sessionId !== null && !projection) || readingImages > 0 ? false : guiCommand ? commandEnabled(guiCommand.id) : !loading && !submitting && (!editingMessage || canEditMessage) && (textDecision
+  const canSend = draftOnly || !runtimeReady || (sessionId !== null && !projection) || attachmentState?.pending ? false : guiCommand ? commandEnabled(guiCommand.id) : !loading && !submitting && (!editingMessage || canEditMessage) && (textDecision
     ? Boolean(draft.trim())
     : Boolean(draft.trim() || pastedTexts.length || pastedImages.length || pendingFilesystemPaths.length || recoveredContent.filesystemReferences.length || editingMessage?.message.filesystemReferences.length)
       && !retiredSkillNotice && !modelSettingsBusy && !catalogBusy
@@ -962,7 +991,7 @@ export function useAgentComposer(
     pluginPickerOpen,
     pluginActiveIndex,
     setPluginActiveIndex,
-    attachmentError,
+    attachmentError: attachmentState?.error ?? null,
     clearAttachmentError: () => setAttachmentError(null),
     attachmentMenuOpen,
     setAttachmentMenuOpen,
