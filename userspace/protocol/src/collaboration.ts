@@ -84,6 +84,8 @@ export interface ExternalAccountReceipt {
   executionBinding?: 'unavailable' | 'member';
   sharedLogin?: boolean;
   canSignOut?: boolean;
+  /** Echo on sign-out to keep confirmation bound to the registration that reported this account. */
+  logoutTarget?: {instanceId: string; expectedRevision: number};
   account?: { type?: string | null; label?: string | null; plan?: string | null };
   login?: { attemptId: string; url?: string };
   usage?: {
@@ -489,7 +491,8 @@ export type CollaborationUserCommand =
   | {action: 'template.delete'; templateId: string; expectedRevision: number; requestId: string}
   | ({action: 'template.save'} & Save<CollaborationTemplate>)
   | ({action: 'template.apply'; bindings?:RoleBinding[]; templateId: string; templateRevision: number; requestId: string; managerId?: string; rememberAsDefault?:boolean} & Project)
-  | ({action: `registry.account.${ExternalAccountAction}`; id: string; attemptId?: string; locale?: string; timezoneOffsetSeconds?: number} & (ExternalMemberAccountTarget | {accountTarget?:never}))
+  | ({action: `registry.account.${ExternalAccountAction}`; id: string; attemptId?: string; locale?: string; timezoneOffsetSeconds?: number;
+      logoutTarget?: ExternalAccountReceipt['logoutTarget']} & (ExternalMemberAccountTarget | {accountTarget?:never}))
   | {action: 'registry.resolve' | 'registry.probe'; id: string}
   | {action: 'registry.remove.preview' | 'registry.remove'; id: string; expectedRevision: number; instanceId: string}
   | ({action: 'registry.save'} & Save<CollaborationRegistration>)

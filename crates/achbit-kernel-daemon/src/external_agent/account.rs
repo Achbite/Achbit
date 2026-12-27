@@ -59,6 +59,14 @@ pub(crate) async fn command(
     if !matches!(kind, Kind::Codex | Kind::Dsh) {
         return Err("external_account_provider_unsupported".into());
     }
+    // The same ID can be edited or registered again between status and confirmation.
+    let logout_target = serde_json::json!({
+        "instanceId": registration["instanceId"].as_str().unwrap_or("legacy"),
+        "expectedRevision": registration["revision"],
+    });
+    if action == "logout" && input["logoutTarget"] != logout_target {
+        return Err("external_account_registration_mismatch".into());
+    }
     let program = executable(
         kind,
         registration["executable"]
@@ -180,6 +188,9 @@ pub(crate) async fn command(
     } else {
         value["executionBinding"] = "unavailable".into();
     }
+    if value["state"] == "signedIn" && value["canSignOut"] != false {
+        value["logoutTarget"] = logout_target;
+    }
     value["registrationId"] = Value::from(id);
     value["provider"] = Value::from(provider);
     Ok(value)
@@ -195,4 +206,61 @@ pub(crate) async fn release_registration_account(
     let home = super::account_home_path(&root, storage_key);
     account_dsh::release(&home).await?;
     account_codex::release(&home).await
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn logout_uses_the_registration_that_reported_the_account() {
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let program = root.path().join("fixture");
+    std::fs::write(
+        &program,
+        r#"#!/bin/sh
+read -r init
+echo '{"id":1,"result":{}}'
+read -r initialized
+read -r request
+case "$request" in
+  *account/logout*) touch signed-out
+    echo '{"id":2,"result":{}}'
+    read -r status
+    echo '{"id":3,"result":{"account":null}}' ;;
+  *) echo '{"id":2,"result":{"account":{"type":"chatgpt"}}}' ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let data = root.path();
+    let reg = json!({"id":"demo","kind":"codex","executable":program,"revision":1});
+    let receipt = command(data, data, &reg, "status", &Value::Null)
+        .await
+        .unwrap();
+    let request = json!({"logoutTarget":receipt["logoutTarget"]});
+    let mut changed = reg.clone();
+    changed["revision"] = json!(2);
+    changed["accountProfile"] = json!("official");
+    let mut replaced = reg.clone();
+    replaced["instanceId"] = json!("replacement");
+    for (current, input) in [
+        (&changed, &request),
+        (&replaced, &request),
+        (&reg, &Value::Null),
+    ] {
+        assert_eq!(
+            command(data, data, current, "logout", input)
+                .await
+                .unwrap_err(),
+            "external_account_registration_mismatch"
+        );
+    }
+    let marker = registration_home(data, "demo").unwrap().join("signed-out");
+    assert!(!marker.exists());
+    let logged_out = command(data, data, &reg, "logout", &request).await.unwrap();
+    assert!(marker.exists());
+    assert_eq!(logged_out["state"], "signedOut");
+    assert!(logged_out.get("logoutTarget").is_none());
 }

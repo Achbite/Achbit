@@ -3236,6 +3236,7 @@
     "collaboration.officialProfile": "本机 {name} 账号",
     "collaboration.accountStatus": "检查登录状态",
     "collaboration.accountLogin": "登录",
+    "collaboration.accountUpdateHost": "请更新 Host 后再退出 CLI 账号。",
     "collaboration.accountLogout": "退出登录",
     "collaboration.openSignIn": "打开官方登录页",
     "collaboration.accountCancel": "取消登录",

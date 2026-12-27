@@ -3236,6 +3236,7 @@
     "collaboration.officialProfile": "Local {name} account",
     "collaboration.accountStatus": "Check sign-in",
     "collaboration.accountLogin": "Sign in",
+    "collaboration.accountUpdateHost": "Update the Host before signing out of the CLI account.",
     "collaboration.accountLogout": "Sign out",
     "collaboration.openSignIn": "Open official sign-in",
     "collaboration.accountCancel": "Cancel sign-in",

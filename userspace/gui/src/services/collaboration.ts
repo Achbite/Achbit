@@ -56,8 +56,9 @@ export const collaboration = {
     call({ action: 'template.apply', projectId, templateId, templateRevision, requestId, managerId, scopeSessionId, rememberAsDefault, bindings }),
   registrations: (signal?: AbortSignal) => call<{ registrations: CollaborationRegistration[] }>({ action: 'registry.list' }, signal),
   saveRegistration: (entity: CollaborationRegistration) => call<CollaborationRegistration>({ action: 'registry.save', entity, expectedRevision: entity.revision }),
-  account: async (id:string, action:ExternalAccountAction, signal:AbortSignal, attemptId?:string, target?:ExternalMemberAccountTarget) => {
-    const query={action:`registry.account.${action}` as const,id,attemptId,locale:navigator.language,
+  account: async (id:string, action:ExternalAccountAction, signal:AbortSignal, attemptId?:string, target?:ExternalMemberAccountTarget,
+    logoutTarget?:ExternalAccountReceipt['logoutTarget']) => {
+    const query={action:`registry.account.${action}` as const,id,attemptId,logoutTarget,locale:navigator.language,
       timezoneOffsetSeconds:-new Date().getTimezoneOffset()*60};
     const receipt=await call<ExternalAccountReceipt>(target ? {...query,...target} : query,signal);
     if (receipt.registrationId!==id || (target
