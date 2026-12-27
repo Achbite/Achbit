@@ -144,3 +144,30 @@ test('terminal delivery backpressure reports the same failed outcome on unsubscr
     }
   }
 });
+
+test('failure to seed a new child capture leaves the existing subscription live', async t => {
+  const frames = [], hub = new DebugObservations(async frame => frames.push(frame));
+  t.after(() => hub.dispose());
+  const load = async id => ({ sessionId: id, revision: 1 });
+  const original = { subscriptionId: 'original', sessionId };
+  await hub.subscribeWithSnapshot(original, load);
+  await assert.rejects(hub.subscribeWithSnapshot(original, load), /observation_subscription_invalid/);
+  const retired = new Error('child retired');
+  await assert.rejects(hub.subscribeWithSnapshot({ subscriptionId: 'new', sessionId }, async id => {
+    if (id === 'child') throw retired;
+    assert.equal(hub.status('new').status, 'active');
+    hub.accept(draft('first', '到达 · received'));
+    hub.accept(draft('first', '到达 · received.'));
+    return { sessionId, revision: 2, agentTasks: [
+      { status: 'running', agentSessionId: 'child', taskId: 'task', childRunId: 'child-run' },
+    ] };
+  }), error => error === retired);
+  assert.throws(() => hub.status('new'), /observation_subscription_not_found/);
+  assert.equal(hub.status('original').status, 'active');
+  await nextTick();
+  assert.deepEqual(frames.map(frame => frame.subscriptionId), ['original']);
+  assert.equal(frames[0].items.map(item => item.text).join(''), '到达 · received.');
+  await hub.subscribeWithSnapshot({ subscriptionId: 'second', sessionId }, load);
+  hub.failed(sessionId, new Error('session capture failed'));
+  assert.deepEqual(['original', 'second'].map(id => hub.status(id).status), ['failed', 'failed']);
+});

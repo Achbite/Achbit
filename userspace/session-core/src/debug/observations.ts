@@ -4,6 +4,7 @@ import type { SessionEvent, SessionProjection, AssistantDraftProjection } from '
 import type { SessionObservationInput, SessionObservationSink } from '../local-agent/observation.js';
 
 type Item = Record<string, unknown>;
+type SubscribeInput = { subscriptionId: string; sessionId: string; runId?: string; inputBudgetTokens?: number };
 type Subscription = {
   id: string; sessionId: string; runId?: string; budget: number; sequence: number; lastSentSequence: number; lastEventSequence: number;
   phase: 'active' | 'closed' | 'failed'; pending: Item[]; pendingBytes: number; oldestAt?: number;
@@ -25,7 +26,32 @@ export class DebugObservations implements SessionObservationSink {
   private taskOwners = new Map<string, { revision: number; tasks: Map<string, TaskRoute> }>();
   constructor(readonly send: (frame: unknown) => Promise<void>, readonly now = () => Date.now()) {}
 
-  subscribe(input: { subscriptionId: string; sessionId: string; runId?: string; inputBudgetTokens?: number }): Item {
+  // Recovery can emit facts during the initial snapshot. Register first and
+  // roll back only this unacknowledged capture if a child disappears.
+  async subscribeWithSnapshot(input: SubscribeInput, load: (id: string) => Promise<SessionProjection>) {
+    const result = this.subscribe(input);
+    try {
+      const snapshot = await load(input.sessionId);
+      const seen = new Set<string>();
+      const seed = async (current: SessionProjection): Promise<void> => {
+        if (seen.has(current.sessionId)) return;
+        seen.add(current.sessionId);
+        this.seedTasks(current);
+        for (const task of current.agentTasks ?? []) {
+          if (task.status === 'running' && task.childRunId) await seed(await load(task.agentSessionId));
+        }
+      };
+      await seed(snapshot);
+      return { ...result, snapshot };
+    } catch (error) {
+      const pending = this.subscriptions.get(input.subscriptionId)!;
+      this.releaseCapture(pending);
+      pending.phase = 'failed';
+      this.subscriptions.delete(input.subscriptionId);
+      throw error;
+    }
+  }
+  subscribe(input: SubscribeInput): Item {
     if (!input.subscriptionId || !input.sessionId || this.subscriptions.has(input.subscriptionId)) throw new Error('observation_subscription_invalid');
     const budget = input.inputBudgetTokens ?? 100000;
     if (!Number.isSafeInteger(budget) || budget < 256) throw new Error('observation_input_budget_invalid');
