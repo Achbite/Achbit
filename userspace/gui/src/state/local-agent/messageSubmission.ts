@@ -107,6 +107,7 @@ export function createMessageSubmission(context: DraftView, cache: ProjectionCac
         pluginSelections,
         supportsNativeFileInput('application/pdf', get().profiles.find(profile => profile.id === messageProfileId),
           queuedMessage ? activeRun : null),
+        retained.filesystemReferences,
       );
       for (const selection of effectivePluginSelections) {
         const plugin = pluginCatalog.plugins.find((item) => item.uri === selection.uri);

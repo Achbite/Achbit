@@ -24,6 +24,7 @@ import { planScopeAddition } from './planReview';
 import { composerDecisionView, selectPendingApproval, foregroundInteractions, foregroundPlan } from './composerDecisions';
 import { clipboardImages, readPastedImage } from '../../services/pastedImage';
 import { isLongPastedText } from '../../services/pastedText';
+import { pdfReaderSelection } from '../../state/local-agent/draftSession';
 import { supportsNativeFileInput } from '../../services/modelFileInput';
 import { cloneComposerState, composerStateIsEmpty, emptyComposerState, submitComposerState, type ComposerState } from './composerSubmission';
 import { readComposerDraft, saveComposerDraft } from './composerDraftStorage';
@@ -700,35 +701,6 @@ export function useAgentComposer(
       if (recoveredContent.filesystemReferences.length + pendingFilesystemPaths.length + pastedTexts.length + pastedImages.length + additions.length > 8) {
         throw new Error(t(language, 'agent.attachment.error.maxFiles'));
       }
-      if (additions.some(item => item.kind === 'file' && mediaTypeForPath(item.path) === 'application/pdf')
-        && !supportsNativeFileInput('application/pdf', selectedProfile,
-          parseComposerCommand(draft)?.name === 'focus' ? null : current?.run)) {
-        const matches = pluginCatalog.plugins.filter((plugin) => (
-          plugin.activationMediaTypes.includes('application/pdf')
-        ));
-        if (matches.length !== 1) {
-          throw new Error('plugin_selection_unavailable:application/pdf');
-        }
-        const plugin = matches[0]!;
-        if (!plugin.enabled || !plugin.available) {
-          throw new Error(plugin.error ? `${plugin.error.code}: ${plugin.error.message}` : `plugin_selection_unavailable:${plugin.uri}`);
-        }
-        setPluginSelections((current) => (
-          current.some((selection) => selection.uri === plugin.uri)
-            ? current
-            : [...current, {
-                selectionId: nextPanelId('plugin-selection'),
-                uri: plugin.uri,
-                label: plugin.displayName,
-              }]
-        ));
-        setDraft((current) => {
-          const mention = `@${plugin.displayName}`;
-          return current.includes(mention)
-            ? current
-            : `${current}${current && !/\s$/u.test(current) ? ' ' : ''}${mention} `;
-        });
-      }
       setPendingFilesystemPaths(current => [...current, ...additions.filter(item => !current.some(other => other.path === item.path && other.kind === item.kind))]);
       setAttachmentError(null);
     } catch (selectionError) {
@@ -814,12 +786,18 @@ export function useAgentComposer(
   };
   const draftCommand = !textDecision && !editingMessage && !pendingApproval && !pendingInteraction ? parseComposerCommand(draft) : null;
   const guiCommand = draftCommand && !draftCommand.argument && composerCommands.find(command => command.id === draftCommand.name);
+  // A card owns its answer, but the adjacent editor still queues ordinary
+  // messages. Only a plan revision or GUI command bypasses attachment checks.
+  const pdf = guiCommand || textDecision ? null
+    : pdfReaderSelection(pluginCatalog, pendingFilesystemPaths, pluginSelections,
+        supportsNativeFileInput('application/pdf', selectedProfile, draftCommand?.name === 'focus' ? null : current?.run),
+        recoveredContent.filesystemReferences);
   const retiredSkillNotice = guiCommand || textDecision || editingMessage || pendingApproval || pendingInteraction ? null
     : retiredDraftSkillNotice(pluginCatalog, pluginSelections, recoveredContent.guidanceReferences, language);
   const canSend = !runtimeReady || (sessionId !== null && !projection) || readingImages > 0 ? false : guiCommand ? commandEnabled(guiCommand.id) : !loading && !submitting && (!editingMessage || canEditMessage) && (textDecision
     ? Boolean(draft.trim())
     : Boolean(draft.trim() || pastedTexts.length || pastedImages.length || pendingFilesystemPaths.length || recoveredContent.filesystemReferences.length || editingMessage?.message.filesystemReferences.length)
-      && !retiredSkillNotice && !modelSettingsBusy && !catalogBusy
+      && !pdf?.issue && !retiredSkillNotice && !modelSettingsBusy && !catalogBusy
       && Boolean(canCancel || (modelSelectionConfirmed && profiles.some((profile) => profile.id === selectedProfileId && profile.enabled))));
   const showStopAction = canCancel && (!pendingPlan || showMessage) && (!draft.trim() && !pastedTexts.length && !pastedImages.length && !pendingFilesystemPaths.length && !recoveredContent.filesystemReferences.length);
   const canRestoreFailedDraft = composerStateIsEmpty(currentComposerStateRef.current);
@@ -980,6 +958,8 @@ export function useAgentComposer(
     selectMessageAttachments,
     canSend,
     retiredSkillNotice,
+    pdfIssue: runtimeReady && !loading && !catalogBusy ? pdf?.guidance ?? pdf?.issue : undefined,
+    implicitReader: pdf?.reader && !pdf.explicit ? localizePlugin(pdf.reader, language).displayName : undefined,
     showStopAction,
     failedDrafts: failedDrafts[composerStateKey] ?? [],
     canRestoreFailedDraft,
@@ -988,9 +968,3 @@ export function useAgentComposer(
 }
 
 export type AgentComposer = ReturnType<typeof useAgentComposer>;
-
-function mediaTypeForPath(absolutePath: string): string {
-  return absolutePath.toLocaleLowerCase().endsWith('.pdf')
-    ? 'application/pdf'
-    : 'application/octet-stream';
-}

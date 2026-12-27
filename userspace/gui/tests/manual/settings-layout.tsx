@@ -37,6 +37,8 @@ const marketplace = {
   dshAttempts: 0, abortedInspection: false,
   guards: interfaceReloadGuards, refresh: refreshInterface, guardedWhileSending: false, canOpenChat: false,
   sizeWrites: [] as unknown[], rejectInstructions: false, instructionWrites: [] as unknown[],
+  currentTarget: 'test-host-790', statusReads: 0, nativeReads: 0, releasePublic: undefined as (() => void) | undefined,
+  catalogReads: 0, withdraw: false, catalogFailed: false,
   requests: 0, externalUrls: [] as string[], installations: [] as string[], commands: [] as unknown[],
   installElsewhere: () => inventory.push(echoManifest),
   holdNext: false, finish: undefined as ((result: InstallResult) => void) | undefined,
@@ -174,6 +176,10 @@ window.fetch = async (input, init) => {
   }
   if (url.href === PLUGIN_MARKETPLACE_INDEX_URL) {
     marketplace.requests++;
+    if (query.has('slowLegacy')) {
+      await new Promise<void>(resolve => { marketplace.releasePublic = resolve; });
+      return Response.json(marketplaceIndex);
+    }
     return marketplace.requests === 1 ? new Response(null, { status: 503 }) : Response.json(marketplaceIndex);
   }
   if (path === '/api/conversation/collaboration' && JSON.parse(String(init?.body)).action === 'registry.list') {
@@ -187,6 +193,37 @@ window.fetch = async (input, init) => {
     return Response.json({ ok: true, data: { query, coverageFrom: query.from, totals, connections: [], models: [], buckets: [{ ...totals, start: query.from, end: query.to, label: '01' }] } });
   }
   if (path.endsWith('/host/plugins/install') || path.endsWith('/host/plugins/manage')) marketplace.installations.push(path);
+  if (query.has('taggedMarket') && path.includes('/host/plugins/v2/')) {
+    const target = marketplace.currentTarget, registrationId = 'native:achbit-pdf';
+    const pdf = { registrationId, state: 'removed', enabled: false, bundledAvailable: false, revision: 3,
+      version: null, previousVersion: null, error: null, operation: null };
+    if (path.endsWith('/status')) marketplace.statusReads++;
+    if (path.endsWith('/status')) return Response.json({ ok: true, data: {
+      schemaVersion: 2, target, platform: 'linux-arm64', marketConfigured: true, plugins: { [registrationId]: pdf },
+    } });
+    if (query.has('slowLegacy')) {
+      if (path.endsWith('/market/catalog')) return new Response(null, { status: 404 });
+      if (path.endsWith('/market')) {
+        marketplace.nativeReads++;
+        return Response.json({ ok: true, data: { target, versions: [{ version: '1.0.0', sha256: 'b'.repeat(64), bytes: 770000 }] } });
+      }
+    }
+    if (path.endsWith('/market/catalog')) {
+      marketplace.catalogReads++;
+      if (marketplace.catalogFailed) return Response.json({ ok: false, message: 'Invalid signature on plugin metadata' });
+      const reading = { id: 'reading', name: 'Reading', nameZhCN: '阅读' };
+      const documents = { id: 'documents', name: 'Documents', nameZhCN: '文档' };
+      const first = { version: '1.0.0', sha256: 'a'.repeat(64), bytes: 123400 };
+      const latest = { ...first, version: '1.1.0', sha256: 'c'.repeat(64) };
+      return Response.json({ ok: true, data: { target, revision: marketplace.withdraw ? 'v2:2' : 'v2:1',
+        entries: marketplaceIndex.plugins.map((row, i) => i === 0 ? { ...row, tags: [reading] } : row),
+        native: [{ id: 'achbit-pdf', name: 'PDF Reader', registrationId, kind: 'cli', description: 'Read PDFs.',
+          tags: [reading, documents], versions: marketplace.withdraw ? [latest] : [latest, first] }],
+      } });
+    }
+    throw new Error('Unexpected second market read');
+  }
+  if (path.endsWith('/host/plugins/v2/status') || path.endsWith('/host/plugins/v2/market/catalog')) return new Response(null, { status: 404 });
   if (path.endsWith('/host/plugins')) return Response.json({ ok: true, data: { plugins: inventory } });
   if (path.endsWith('/host/plugins/install')) {
     marketplace.commands.push(JSON.parse(String(init?.body)));
@@ -195,6 +232,7 @@ window.fetch = async (input, init) => {
     marketplace.finish = undefined;
     marketplace.holdNext = false;
     if (outcome === 'reject') return Response.json({ ok: false, error: 'fixture_rejected', message: 'Archive checksum mismatch' });
+    Object.assign(echoManifest, { marketplace: { id: 'echo', version: '1.0.0', sha256: 'b'.repeat(64) } });
     inventory.push(echoManifest);
     const application = outcome === 'activation-failed' ? { status: 'failed', error: 'Fixture startup failed' } : { status: 'available' };
     return Response.json({ ok: true, data: { plugin: echoManifest, application } });

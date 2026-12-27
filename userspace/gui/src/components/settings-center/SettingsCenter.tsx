@@ -31,6 +31,7 @@ interface SettingsCenterProps {
   serverVersion?: string;
   navigationTarget?: HTMLElement | null;
   workbenchNavigation?: boolean;
+  initialPluginSearch?: string;
   initialPage?: SettingsKey | 'environment';
   initialGeneralSetting?: string | null;
   initialTeam?: TeamSettingsTarget | null;
@@ -42,7 +43,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   serverVersion,
   navigationTarget,
   workbenchNavigation,
-  initialModelTarget, initialTeam, initialGeneralSetting, initialPage,
+  initialModelTarget, initialTeam, initialGeneralSetting, initialPage, initialPluginSearch,
 }) => {
   const { collaborationProjectId, sessionId } = useCollaborationMode();
   const team = initialTeam ?? (collaborationProjectId && sessionId ? { projectId: collaborationProjectId, scopeSessionId: sessionId } : null);
@@ -68,7 +69,7 @@ const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const searchInput = useRef<HTMLInputElement>(null);
   const firstResult = useRef<HTMLButtonElement>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [pluginsView, setPluginsView] = useState<PluginsView>({ tab: 'all', search: '' });
+  const [pluginsView, setPluginsView] = useState<PluginsView>({ tab: 'all', search: initialPluginSearch ?? '' });
   const [visited, setVisited] = useState<SettingsKey[]>([activeKey]);
   useInterfaceReloadView('settingsPage', activeKey);
   const language = normalizeUiLanguage(

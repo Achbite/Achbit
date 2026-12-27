@@ -327,4 +327,87 @@ export async function checkPluginMarketplace({ navigate, evaluate, cmd, until, c
   const marketFocused = await evaluate("document.activeElement?.id==='setting-plugin-marketplace' && document.activeElement.getAttribute('aria-pressed')==='true'");
   await record('plugin-inventory-search-navigation', {revealed, marketFocused},
     revealed.title === 'Layout preview plugin' && revealed.view === '全部 2' && revealed.query === '' && marketFocused);
+
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 412, height: 900, deviceScaleFactor: 1, mobile: false });
+  await navigate('settings-layout', { taggedMarket: '1', largeMarket: '1' });
+  await selectFixture('Language', 'en-US');
+  await selectFixture('Panel width', '380');
+  await selectFixture('Page', 'plugins');
+  await click('#setting-plugin-marketplace');
+  const reading = '.plugin-market__tags button[aria-label="Reading"]';
+  await until("document.querySelector('.plugin-native__releases select')");
+  await click('.plugin-market nav button:last-child');
+  await click(reading);
+  const mixed = await titles();
+  await evaluate("document.querySelector('.plugin-market__tags button[aria-label=Documents]').focus()");
+  await key('Enter');
+  const selected = await evaluate(`({
+    titles: [...document.querySelectorAll('.plugin-market article h3')].map(e => e.textContent),
+    tags: document.querySelectorAll('.plugin-market__tags [aria-pressed=true]').length,
+    caption: document.querySelector('.plugin-native .plugin-market__meta')?.innerText,
+    fits: [...document.querySelectorAll('.plugin-market button, .plugin-market select')].every(e => {
+      const r = e.getBoundingClientRect(), p = document.querySelector('.fixture-panel').getBoundingClientRect();
+      return r.left >= p.left - 1 && r.right <= p.right + 1;
+    })
+  })`);
+  await record('market-tag-intersection', { mixed, selected }, mixed.length === 2 && mixed.includes('Echo Tools')
+    && selected.tags === 2 && selected.titles.length === 1 && selected.fits && selected.caption === 'Achbit · v1.1.0');
+  await type('.plugin-market input[type=search]', 'not-present');
+  const empty = await titles();
+  await click('.plugin-market__filters > button');
+  const cleared = await evaluate(`({ search: document.activeElement?.type, tags: document.querySelectorAll('.plugin-market__tags [aria-pressed=true]').length,
+    reads: marketplaceFixture.catalogReads, publicReads: marketplaceFixture.requests })`);
+  await record('market-clear-and-focus', cleared, !empty.length && !cleared.tags && cleared.search === 'search'
+    && cleared.reads === 1 && !cleared.publicReads && (await titles()).length === 12);
+  await evaluate(`(() => {
+    const e = document.querySelector('.plugin-native__releases select');
+    e.value = '1.0.0'; e.dispatchEvent(new Event('change', { bubbles:true }));
+    marketplaceFixture.withdraw = true;
+  })()`);
+  await frame();
+  const hideAndRestore = async () => {
+    await type('.plugin-market input[type=search]', 'not-present');
+    await until('!document.querySelector(".plugin-market .plugin-native")');
+    await click('.plugin-market__filters > button');
+    return evaluate(`({ version: document.querySelector('.plugin-native__releases select')?.value,
+      disabled: document.querySelector('.plugin-native__releases button')?.disabled })`);
+  };
+  const restored = await hideAndRestore();
+  await record('market-restore-selection', restored, restored.version === '1.0.0' && !restored.disabled);
+  const reload = '.plugin-market__tools button[aria-label="Refresh list"]';
+  await click(reload);
+  await until('marketplaceFixture.catalogReads === 2');
+  const changed = await evaluate(`({ version: document.querySelector('.plugin-native__releases select')?.value,
+    disabled: document.querySelector('.plugin-native__releases button')?.disabled })`);
+  await record('market-version-withdrawn', changed, changed.version === '' && changed.disabled);
+  const unavailable = await hideAndRestore();
+  await record('market-restore-withdrawal', unavailable, unavailable.version === '' && unavailable.disabled);
+  await evaluate('marketplaceFixture.catalogFailed = true');
+  await click(reload);
+  await until("document.querySelector('.plugin-market [role=alert]')?.textContent.includes('Invalid signature')");
+  const failure = await evaluate(`({ publicReads: marketplaceFixture.requests, writes: marketplaceFixture.commands.length,
+    articles: document.querySelectorAll('.plugin-market article').length })`);
+  await record('market-signature-stop', failure, !failure.publicReads && !failure.writes && !failure.articles);
+
+  await evaluate("marketplaceFixture.catalogFailed = false; marketplaceFixture.currentTarget = 'next-host-324'");
+  await click('.plugin-market [role="alert"] + button');
+  await until("document.querySelector('.plugin-market [role=alert]')?.textContent.includes('connected Host changed')");
+  const reads = await evaluate('marketplaceFixture.statusReads');
+  await click('.plugin-market [role="alert"] + button');
+  await until("marketplaceFixture.catalogReads === 5");
+  await frame();
+  const retry = await evaluate(`({ status:marketplaceFixture.statusReads, ready:!!document.querySelector('.plugin-native__releases select'),
+    alert:document.querySelector('.plugin-market [role=alert]')?.textContent })`);
+  await record('market-host-changed', retry, retry.status === reads + 1 && retry.ready && !retry.alert);
+
+  await navigate('settings-layout', { taggedMarket: '1', slowLegacy: '1' });
+  await selectFixture('Page', 'plugins');
+  await click('#setting-plugin-marketplace');
+  await until("typeof marketplaceFixture.releasePublic === 'function'");
+  await frame();
+  const early = await evaluate(`({ native:marketplaceFixture.nativeReads, requests:marketplaceFixture.requests,
+    install:document.querySelector('.plugin-native__releases button')?.disabled })`);
+  await evaluate('marketplaceFixture.releasePublic()');
+  await until("document.querySelectorAll('.plugin-market article').length===3");
+  await record('market-old-independent', early, early.native === 1 && early.requests === 1 && early.install === false);
 }

@@ -64,3 +64,25 @@ test('GitHub connection details localize the guidance and preserve original argu
     assert.equal(old.split(command).length, 2);
   }
 });
+
+test('only exact per-call plugin setup previews localize the official action and target', async t => {
+  const { approvalSummary, pluginSetupSummary } = await loadGuiModule(t, '/src/components/local-agent/ApprovalOperationDetails.tsx');
+  for (const [toolName, target, registrationId, english, chinese] of [
+    ['plugin.install', 'official-market:', 'native:achbit-pdf', /Download PDF Reader.*official marketplace/, /官方市场.*PDF 阅读.*安装/],
+    ['plugin.enable', 'official-plugin:', 'native:achbit-arxiv', /Enable.*arXiv/, /启用.*arXiv/],
+  ]) {
+    const operation = { toolName, arguments: { registrationId } };
+    const preview = { operation, effects: ['external'], logicalTargets: [target + registrationId],
+      summary: 'Run ' + toolName + ': ' + target + registrationId };
+    assert.match(approvalSummary(preview, 'en-US'), english);
+    assert.match(approvalSummary(preview, 'zh-CN'), chinese);
+    for (const change of [
+      { summary: 'Custom warning' }, { logicalTargets: [target + 'other'] }, { effects: ['external', 'process'] },
+      { operation: { ...operation, arguments: { registrationId, extra: true } } }, { authorizationScopes: ['runCommand'] },
+    ]) {
+      const altered = { ...preview, ...change };
+      assert.equal(pluginSetupSummary(altered, 'zh-CN'), undefined);
+      assert.equal(approvalSummary(altered, 'en-US'), altered.summary);
+    }
+  }
+});

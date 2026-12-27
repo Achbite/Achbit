@@ -156,7 +156,7 @@ export async function getPluginCatalog(
   signal?: AbortSignal,
 ): Promise<PluginCatalogProjection> {
   return decodePluginCatalog(await request<unknown>(
-    `${API_BASE}/conversation/plugins`,
+    `${API_BASE}/conversation/plugins?mediaChoices=1&setupHints=1`,
     { signal },
   ));
 }
