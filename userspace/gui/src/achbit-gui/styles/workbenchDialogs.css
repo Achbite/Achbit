@@ -577,7 +577,7 @@
   overflow-wrap: anywhere;
 }
 :root[data-product='achbit-gui'] .conversation-queued-dialog__body:focus-visible {
-  outline: 2px solid var(--ac-accent);
+  outline: 2px solid var(--ac-focus-ring);
   outline-offset: -4px;
   border-radius: 12px;
 }

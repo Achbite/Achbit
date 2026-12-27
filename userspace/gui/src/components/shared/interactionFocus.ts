@@ -3,6 +3,15 @@ import { createContext, useContext } from 'react';
 const controls = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex="0"]';
 const actions = 'button, summary, a[href], [role="button"], [role="tab"]';
 
+export function isInteractionAction(element: HTMLElement) {
+  return element.matches(actions);
+}
+
+function isTextEditor(element: Element | null) {
+  return element instanceof HTMLElement && (element.isContentEditable || element.matches('textarea')
+    || (element.matches('input') && !element.matches('[type="radio"], [type="range"], [type="checkbox"]')));
+}
+
 export interface FocusReturn {
   target: HTMLElement | null;
   previous: Element | null;
@@ -70,8 +79,11 @@ export function createInteractionFocus() {
 
 /** Capture at the document so portals and a focused body share the same policy. */
 export function installInteractionFocus(owner: Document, interaction: ReturnType<typeof createInteractionFocus>) {
+  // Focus can also move on mount, on dialog dismissal and on a pointer click
+  // in an editor. None of those asks for keyboard navigation feedback.
+  owner.body.setAttribute('data-quiet-focus', '');
   let frame: number | null = null;
-  const cancelPointerCleanup = () => {
+  const cancelFocusFrame = () => {
     if (frame !== null) owner.defaultView?.cancelAnimationFrame(frame);
     frame = null;
   };
@@ -89,11 +101,12 @@ export function installInteractionFocus(owner: Document, interaction: ReturnType
     owner.body.removeAttribute('data-reading-pointer');
   };
   const pointerDown = (event: PointerEvent) => {
-    cancelPointerCleanup();
+    cancelFocusFrame();
     mouseInput(event);
+    owner.body.setAttribute('data-quiet-focus', '');
     interaction.pointerDown(event.target);
     const active = owner.activeElement;
-    if (!(active instanceof HTMLElement) || !active.matches(actions)
+    if (!(active instanceof HTMLElement) || !isInteractionAction(active)
       || !(event.target instanceof Element) || active.contains(event.target)) return;
     // Let native focus transfer run first. Blank-space selection protection can cancel it.
     // Only release the old action if it still owns focus; editors and newer focus are untouched.
@@ -103,12 +116,28 @@ export function installInteractionFocus(owner: Document, interaction: ReturnType
     }) ?? null;
   };
   const keyDown = (event: KeyboardEvent) => {
-    cancelPointerCleanup();
+    cancelFocusFrame();
+    if (event.isComposing || event.keyCode === 229) return;
     interaction.keyDown(event.key);
     if (interaction.keyboard) clearReadingPointer();
     const active = owner.activeElement;
+    const arrow = event.key.startsWith('Arrow');
+    const controlKey = arrow || ['Enter', ' ', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key);
+    if (event.key === 'Tab' || (controlKey && !isTextEditor(active))) {
+      owner.body.removeAttribute('data-quiet-focus');
+    } else if (arrow && owner.body.hasAttribute('data-quiet-focus')) {
+      // A search field can handle an arrow by focusing a result after document capture.
+      // Check before paint; moving the caret or just dismissing the field stays quiet.
+      frame = owner.defaultView?.requestAnimationFrame(() => {
+        frame = null;
+        const next = owner.activeElement;
+        if (event.defaultPrevented && next && next !== active && next !== owner.body) {
+          owner.body.removeAttribute('data-quiet-focus');
+        }
+      }) ?? null;
+    }
     if (event.key !== 'Escape' || interaction.keyboard || !(active instanceof HTMLElement)
-      || !active.matches(actions)) return;
+      || !isInteractionAction(active)) return;
     // Let the layer handle Escape before releasing a surviving pointer trigger.
     // Editing controls and genuine keyboard focus keep their normal lifetime.
     frame = owner.defaultView?.requestAnimationFrame(() => {
@@ -122,9 +151,10 @@ export function installInteractionFocus(owner: Document, interaction: ReturnType
   return () => {
     owner.removeEventListener('pointermove', mouseInput, true);
     clearReadingPointer();
+    owner.body.removeAttribute('data-quiet-focus');
     owner.removeEventListener('pointerdown', pointerDown, true);
     owner.removeEventListener('keydown', keyDown, true);
-    cancelPointerCleanup();
+    cancelFocusFrame();
     interaction.clearReveal();
   };
 }

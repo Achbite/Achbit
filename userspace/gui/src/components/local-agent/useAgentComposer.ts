@@ -159,6 +159,7 @@ export function useAgentComposer(
   >(initialComposer.filesystemPaths);
   const [pluginSelections, setPluginSelections] = useState<PluginSelectionInput[]>(initialComposer.pluginSelections);
   const [pluginPickerOpen, setPluginPickerOpen] = useState(false);
+  const pluginMenuOpener = useRef<HTMLButtonElement | null>(null);
   const [pluginQuery, setPluginQuery] = useState('');
   const [pluginTrigger, setPluginTrigger] = useState<{ start: number; end: number } | null>(null);
   const [pluginActiveIndex, setPluginActiveIndex] = useState(0);
@@ -501,6 +502,8 @@ export function useAgentComposer(
   }, [filteredPlugins]);
 
   const openPluginPicker = () => {
+    pluginMenuOpener.current = attachmentMenuOpen
+      ? attachmentControlRef.current?.querySelector('button[aria-haspopup="menu"]') ?? null : null;
     setAttachmentMenuOpen(false);
     setPluginTrigger(null);
     setPluginQuery('');
@@ -625,7 +628,13 @@ export function useAgentComposer(
     if (!pluginPickerOpen || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
       || compositionActiveRef.current || compositionCommitPendingRef.current) return false;
     if (event.key === 'Escape') {
-      event.preventDefault(); event.stopPropagation(); setPluginPickerOpen(false); textareaRef.current?.focus(); return true;
+      event.preventDefault();
+      event.stopPropagation();
+      setPluginPickerOpen(false);
+      if (!pluginTrigger && pluginMenuOpener.current) {
+        returnFocusTo(pluginMenuOpener.current, interaction, pluginPickerRef.current);
+      } else textareaRef.current?.focus({ preventScroll: true });
+      return true;
     }
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
       event.preventDefault();

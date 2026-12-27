@@ -32,8 +32,13 @@ function documentFixture(t) {
     blur() { document.activeElement = document.body; }
     closest() { return this; }
     contains(other) { return other === this || this.children.includes(other); }
-    matches(selector) { return selector === ':disabled' ? this.disabled : selector.split(',').some(part => part.trim() === this.tagName); }
+    matches(selector) {
+      if (selector === ':disabled') return this.disabled;
+      const type = this.attributes.get('type');
+      return selector.split(',').some(part => part.trim() === this.tagName || (type && part.trim() === `[type="${type}"]`));
+    }
     querySelector() { return null; }
+    hasAttribute(key) { return this.attributes.has(key); }
     setAttribute(key, value) { this.attributes.set(key, value); }
     removeAttribute(key) { this.attributes.delete(key); }
     scrollIntoView() { this.revealed = true; }
@@ -134,6 +139,77 @@ test('document capture shares the modality with body and portal controls and rem
   assert.equal(interaction.keyboard, false);
   stop();
   assert.equal(listeners.size, 0);
+});
+
+test('automatic focus, pointer editing and Escape stay quiet until keyboard navigation', async t => {
+  const { createInteractionFocus, installInteractionFocus } = await loadGuiModule(t, '/src/components/shared/interactionFocus.ts');
+  const { document, listeners, element } = documentFixture(t);
+  const stop = installInteractionFocus(document, createInteractionFocus());
+  const quiet = () => document.body.attributes.has('data-quiet-focus');
+  const key = (key, isComposing = false) => listeners.get('keydown').listener({ key, isComposing });
+  const field = element('input'); field.focus();
+  assert.ok(quiet());
+  for (const k of ['a', ' ', 'ArrowLeft', 'Enter', 'Escape']) { key(k); assert.ok(quiet()); }
+  key('Tab', true); assert.ok(quiet());
+  key('Tab'); assert.equal(quiet(), false);
+  listeners.get('pointerdown').listener({ target: field });
+  assert.ok(quiet()); assert.equal(document.activeElement, field);
+  element('button').focus(); key('ArrowDown'); assert.equal(quiet(), false);
+  listeners.get('pointerdown').listener({ target: field });
+  stop(); assert.equal(quiet(), false);
+});
+
+test('the first handled editor arrow reveals the result, not a caret move or a later pointer target', async t => {
+  const { createInteractionFocus, installInteractionFocus } = await loadGuiModule(t, '/src/components/shared/interactionFocus.ts');
+  const { document, element, listeners, flushFrames } = documentFixture(t);
+  const stop = installInteractionFocus(document, createInteractionFocus());
+  t.after(stop);
+  const quiet = () => document.body.hasAttribute('data-quiet-focus');
+  const search = element('input'), result = element('button'), other = element('input');
+  search.setAttribute('type', 'search');
+  const rich = element(); rich.isContentEditable = true;
+  const pointer = target => { listeners.get('pointerdown').listener({ target }); target.focus(); };
+  const arrow = (options = {}) => {
+    const event = { key: 'ArrowDown', target: document.activeElement, defaultPrevented: false, ...options };
+    listeners.get('keydown').listener(event);
+    // The dialog handles the key after document capture, without bubbling it back out.
+    event.defaultPrevented = true;
+  };
+  for (const editor of [search, element('textarea'), rich]) {
+    pointer(editor); arrow(); flushFrames();
+    assert.ok(quiet(), 'an arrow inside an editor does not request a ring');
+    assert.equal(document.activeElement, editor);
+  }
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    pointer(search); arrow(composition); result.focus(); flushFrames();
+    assert.ok(quiet(), 'IME keys must not promote a focus change to navigation');
+  }
+  pointer(search); listeners.get('keydown').listener({ key: 'ArrowLeft', target: search });
+  other.focus(); flushFrames();
+  assert.ok(quiet(), 'an unhandled editing key must not highlight a later autofocus');
+  assert.equal(document.activeElement, other);
+  pointer(search); arrow(); search.blur(); flushFrames();
+  assert.ok(quiet(), 'losing focus to the document is not result navigation');
+  pointer(search); arrow(); result.focus(); pointer(other); flushFrames();
+  assert.equal(document.activeElement, other);
+  assert.ok(quiet(), 'a new pointer interaction supersedes the earlier key');
+  pointer(search); arrow(); result.focus(); flushFrames();
+  assert.equal(document.activeElement, result);
+  assert.equal(quiet(), false, 'one ArrowDown is enough');
+});
+
+test('keyboard adjustment of a pointer-focused radio, slider or checkbox is not text editing', async t => {
+  const { createInteractionFocus, installInteractionFocus } = await loadGuiModule(t, '/src/components/shared/interactionFocus.ts');
+  const { document, element, listeners } = documentFixture(t);
+  t.after(installInteractionFocus(document, createInteractionFocus()));
+  for (const [type, key] of [['radio', 'ArrowRight'], ['range', 'ArrowLeft'], ['range', 'End'], ['checkbox', ' ']]) {
+    const input = element('input'); input.setAttribute('type', type);
+    listeners.get('pointerdown').listener({ target: input }); input.focus();
+    assert.ok(document.body.hasAttribute('data-quiet-focus'));
+    listeners.get('keydown').listener({ target: input, key });
+    assert.equal(document.body.hasAttribute('data-quiet-focus'), false, `${type}: ${key}`);
+    assert.equal(document.activeElement, input);
+  }
 });
 
 test('closing a menu returns only its own focus and respects pointer versus keyboard dismissal', async t => {

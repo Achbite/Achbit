@@ -30,8 +30,14 @@ export function changeOverlaySession(base: SessionProjection, host: Conversation
         ? '[查看本轮文件变更的完整记录，了解每个文件的修改内容、关联说明、复核结果以及后续需要检查的项目。](https://example.org/reader)'
         : `检查记录 ${i + 1}：保留当前阅读位置，文件变更明细可以单独查看。`).join('\n\n') },
   ];
+  const activities: SessionProjection['activities'] = [{ kind: 'tool', activityId: 'activity:overlay', sequence: 2,
+    runId, status: 'completed', label: 'fs.edit', tool: { operation: 'fs.edit', resources: [], recordId, fileChanges } }];
+  if (params.has('shellWait')) activities.push({ kind: 'tool', activityId: 'activity:waiting', sequence: 4,
+    runId, callId: 'call:waiting', status: 'active', label: 'bash', tool: { operation: 'bash', resources: [],
+      process: { jobId: 'job:waiting', blocking: true, command: 'make check',
+        output: { stdout: '', stderr: '', stdoutBytes: 0, stderrBytes: 0, truncated: false } } } });
   return { ...base, revision: 3, run: { runId, profileId: 'profile:preview', status: settled ? 'completed' : 'running', workspaceBindings: [] },
-    messages, activities: [{ kind: 'tool', activityId: 'activity:overlay', sequence: 2, runId, status: 'completed', label: 'fs.edit', tool: { operation: 'fs.edit', resources: [], recordId, fileChanges } }],
+    messages, activities,
     fileChangeRounds: [{ runId, recordIds: [recordId] }],
     timeline: [{ kind: 'message', timelineId: 'timeline:1', messageId: 'overlay:question', sequence: 1 },
       { kind: 'toolGroup', timelineId: 'timeline:2', activityIds: ['activity:overlay'], sequence: 2 },

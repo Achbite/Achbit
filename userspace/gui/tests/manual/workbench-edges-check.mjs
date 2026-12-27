@@ -154,4 +154,52 @@ export async function checkWorkbenchEdges({ navigate, evaluate, until, frame, cm
     await record('reader-reopen-' + mode, restored, restored.floating === full && restored.split === !full
       && restored.action === (full ? '返回并排' : '铺满工作区'));
   }
+
+  // The dialog stops keydown propagation. Inspect the very first result before another key can reveal its ring.
+  await metrics(1350,840);
+  await navigate('reader-workbench', {changeOverlay:'wide', paneMotion:'split'});
+  const search = '.history-search-field input', result = '.history-search-results button';
+  await until(q('.history-search-open:enabled'));
+  await click('.history-search-open');
+  await until(q(result));
+  const focusState = (selector, face = selector) => evaluate(`(() => {
+    const el = ${q(selector)}, style = getComputedStyle(${q(face)});
+    return { active: document.activeElement === el, visible: el.matches(':focus-visible'),
+      quiet: document.body.hasAttribute('data-quiet-focus'), ring: style.getPropertyValue('--ac-focus-ring').trim(),
+      outline: style.outlineStyle, width: style.outlineWidth, color: style.outlineColor, background: style.backgroundColor };
+  })()`);
+  const quietField = state => state.active && state.quiet && (state.outline === 'none' || state.color === 'rgba(0, 0, 0, 0)');
+  const keyboardFocus = state => state.active && state.visible && !state.quiet && !!state.ring && state.ring !== 'transparent';
+  const outlined = state => keyboardFocus(state) && state.outline === 'solid' && parseFloat(state.width) >= 2
+    && state.color !== 'rgba(0, 0, 0, 0)' && state.color !== state.background;
+  const automatic = await focusState(search);
+  await click(search);
+  const pointer = await focusState(search);
+  await key('ArrowDown');
+  const first = await focusState(result);
+  await record('history-search-first-arrow', {automatic,pointer,first}, quietField(automatic) && quietField(pointer) && outlined(first));
+  await key('Escape'); await until('!' + q(search));
+
+  // Radio segments draw focus on the visible label; the reasoning slider uses its thumb, not an input outline.
+  await evaluate("window.readerWorkbench.openDocument('notes/review.md')");
+  const mode = '.reader-pane:not([hidden]) .document-preview__mode input';
+  const markdown = mode + '[value=markdown]', source = mode + '[value=source]';
+  await until(`${q(markdown)}?.getClientRects().length && !${q(pane)}.getAnimations().some(a => a.playState === 'running')`);
+  await click(markdown);
+  const beforeRadio = await focusState(markdown, markdown + ' + span');
+  await key('ArrowRight');
+  const radio = await focusState(source, source + ' + span');
+  await record('reader-radio-first-arrow', {beforeRadio,radio}, quietField(beforeRadio) && outlined(radio) && await evaluate(q(source) + '.checked'));
+
+  await navigate('model-panel', {control:'slider'});
+  const slider = '.achbit-reasoning-slider input[type=range]';
+  await click('.achbit-session-model__selector');
+  await until(`${q(slider)} && getComputedStyle(${q('.achbit-session-model__menu')}).opacity === '1'`);
+  await click(slider);
+  await until(`${q(slider)}?.getAttribute('aria-disabled') === 'false'`);
+  const beforeRange = await focusState(slider);
+  await key('End');
+  const range = await focusState(slider);
+  await record('reasoning-range-first-end', {beforeRange,range}, beforeRange.active && beforeRange.quiet && keyboardFocus(range)
+    && await evaluate(`${q(slider)}.value === ${q(slider)}.max`));
 }

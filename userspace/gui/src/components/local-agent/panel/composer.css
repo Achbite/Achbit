@@ -147,8 +147,8 @@
 
 /* Click feedback is separate from the sustained lift, so every click responds. */
 .local-agent__composer[data-press-feedback]::before {
-  animation-duration: 280ms;
-  animation-timing-function: ease-out;
+  animation-duration: 240ms;
+  animation-timing-function: var(--ac-ease-out);
 }
 
 .local-agent__composer[data-press-feedback='a']::before {
@@ -161,12 +161,12 @@
 
 @keyframes local-agent-composer-press-a {
   0%, 100% { scale: 1; }
-  35% { scale: 1.01 1; }
+  35% { scale: 1.006 1; }
 }
 
 @keyframes local-agent-composer-press-b {
   0%, 100% { scale: 1; }
-  35% { scale: 1.01 1; }
+  35% { scale: 1.006 1; }
 }
 
 /* Composer chrome is not prose; editable fields and decision details remain selectable. */
@@ -217,6 +217,40 @@
   opacity: 1;
   user-select: text;
   -webkit-text-fill-color: var(--ac-foreground);
+}
+
+/* Borrow the focus rise from the space above the editor, not the reading row.
+   A queued action or a decision needs its own reserved strip instead. */
+.local-agent__composer-shell[data-message-editor] {
+  --composer-rise: 0px;
+  --composer-room: 0px;
+  &:has(.local-agent__composer[data-press-feedback] > textarea:focus, .local-agent__composer > textarea:not(:placeholder-shown)) {
+    --composer-rise: 16px;
+  }
+  &:is([data-message-editor='stacked'], .local-agent__composer-shell--decision, :has(> :not(.conversation-change-dock) ~ .local-agent__composer-content)) {
+    --composer-room: 16px;
+  }
+  /* The pet follows the editor rim. A Shell or decision card stays in place. */
+  &[data-message-editor='single'] > .local-agent__composer-content,
+  &[data-message-editor='stacked'] .local-agent__composer--message {
+    margin-block-start: calc(var(--composer-room) - var(--composer-rise));
+    @media (prefers-reduced-motion: no-preference) {
+      &:has(textarea:focus) { transition: margin-block-start var(--ac-motion-reveal) var(--ac-ease-out); }
+    }
+  }
+  &:not(.local-agent__composer-shell--decision) > .conversation-change-dock {
+    bottom: calc(100% + max(0px, var(--composer-rise) - var(--composer-room)));
+  }
+  & .local-agent__composer--message > textarea {
+    height: 1lh;
+    min-height: calc(50px + var(--composer-rise));
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    &:has(.local-agent__composer > textarea:focus) {
+      & > .conversation-change-dock { transition: bottom var(--ac-motion-reveal) var(--ac-ease-out); }
+      & .local-agent__composer--message > textarea:focus { transition: min-height var(--ac-motion-reveal) var(--ac-ease-out); }
+    }
+  }
 }
 
 /* The committed draft owns height. Do not let intermediate native editing states resize the transcript. */

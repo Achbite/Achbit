@@ -185,8 +185,14 @@
   scroll-padding-block-start: min(var(--conversation-start-fade), 14%);
 }
 
-/* Both the standalone conversation and the workbench must let the final link scroll clear of the editor. */
-.local-agent:not(.local-agent--empty) .local-agent__transcript { padding-bottom: calc(68px + var(--reading-clearance, 0px)); }
+/* The measured clearance already includes the editor. Reserve a button row
+   only for persistent accessories, never for the transient jump or file list. */
+.local-agent__chat-surface:has(.conversation-change-dock > :is(.conversation-changes--compact, .local-agent__disclosure-slot)) {
+  --conversation-tail-gap: 48px;
+}
+.local-agent:not(.local-agent--empty) .local-agent__transcript {
+  padding-bottom: calc(var(--conversation-tail-gap, 16px) + var(--reading-clearance, 0px));
+}
 @media (forced-colors: active) { .local-agent:not(.local-agent--empty) .local-agent__body { -webkit-mask-image: none; mask-image: none; } }
 
 /* This viewport keeps keyboard scrolling and restored focus without a control outline. */

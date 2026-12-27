@@ -250,7 +250,7 @@
 .local-agent__provider-stage {
   position: relative;
   display: flex;
-  min-height: 47px;
+  min-height: 1lh;
   align-items: flex-start;
   gap: 9px;
   margin: 2px 0 20px;

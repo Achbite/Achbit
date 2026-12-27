@@ -30,7 +30,7 @@ export function codeViewerExtensions(language: Language | null, dark: boolean, f
       '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': { backgroundColor: 'var(--ac-surface-active)' },
       '.cm-panels': { color: 'var(--ac-foreground)', backgroundColor: 'var(--ac-surface)' },
       '.cm-searchMatch': { backgroundColor: 'var(--ac-surface-active)', outline: '1px solid var(--ac-border-strong)' },
-      '.cm-searchMatch-selected': { outline: '2px solid var(--ac-focus-ring, var(--ac-border-strong))' },
+      '.cm-searchMatch-selected': { outline: '2px solid var(--ac-accent, var(--ac-border-strong))' },
     }, { dark }),
   ];
 }

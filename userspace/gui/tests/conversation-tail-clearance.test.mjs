@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
 // The conversation body deliberately extends behind the floating composer by
-// --conversation-composer-overlap, so the last 68px+composer of the scroll range is
-// unreachable. Anything end-aligned at the transcript tail must therefore keep the
+// --conversation-composer-overlap. Anything end-aligned at the tail must keep the
 // composer clearance or it parks behind the editor with no scroll left to reach it.
 const entry = new URL('../src/components/local-agent/localAgentPanel.css', import.meta.url);
 const imports = (await readFile(entry, 'utf8')).trim().split('\n');
@@ -28,7 +27,9 @@ function declaration(selector, property) {
 
 test('the transcript tail reserves the floating composer clearance', () => {
   assert.equal(declaration('.local-agent:not(.local-agent--empty) .local-agent__transcript',
-    'padding-bottom'), 'calc(68px + var(--reading-clearance, 0px))');
+    'padding-bottom'), 'calc(var(--conversation-tail-gap, 16px) + var(--reading-clearance, 0px))');
+  assert.equal(declaration('.local-agent__chat-surface:has(.conversation-change-dock > :is(.conversation-changes--compact, .local-agent__disclosure-slot))',
+    '--conversation-tail-gap'), '48px');
   assert.match(ruleBody('.local-agent:not(.local-agent--empty) .local-agent__body'),
     /height: calc\(100% \+ var\(--conversation-composer-overlap, 0px\)\)/);
 });

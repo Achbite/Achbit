@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
-import { finishPointerFocus, returnFocusTo, useInteractionFocus } from './interactionFocus';
+import { finishPointerFocus, isInteractionAction, returnFocusTo, useInteractionFocus } from './interactionFocus';
 
 export type LayerDismissReason = 'pointer-outside' | 'focus-outside' | 'escape';
 interface LayerBoundary {
@@ -23,8 +23,8 @@ export function installDismissibleLayer(owner: Document, current: () => LayerBou
     if (blockedByDialog(regions) || event.composedPath().some(target => inside(regions, target))) return;
     const active = owner.activeElement;
     dismiss('pointer-outside');
-    // A cancelled blank-space text selection may leave a hidden layer's action focused.
-    if (active instanceof HTMLElement && inside(regions, active)) finishPointerFocus(active, true);
+    // Release a stale action, not an editor that also anchors a suggestion list.
+    if (active instanceof HTMLElement && inside(regions, active) && isInteractionAction(active)) finishPointerFocus(active, true);
   };
   const focus = (event: FocusEvent) => {
     tabNavigation = false;

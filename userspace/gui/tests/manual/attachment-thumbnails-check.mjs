@@ -78,12 +78,53 @@ export async function checkAttachmentThumbnails({ navigate, evaluate, cmd, until
   assert.equal(await evaluate('window.openedMessageAttachment'), undefined, 'viewing an image stays in place');
   await key('Escape'); await until('!document.querySelector(".conversation-image-review__dialog[open]")');
   const remove = '.local-agent__image-attachment-remove';
+  await click(editor);
+  await cmd('Input.insertText', {text:'draft'});
+  await evaluate(`document.querySelector('${editor}').setSelectionRange(1,4,'backward')`);
   await click(draft); await until('document.querySelector(".conversation-image-review__dialog[open]")');
   await key('Escape'); await until('!document.querySelector(".conversation-image-review__dialog[open]")');
+  assert.deepEqual(await evaluate(`(() => {const e=document.querySelector('${editor}');
+    return [document.activeElement===e,e.selectionStart,e.selectionEnd,e.selectionDirection]})()`), [true,1,4,'backward']);
+  await cmd('Input.insertText', {text:'one'});
+  assert.equal(await evaluate(`document.querySelector('${editor}').value`),'donet');
+  await key('Tab'); await evaluate(`document.querySelector('${draft}').focus()`); await key('Enter');
+  await until('document.querySelector(".conversation-image-review__dialog[open]")');
+  await key('Escape'); await until(`document.activeElement===document.querySelector('${draft}')`);
   // Only this draft image is removed; the sent resource references and all other images survive.
   await evaluate(`document.querySelector('${draft}').focus()`); await key('Tab');
   assert.ok(await evaluate(`document.activeElement.matches('${remove}') && getComputedStyle(document.activeElement).opacity === '1'`));
   await key('Enter'); await until(`document.querySelectorAll('${draft}').length === 3`);
   assert.equal(await evaluate(`document.querySelectorAll('${sent}').length`), 4);
   await cmd('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 1, mobile: false });
+
+  // The @ suggestion layer includes the draft itself. Its outside press must not
+  // blur the return target before the attachment receives its mousedown.
+  await navigate('reader-workbench', { attachmentCards: 'recovered', changeOverlay: 'wide' });
+  await until(`document.querySelector('${draft} img')?.naturalWidth>0`);
+  const picker = '.local-agent__plugin-picker';
+  await click(editor);
+  await evaluate(`window.mentionDraft=document.querySelector('${editor}'); void 0`);
+  for (const action of ['open', 'remove']) {
+    await evaluate('mentionDraft.setSelectionRange(mentionDraft.value.length,mentionDraft.value.length)');
+    await cmd('Input.insertText', { text: ' @' });
+    await until(`document.querySelector('${picker}')?.getClientRects().length`);
+    const before = await evaluate(`(()=>{mentionDraft.setSelectionRange(2,8,'backward');return mentionDraft.value})()`);
+    if (action === 'open') {
+      await click(draft);
+      await until(`document.querySelector('dialog.conversation-image-review__dialog[open]')?.contains(document.activeElement)`);
+      await key('Escape'); await until(`!document.querySelector('dialog.conversation-image-review__dialog[open]')`);
+    } else {
+      const n = await evaluate(`document.querySelectorAll('${draft}').length`);
+      const point = await evaluate(`(()=>{const r=document.querySelector('${draft}').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+      await cmd('Input.dispatchMouseEvent', {type:'mouseMoved', ...point});
+      await until(`getComputedStyle(document.querySelector('${remove}')).pointerEvents==='auto'`);
+      await click(remove); await until(`document.querySelectorAll('${draft}').length===${n-1}`);
+    }
+    const restored = await evaluate(`({focused:document.activeElement===mentionDraft, picker:!!document.querySelector('${picker}'),
+      selection:[mentionDraft.selectionStart,mentionDraft.selectionEnd,mentionDraft.selectionDirection]})`);
+    await cmd('Input.insertText', { text:'继续' });
+    const replaced = await evaluate('mentionDraft.value') === before.slice(0,2)+'继续'+before.slice(8);
+    await record('mention-image-'+action, {restored,replaced}, restored.focused && !restored.picker
+      && restored.selection.join() === '2,8,backward' && replaced);
+  }
 }

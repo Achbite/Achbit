@@ -10,7 +10,9 @@ function watchReading() {
   });
   if (!line || body.scrollHeight <= body.clientHeight) throw Error('Expected scrollable, visible conversation text');
   const read = () => ({ body: body.clientHeight, scroll: body.scrollTop, line: line.getBoundingClientRect().top,
-    input: input.getBoundingClientRect().top, trigger: document.querySelector('.conversation-change-dock button').getBoundingClientRect().top });
+    input: input.getBoundingClientRect().top, bottom: input.parentElement.getBoundingClientRect().bottom,
+    wait: document.querySelector('.local-agent__shell-wait')?.getBoundingClientRect().top ?? 0,
+    trigger: document.querySelector('.conversation-change-dock button').getBoundingClientRect().top });
   const before = read(), peak = Object.fromEntries(Object.keys(before).map(k => [k, 0]));
   let frame, frames = 0;
   function sample() {
@@ -31,9 +33,9 @@ export async function checkComposerOverlays({ navigate, evaluate, cmd, until, fr
   const visible = selector => `document.querySelector(${JSON.stringify(selector)})?.getClientRects().length`;
   const watch = () => evaluate(`(${watchReading.toString()})()`);
   const steady = m => m.frames > 2 && m.sameInput && Object.values(m.peak).every(n => n <= 0.5);
-  const open = async mode => {
+  const open = async (mode, options = {}) => {
     await cmd('Emulation.setDeviceMetricsOverride', {width:1200,height:900,deviceScaleFactor:1,mobile:false});
-    await navigate('reader-workbench', { changeOverlay: mode });
+    await navigate('reader-workbench', { changeOverlay: mode, ...options });
     await until(`document.querySelector('${trigger}')?.textContent.includes('53') && document.querySelector('[data-message-id="overlay:answer"] p') && document.querySelector('.local-agent__body').scrollTop > 0`);
     await evaluate('document.fonts.ready.then(()=>true)'); await frame();
   };
@@ -44,6 +46,26 @@ export async function checkComposerOverlays({ navigate, evaluate, cmd, until, fr
       await until(`!document.querySelector('.local-agent__body').hasAttribute('data-following-tail')`);
       await frame(); await frame();
     }
+    const disclosure = '.local-agent__composer-disclosure[aria-expanded="false"]';
+    if (mode === 'split') await until(visible('.local-agent__composer-disclosure'));
+    const collapsed = await evaluate(visible(disclosure));
+    if (collapsed) { await click(disclosure); await until(visible('.local-agent__composer-disclosure[aria-expanded="true"]')); }
+    await until(`(()=>{const e=document.querySelector('${input}'),r=e.getBoundingClientRect();
+      return r.height>0 && document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===e;})()`);
+    await frame(); await watch();
+    await click(input);
+    await until(`!document.querySelector('${input}').getAnimations().length`);
+    await frame();
+    const raised = await evaluate(`document.querySelector('${input}').getBoundingClientRect().top`);
+    await key('Tab');
+    await until(`!document.querySelector('${input}').getAnimations().length`);
+    await frame();
+    const resting = await evaluate(`document.querySelector('${input}').getBoundingClientRect().top`);
+    const focus = await evaluate('window.endOverlayMeasurement()');
+    await record('composer-focus-'+mode, {focus, raised, resting}, focus.frames > 2 && focus.sameInput
+      && focus.following === (mode === 'wide') && raised < focus.before.input && resting === focus.before.input
+      && Math.max(focus.peak.line, focus.peak.scroll, focus.peak.body, focus.peak.bottom) <= 0.5);
+    if (collapsed) { await click('.local-agent__composer-disclosure'); await until(visible(disclosure)); await frame(); }
     await watch(); await hover(trigger); await until(visible(list));
     await hover(row); assert.equal(await evaluate(`document.querySelectorAll('${row}').length`), 3);
     await hover(input); await until(`!(${visible(list)})`);
@@ -65,6 +87,16 @@ export async function checkComposerOverlays({ navigate, evaluate, cmd, until, fr
       await key('Escape'); await until(`!(${visible(list)}) && document.activeElement===document.querySelector('${trigger}')`);
     }
   }
+
+  await open('wide', { shellWait: 1 });
+  await until(visible('.local-agent__shell-wait'));
+  await until(`!document.querySelector('.local-agent__shell-wait').getAnimations().length`);
+  await watch(); await click(input);
+  await until(`!document.querySelector('${input}').getAnimations().length`); await frame();
+  const waiting = await evaluate('window.endOverlayMeasurement()');
+  await record('composer-focus-shell', waiting, waiting.sameInput && waiting.frames > 2 && waiting.following
+    && waiting.peak.input > 0 && waiting.before.wait > 0
+    && Math.max(waiting.peak.wait, waiting.peak.line, waiting.peak.scroll, waiting.peak.body, waiting.peak.bottom) <= 0.5);
 
   await open('wide'); await watch();
   const ring = '.achbit-session-model__context';
@@ -129,7 +161,18 @@ export async function checkComposerOverlays({ navigate, evaluate, cmd, until, fr
     ['插件','.local-agent__attach','.local-agent__plugin-picker'],
     ['斜杠命令',input,'.local-agent__command-suggestions'],
   ]) {
-    await click(opener);
+    if (opener === input) {
+      // Focus intentionally grows the editor. Neither the toolbar menus before
+      // that gesture nor the slash popup afterwards may move the reading line.
+      const toolbar = await evaluate('window.endOverlayMeasurement()');
+      await record('composer-toolbar-overlays', {checked:[...checked],toolbar}, steady(toolbar) && toolbar.following);
+      const before = await point(input);
+      await click(input);
+      await until(`!document.querySelector('${input}').getAnimations().length`);
+      await frame();
+      assert.ok((await point(input)).y < before.y, 'the draft opens upward before the command menu');
+      await watch();
+    } else await click(opener);
     if (name === '插件') await click('[data-ui-action="composer.controls.plugins"]');
     if (name === '斜杠命令') await cmd('Input.insertText', {text:'/'});
     await until(visible(panel)); await frame();

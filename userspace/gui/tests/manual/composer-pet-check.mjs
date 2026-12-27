@@ -41,12 +41,16 @@ export async function checkComposerPet({ navigate, evaluate, cmd, until, click, 
   // Loading the hint font moves the editor rim relative to the fixed click coordinates.
   await evaluate('document.fonts.ready.then(() => true)');
   const start = await center();
-  const edge = await evaluate(`(() => {
+  const editorBounds = () => evaluate(`(() => {
     const r = document.querySelector('.local-agent__composer').getBoundingClientRect();
-    return { left: r.left + 34, right: r.right - 34, endCap: r.right - 8, top: r.top };
+    return { left: r.left + 34, right: r.right - 34, endCap: r.right - 8, top: r.top, bottom: r.bottom };
   })()`);
-  const callY = edge.top - 9;
+  const idle = await editorBounds();
   await click(input);
+  await until(`!document.querySelector('${input}').getAnimations().length`);
+  const edge = await editorBounds();
+  assert.ok(edge.top < idle.top && edge.bottom === idle.bottom, 'focus expands toward the conversation');
+  const callY = edge.top - 9;
   await assertParked(start);
   assert.equal((await draftState())[1], true);
   await cmd('Input.insertText', { text: 'Keep my draft' });

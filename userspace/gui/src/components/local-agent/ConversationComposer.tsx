@@ -283,7 +283,8 @@ export function ConversationComposer({
   useLayoutEffect(() => observeComposerTextareaWidth(textareaRef.current), [inputMode, textareaRef, childInline]);
 
   return (
-    <UiRegion slot="composer.layout" data={regionData} actions={regionActions} debugActions={debugActions}><footer ref={setComposerShell} className={`local-agent__composer-shell${stacked || pendingPlan || pendingInteraction || pendingApproval || childInline
+    <UiRegion slot="composer.layout" data={regionData} actions={regionActions} debugActions={debugActions}><footer ref={setComposerShell} data-message-editor={inputMode === 'message' && !readerInputCollapsed ? (hasAccessory ? 'stacked' : 'single') : undefined}
+      className={`local-agent__composer-shell${stacked || pendingPlan || pendingInteraction || pendingApproval || childInline
       ? ' local-agent__composer-shell--decision'
       : ''}${canCollapseInput ? ' local-agent__composer-shell--reader' : ''}${readerInputCollapsed ? ' local-agent__composer-shell--collapsed' : ''}`} onKeyDown={(event) => {
           if (event.target instanceof Element && event.target.closest('.project-questions')) return;
@@ -403,9 +404,16 @@ export function ConversationComposer({
             playPressFeedback();
             return;
           }
+          // Keep the draft as the native dialog's return target. Keyboard activation
+          // still starts at the thumbnail, and controls inside the viewer own focus.
+          if (document.activeElement === textarea && !target.closest('dialog')
+            && (attachmentSummary.current?.contains(target) || (attachmentRail.current?.contains(target) && target.closest('button')))) {
+            event.preventDefault();
+            return;
+          }
           if (!isComposerInputTarget(target, textarea)) return;
           event.preventDefault();
-          textarea.focus();
+          textarea.focus({ preventScroll: true });
           playPressFeedback();
         }}
       >

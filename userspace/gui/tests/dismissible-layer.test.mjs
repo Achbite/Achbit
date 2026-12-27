@@ -13,6 +13,8 @@ function fixture(t) {
     } };
   class Element {
     children = []; ownerDocument = owner;
+    constructor(tag = 'div') { this.tag = tag; }
+    matches(selector) { return selector.split(',').some(part => part.trim() === this.tag); }
     contains(target) { return target === this || this.children.some(child => child.contains(target)); }
     focus() { owner.activeElement = this; }
     blur() { owner.activeElement = owner.body; }
@@ -20,7 +22,7 @@ function fixture(t) {
   owner.body = new Element(); owner.activeElement = owner.body;
   Object.assign(globalThis, { Node: Element, HTMLElement: Element });
   t.after(() => Object.assign(globalThis, saved));
-  return { owner, listeners, dialogs, element: () => new Element(),
+  return { owner, listeners, dialogs, element: tag => new Element(tag),
     dispatch(type, target, details = {}) {
       const event = { target, defaultPrevented: false, stopped: false, composedPath: () => [target],
         preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...details };
@@ -31,7 +33,7 @@ function fixture(t) {
 test('layer keeps anchor and portal interactions, captures outside presses and uses current callbacks', async t => {
   const { installDismissibleLayer } = await loadGuiModule(t, '/src/components/shared/useDismissibleLayer.ts');
   const { owner, listeners, element, dispatch } = fixture(t);
-  const anchor = element(), portal = element(), option = element(), outside = element(); portal.children.push(option);
+  const anchor = element(), portal = element(), option = element('button'), outside = element(); portal.children.push(option);
   const calls = [];
   let current = { regions: [anchor, portal], dismiss: reason => calls.push(reason) };
   const stop = installDismissibleLayer(owner, () => current); t.after(stop);
@@ -47,6 +49,22 @@ test('layer keeps anchor and portal interactions, captures outside presses and u
   dispatch('focusin', outside);
   assert.deepEqual(calls, ['pointer-outside', 'new:pointer-outside', 'new:focus-outside']);
   stop(); assert.equal(listeners.size, 0, 'unmount removes every listener');
+});
+
+test('closing suggestions leaves the editing anchor and native pointer focus transfer alone', async t => {
+  const { installDismissibleLayer } = await loadGuiModule(t, '/src/components/shared/useDismissibleLayer.ts');
+  const { owner, element, dispatch } = fixture(t);
+  const panel = element(), draft = element('textarea'), image = element('button'), calls = [];
+  const stop = installDismissibleLayer(owner, () => ({ regions: [panel, draft], dismiss: reason => calls.push(reason) }));
+  t.after(stop);
+  panel.children.push(element('input'), element('select'), element());
+  for (const control of [draft, ...panel.children]) {
+    control.focus();
+    const event = dispatch('pointerdown', image);
+    assert.equal(owner.activeElement, control);
+    assert.equal(event.defaultPrevented, false);
+    assert.deepEqual(calls.splice(0), ['pointer-outside']);
+  }
 });
 
 test('Tab leaving the final portal item closes without a focusin, but a render blur does not', async t => {
