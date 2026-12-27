@@ -116,7 +116,7 @@ export class SessionService implements ConversationPort {
       withActor: (id, operation, purpose) => purpose === 'stop'
         ? this.withStopActor(id, operation) : this.withActor(id, operation),
       read: id => this.agentManagement(id),
-      readCapacityStart: reservation => this.readCapacityStart(reservation),
+      readTaskStart: (reservation, capacity) => this.readTaskStart(reservation, capacity),
     }, configurations, loops);
   }
 
@@ -627,7 +627,7 @@ export class SessionService implements ConversationPort {
   }
 
   /** Inspect only the original child after an interrupted reservation. Never open an Actor or submit another input here. */
-  private async readCapacityStart(reservation: CapacityReservation): Promise<string | null> {
+  private async readTaskStart(reservation: CapacityReservation, capacity: boolean): Promise<string | null> {
     const { agentSessionId, taskId, createsAgent } = reservation.payload;
     let events;
     try { events = await readSessionEvents(this.journal, agentSessionId); }
@@ -636,9 +636,32 @@ export class SessionService implements ConversationPort {
     const context = first?.type === 'session.created' && first.payload.agentContext;
     if (!context || createsAgent && (context.parentSessionId !== reservation.sessionId
       || context.parentRunId !== reservation.runId || context.parentCallId !== reservation.callId)) throw new Error('agent_lineage_mismatch');
+    const starts = events.filter(e => e.type === 'run.started');
+    if (!capacity) {
+      // A continuation can share its Session with many earlier assignments. Only the
+      // committed assignment and its own input message identify this run.
+      if (!createsAgent && context.ownerSessionId !== reservation.sessionId) throw new Error('agent_lineage_mismatch');
+      const messages = events.flatMap(e => e.type === 'message.committed' && e.payload.role === 'user' ? [e.payload] : []);
+      const inputs = messages.filter(m => m.assignmentTaskId === taskId);
+      if (inputs.length) {
+        const { messageId } = inputs[0];
+        const matches = starts.filter(e => e.payload.inputMessageId === messageId);
+        if (inputs.length !== 1 || messages.filter(m => m.messageId === messageId).length !== 1 || matches.length !== 1) {
+          throw new Error('agent_task_start_identity_mismatch');
+        }
+        return matches[0].runId;
+      }
+      // Older runs explicitly assigned to other tasks do not prove this one started.
+      // A run or input without an assignment identity cannot be ruled out.
+      const known = new Set(messages.filter(m => m.assignmentTaskId).map(m => m.messageId));
+      if (createsAgent && starts.length || starts.some(e => !known.has(e.payload.inputMessageId))
+        || events.some(e => e.type === 'input.accepted' && !known.has(e.payload.messageId))) {
+        throw new Error('agent_task_start_identity_mismatch');
+      }
+      return null;
+    }
     const commandId = capacityInputId(taskId);
     const input = events.find(e => e.type === 'input.accepted' && e.payload.commandId === commandId);
-    const starts = events.filter(e => e.type === 'run.started');
     if (input?.type === 'input.accepted') {
       const start = starts.find(e => e.payload.inputMessageId === input.payload.messageId);
       if (start) return start.runId;
