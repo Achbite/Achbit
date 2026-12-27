@@ -155,7 +155,7 @@ impl SessionServiceProcess {
                 match response {
                     Ok((request_id, result)) => match pending.requests.remove(&request_id) {
                         Some(sender) => {
-                            let _ = sender.send(SessionReply::Response(result));
+                            sender.send(SessionReply::Response(result));
                         }
                         None => {
                             pending.fail(SessionServiceError::new(
@@ -338,6 +338,19 @@ impl SessionServiceProcess {
         Ok(status)
     }
 
+    fn begin_request(
+        &self,
+        operation: &str,
+        data: Value,
+        sender: ReplySender,
+    ) -> Result<(), SessionServiceError> {
+        let id = format!("host:{}", self.next_request.fetch_add(1, Ordering::Relaxed));
+        self.process
+            .lock()
+            .map_err(|_| transport_lock_error())?
+            .begin_request(&id, operation, data, sender)
+    }
+
     fn request_with_timeout(
         &self,
         operation: &str,
@@ -345,12 +358,8 @@ impl SessionServiceProcess {
         timeout: Duration,
     ) -> Result<Value, SessionServiceError> {
         let deadline = Instant::now() + timeout;
-        let request_id = format!("host:{}", self.next_request.fetch_add(1, Ordering::Relaxed));
-        let receiver = self
-            .process
-            .lock()
-            .map_err(|_| transport_lock_error())?
-            .begin_request(&request_id, operation, data)?;
+        let (sender, receiver) = mpsc::channel();
+        self.begin_request(operation, data, ReplySender::Blocking(sender))?;
         self.receive_response(receiver, deadline.saturating_duration_since(Instant::now()))
     }
 
@@ -361,29 +370,46 @@ impl SessionServiceProcess {
     ) -> Result<Value, SessionServiceError> {
         match receiver.recv_timeout(timeout) {
             Ok(SessionReply::Response(result)) => result,
-            Ok(SessionReply::TransportFailure(error)) => Err(self
-                .process
-                .lock()
-                .map_err(|_| transport_lock_error())?
-                .fail_and_stop(error)),
-            Err(error) => {
-                let failure = match error {
-                    mpsc::RecvTimeoutError::Timeout => SessionServiceError::new(
-                        "session_service_response_timeout",
-                        "Session service did not respond within the local transport deadline.",
-                    ),
-                    mpsc::RecvTimeoutError::Disconnected => SessionServiceError::new(
-                        "session_service_response_reader_failed",
-                        "Session service reply reader thread ended unexpectedly.",
-                    ),
-                };
-                Err(self
-                    .process
-                    .lock()
-                    .map_err(|_| transport_lock_error())?
-                    .fail_and_stop(failure))
-            }
+            Ok(SessionReply::TransportFailure(error)) => self.stop_failed_transport(error),
+            Err(error) => self.stop_failed_transport(response_error(error)),
         }
+    }
+
+    // The Session may need a blocking Host worker to answer this very request.
+    // Only process access and cleanup belong on blocking workers, never the wait.
+    pub(crate) async fn request_async(
+        self,
+        operation: &'static str,
+        data: Value,
+    ) -> Result<Value, SessionServiceError> {
+        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let service = self.clone();
+        tokio::task::spawn_blocking(move || {
+            service.begin_request(operation, data, ReplySender::Async(sender))
+        })
+        .await
+        .map_err(session_join_error)??;
+        let failure = match tokio::time::timeout_at(deadline, receiver).await {
+            Ok(Ok(SessionReply::Response(result))) => return result,
+            Ok(Ok(SessionReply::TransportFailure(error))) => error,
+            Ok(Err(_)) => response_error(mpsc::RecvTimeoutError::Disconnected),
+            Err(_) => response_error(mpsc::RecvTimeoutError::Timeout),
+        };
+        tokio::task::spawn_blocking(move || self.stop_failed_transport(failure))
+            .await
+            .map_err(session_join_error)?
+    }
+
+    fn stop_failed_transport(
+        &self,
+        error: SessionServiceError,
+    ) -> Result<Value, SessionServiceError> {
+        Err(self
+            .process
+            .lock()
+            .map_err(|_| transport_lock_error())?
+            .fail_and_stop(error))
     }
 
     pub(crate) fn check_ready(&self) -> Result<(), SessionServiceError> {
@@ -405,10 +431,12 @@ impl SessionServiceProcess {
             if process.stopped {
                 return Ok(());
             }
-            let receiver = process.begin_request(
+            let (sender, receiver) = mpsc::channel();
+            process.begin_request(
                 "host:shutdown",
                 "shutdown",
                 json!({"cancelActiveRuns":cancel_active_runs}),
+                ReplySender::Blocking(sender),
             )?;
             process.closing = true;
             receiver
@@ -436,6 +464,44 @@ fn transport_lock_error() -> SessionServiceError {
     )
 }
 
+pub(crate) fn session_join_error(error: tokio::task::JoinError) -> SessionServiceError {
+    SessionServiceError::new(
+        "session_service_join_failed",
+        format!("Session service request task failed: {error}"),
+    )
+}
+
+fn response_error(error: mpsc::RecvTimeoutError) -> SessionServiceError {
+    match error {
+        mpsc::RecvTimeoutError::Timeout => SessionServiceError::new(
+            "session_service_response_timeout",
+            "Session service did not respond within the local transport deadline.",
+        ),
+        mpsc::RecvTimeoutError::Disconnected => SessionServiceError::new(
+            "session_service_response_reader_failed",
+            "Session service reply reader thread ended unexpectedly.",
+        ),
+    }
+}
+
+enum ReplySender {
+    Blocking(mpsc::Sender<SessionReply>),
+    Async(tokio::sync::oneshot::Sender<SessionReply>),
+}
+
+impl ReplySender {
+    fn send(self, reply: SessionReply) {
+        match self {
+            Self::Blocking(sender) => {
+                let _ = sender.send(reply);
+            }
+            Self::Async(sender) => {
+                let _ = sender.send(reply);
+            }
+        }
+    }
+}
+
 enum SessionReply {
     Response(Result<Value, SessionServiceError>),
     TransportFailure(SessionServiceError),
@@ -443,7 +509,7 @@ enum SessionReply {
 
 #[derive(Default)]
 struct PendingResponses {
-    requests: HashMap<String, mpsc::Sender<SessionReply>>,
+    requests: HashMap<String, ReplySender>,
     terminal_error: Option<SessionServiceError>,
     events: SessionEvents,
     #[cfg(feature = "debug-control")]
@@ -601,7 +667,7 @@ impl PendingResponses {
             }
         }
         for (_, sender) in self.requests.drain() {
-            let _ = sender.send(SessionReply::TransportFailure(error.clone()));
+            sender.send(SessionReply::TransportFailure(error.clone()));
         }
         error
     }
@@ -655,7 +721,8 @@ impl OwnedSessionService {
         request_id: &str,
         operation: &str,
         data: Value,
-    ) -> Result<mpsc::Receiver<SessionReply>, SessionServiceError> {
+        sender: ReplySender,
+    ) -> Result<(), SessionServiceError> {
         self.ensure_running()?;
         let mut encoded = serde_json::to_vec(&json!({
             "protocolVersion": PROTOCOL_VERSION,
@@ -676,7 +743,6 @@ impl OwnedSessionService {
             ));
         }
         encoded.push(b'\n');
-        let (sender, receiver) = mpsc::channel();
         {
             let mut responses = self.responses.lock().map_err(|_| transport_lock_error())?;
             if let Some(error) = responses.terminal_error.clone() {
@@ -695,7 +761,7 @@ impl OwnedSessionService {
                 "Session service input writer thread ended.",
             )));
         }
-        Ok(receiver)
+        Ok(())
     }
 
     fn ensure_running(&mut self) -> Result<(), SessionServiceError> {
@@ -1356,6 +1422,117 @@ input.on('line', line => {
         assert!(process.stdin_writer.is_none());
         assert!(process.stdout_reader.is_none());
         assert!(process.stderr_reader.is_none());
+    }
+
+    fn held_reads_service() -> SessionServiceProcess {
+        let child = spawn_owned_host_process(Command::new("node")
+            .arg("-e")
+            .arg(r#"
+const lines = require('node:readline').createInterface({input: process.stdin});
+const pending = [];
+function reply(request, data) {
+  process.stdout.write(JSON.stringify({protocolVersion:'achbit.local-agent',requestId:request.requestId,ok:true,data})+'\n');
+}
+lines.on('line', line => {
+  const request = JSON.parse(line);
+  if (request.operation === 'health') reply(request, {state:'ready'});
+  else if (request.operation === 'read') pending.push(request);
+  else {
+    for (const read of pending.splice(0).reverse()) reply(read, read.data);
+    reply(request, {});
+    if (request.operation === 'shutdown') { lines.close(); process.stdin.destroy(); }
+  }
+});
+"#)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()))
+            .expect("spawn session fixture");
+        SessionServiceProcess::from_process(child).unwrap()
+    }
+
+    #[test]
+    fn conversation_replies_leave_blocking_workers_for_session_callbacks() {
+        let service = held_reads_service();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(2)
+            .build()
+            .unwrap();
+        let callback = runtime.block_on(async {
+            let start = |id| {
+                tokio::spawn(crate::conversation_api::request_service(
+                    service.clone(),
+                    "read",
+                    json!({"view":"overview","id":id}),
+                ))
+            };
+            let abandoned = start(1);
+            let live = start(2);
+            wait_for_requests(&service, 2).await;
+            abandoned.abort();
+            assert!(abandoned.await.unwrap_err().is_cancelled());
+
+            // Session needs another Host worker to read the journal before it can reply.
+            let probe = service.clone();
+            let callback = tokio::time::timeout(
+                Duration::from_secs(2),
+                tokio::task::spawn_blocking(move || probe.check_ready()),
+            )
+            .await;
+            // Release the fixture even on the old, starved implementation.
+            service
+                .request_with_timeout("release", json!({}), Duration::from_secs(3))
+                .unwrap();
+            assert_eq!(
+                live.await.unwrap().unwrap(),
+                json!({"view":"overview","id":2})
+            );
+            callback
+        });
+        service.check_ready().unwrap();
+        service.shutdown().unwrap();
+        callback
+            .expect("Session waits exhausted the Host blocking pool")
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn disconnected_conversation_still_enforces_its_session_deadline() {
+        let service = held_reads_service();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let request = tokio::spawn(crate::conversation_api::request_service(
+                service.clone(),
+                "read",
+                json!({"view":"overview"}),
+            ));
+            wait_for_requests(&service, 1).await;
+            request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+            tokio::time::pause();
+            tokio::time::advance(REQUEST_TIMEOUT + Duration::from_secs(1)).await;
+            tokio::time::resume();
+            wait_for_requests(&service, 0).await;
+        });
+        assert_eq!(
+            service.check_ready().unwrap_err().code,
+            "session_service_response_timeout"
+        );
+        assert!(service.process.lock().unwrap().stopped);
+    }
+
+    async fn wait_for_requests(service: &SessionServiceProcess, count: usize) {
+        let responses = service.process.lock().unwrap().responses.clone();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while responses.lock().unwrap().requests.len() != count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("pending Session request count did not converge");
     }
 
     #[test]
