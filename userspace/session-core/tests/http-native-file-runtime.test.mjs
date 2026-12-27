@@ -14,7 +14,7 @@ import { emptySessionState } from '../dist/local-agent/reducer.js';
 import { prepareContextCompaction } from '../dist/local-agent/compaction.js';
 import { achbitProductComponents } from '../dist/local-agent/productInstructions.js';
 import { SessionConfigurationRegistry } from '../dist/local-agent/sessionConfiguration.js';
-import { SessionActor, recoverSession } from '../dist/index.js';
+import { SessionActor, SessionService, recoverSession } from '../dist/index.js';
 import { HttpRunPreparationPort } from '../dist/local-agent/httpPorts.js';
 import { actorWith, completedExecutionReply, createSession, emptyKernel, fakeRunPreparation, messageCommand,
   providerEvent, readEvents, runtimeSnapshot, waitForProjection, waitUntil } from './local-agent-fixtures.mjs';
@@ -721,4 +721,47 @@ test('invalid project instruction wire entries reject and release the prepared r
     await assert.rejects(fixture.port.prepare(fixture.request), /run_runtime_project_instructions_invalid/);
   }
   assert.equal(fixture.releases.length, invalid.length, 'invalid sources use the existing preparation rollback');
+});
+
+test('Minimal keeps the original model history across an effort change and still blocks a different account', async t => {
+  const sessionId = 'session:minimal-effort';
+  const journal = new InMemoryCommandJournal();
+  await createSession(journal, sessionId);
+  const fixture = await httpPreparation(t, [], true);
+  fixture.useTools(four);
+  const sends = [];
+  const provider = { async *stream(request) {
+    sends.push(request);
+    yield providerEvent(request.requestId, 'text.delta', { text: 'Completed.' });
+    yield providerEvent(request.requestId, 'completed', {});
+  } };
+  const service = new SessionService(journal, { async create() {
+    return { composition: { kernel: emptyKernel(), runPreparation: fixture.port, provider, async dispose() {} } };
+  } });
+  t.after(() => service.dispose(true));
+  const mode = await service.submit({ schemaVersion: 'achbit.command.v3', type: 'session.mode.set', commandId: 'minimal', sessionId, mode: 'minimal' });
+  assert.equal(mode.status, 'accepted', JSON.stringify(mode));
+  const previousKey = 'model-context:' + 'a'.repeat(64);
+  const stableKey = 'model-context-v2:' + 'b'.repeat(64);
+  for (const [index, effort] of ['medium', 'high', 'low'].entries()) {
+    fixture.useProvider({ continuationKey: index ? stableKey : previousKey, reasoningEffort: effort, reasoningEffortOverride: effort });
+    fixture.usePreparedFields(index === 1 ? { legacyContinuationKey: previousKey } : {});
+    const command = { ...messageCommand(sessionId, 'command:' + effort, 'Request ' + effort), reasoningEffortOverride: effort };
+    const reply = await service.submit(command);
+    assert.equal(reply.status, 'accepted', JSON.stringify(reply));
+    const state = await waitForProjection({snapshot: () => service.snapshot(sessionId)}, p => ['completed', 'failed', 'indeterminate'].includes(p.run?.status));
+    assert.equal(state.run.status, 'completed', JSON.stringify(state.terminalError));
+    assert.deepEqual(fixture.requests.at(-1).legacyModelContext, index === 1 ? {reasoningEffort: 'medium'} : undefined);
+  }
+  assert.deepEqual(sends.map(r => r.messages.filter(m => m.role === 'user').map(m => m.content)), [
+    ['Request medium'], ['Request medium', 'Request high'], ['Request medium', 'Request high', 'Request low'],
+  ]);
+  const starts = (await readEvents(journal, sessionId)).filter(e => e.type === 'run.started');
+  assert.deepEqual(starts.map(e => e.payload.runtimeSnapshot.provider.continuationKey), [previousKey, stableKey, stableKey]);
+  assert.ok(starts.every(e => !e.payload.contextStart && !('legacyContinuationKey' in e.payload.runtimeSnapshot)));
+  fixture.useProvider({ continuationKey: 'model-context-v2:' + 'c'.repeat(64), reasoningEffort: 'low', reasoningEffortOverride: 'low' });
+  const switched = await service.submit(messageCommand(sessionId, 'different-account', 'Inspect.'));
+  assert.equal(switched.error.code, 'model_handoff_reader_unavailable');
+  assert.equal(sends.length, 3);
+  assert.equal(fixture.releases.length, 4);
 });

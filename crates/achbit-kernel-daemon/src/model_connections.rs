@@ -169,14 +169,17 @@ fn stored_document(gui: &GuiState) -> Result<&Value, String> {
 }
 
 pub(crate) fn connections(gui: &GuiState) -> Result<Vec<ModelConnection>, String> {
-    serde_json::from_value(document(gui)?["connections"].clone()).map_err(|e| e.to_string())
+    Vec::deserialize(&stored_document(gui)?["connections"]).map_err(|e| e.to_string())
 }
 
 pub(crate) fn connection(gui: &GuiState, id: &str) -> Result<ModelConnection, String> {
-    connections(gui)?
-        .into_iter()
-        .find(|c| c.id == id)
-        .ok_or_else(|| format!("Connection not found: {id}"))
+    let entry = stored_document(gui)?["connections"]
+        .as_array()
+        .ok_or("connections must be an array.")?
+        .iter()
+        .find(|entry| entry["id"] == id)
+        .ok_or_else(|| format!("Connection not found: {id}"))?;
+    ModelConnection::deserialize(entry).map_err(|e| e.to_string())
 }
 
 pub(crate) fn read_secret(
@@ -987,6 +990,38 @@ fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn single_connection_lookup_uses_validated_entries_even_without_a_default() {
+        let root = tempfile::tempdir().unwrap();
+        let mut gui = GuiState::open_at(root.path()).unwrap();
+        let mut doc = crate::llm_profiles::fixture_profiles();
+        let mut other = doc["connections"][0].clone();
+        other["id"] = json!("connection:second");
+        doc["connections"]
+            .as_array_mut()
+            .unwrap()
+            .push(other.clone());
+        doc["defaultProfileId"] = json!("missing");
+        gui.llm_profiles = LlmProfileStore::InvalidDefault {
+            value: doc,
+            message: "missing default".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(connection(&gui, "connection:second").unwrap()).unwrap(),
+            other
+        );
+        assert_eq!(connections(&gui).unwrap().len(), 2);
+        assert_eq!(
+            connection(&gui, "unknown").unwrap_err(),
+            "Connection not found: unknown"
+        );
+        gui.llm_profiles = LlmProfileStore::Unavailable("unreadable document".into());
+        assert_eq!(
+            connection(&gui, "unknown").unwrap_err(),
+            "unreadable document"
+        );
+    }
+
     #[test]
     fn editing_one_connection_keeps_the_shared_model_and_search_tool_credential() {
         let root = tempfile::tempdir().unwrap();

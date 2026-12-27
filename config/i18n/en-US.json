@@ -140,6 +140,7 @@
     "error.context_contribution_identity_invalid": "The memory provider returned an empty or duplicate context contribution ID.",
     "error.context_contribution_kind_invalid": "Invalid context contribution type.",
     "error.context_contribution_shape_invalid": "A memory contribution lacks a label or message.",
+    "error.context_focus_handoff_pending": "Send a regular message first so the new model can read the conversation history. Then try /focus again.",
     "error.context_focus_run_active": "This turn is active. Regular messages can queue. Use /focus after it ends to compact context.",
     "error.context_focus_task_empty": "Specify what to focus on after /focus.",
     "error.context_input_budget_exceeded": "The request exceeds the available context window.",

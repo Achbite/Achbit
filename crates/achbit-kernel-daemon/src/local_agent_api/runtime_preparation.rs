@@ -746,6 +746,9 @@ impl LocalAgentRuntime {
                 })
             }
         }
+        let legacy_key = request
+            .legacy_model_context
+            .map(|legacy| legacy.key_for(&provider_binding));
         prepared_runs
             .entry(key)
             .or_default()
@@ -764,6 +767,9 @@ impl LocalAgentRuntime {
                 encountered_skill_uris: encountered,
                 mcp: Some(mcp),
             });
+        if let Some(key) = legacy_key {
+            response["legacyContinuationKey"] = json!(key);
+        }
         Ok(response)
     }
 }

@@ -289,6 +289,7 @@ pub(crate) struct PrepareRunRuntimeRequest {
     encountered_skill_uris: Option<Vec<String>>,
     profile_id: Option<String>,
     reasoning_effort_override: Option<String>,
+    legacy_model_context: Option<crate::local_agent_provider_runtime::LegacyModelContext>,
     environment: Option<Value>,
     host_binding: Option<Value>,
     rebind_host: Option<RebindHostRequest>,

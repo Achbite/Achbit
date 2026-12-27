@@ -205,3 +205,27 @@ test('continuation identity does not conflate protocol, model, endpoint, account
     assert.equal(sameModelContext(a, b), false);
   assert.equal(sameModelContext({ ...a, continuationKey: undefined }, { ...a, continuationKey: undefined, providerRuntimeRef: 'run:2' }), false);
 });
+
+
+test('focus never becomes an ordinary message while switching models or retrying an unfinished handoff', async t => {
+  const journal = new InMemoryCommandJournal(), sessionId = 'session:focus-handoff';
+  await createSession(journal, sessionId, [workspaceBinding]);
+  const f = setup(sessionId, journal, { readFails: true });
+  const actor = actorWith(journal, sessionId, f.provider, f.kernel, f.port, 'focus');
+  t.after(() => actor.dispose());
+  await actor.submit(messageCommand(sessionId, 'first', 'Original task', 'gpt'));
+  await waitForProjection(actor, state => state.run?.status === 'completed');
+  for (const phase of ['switch', 'retry']) {
+    if (phase === 'retry') {
+      await actor.submit(messageCommand(sessionId, 'switch-model', 'Take over', 'deepseek'));
+      await waitForProjection(actor, state => state.run?.status === 'failed' && state.contextHandoff?.status === 'reading');
+    }
+    const before = await readEvents(journal, sessionId);
+    const result = await actor.submit({ schemaVersion: 'achbit.command.v3', type: 'context.focus',
+      sessionId, commandId: 'focus:' + phase, profileId: 'deepseek', task: 'Keep these original instructions.' });
+    assert.equal(result.status, 'rejected');
+    assert.equal(result.error.code, 'context_focus_handoff_pending');
+    assert.deepEqual(await readEvents(journal, sessionId), before);
+    assert.equal(f.preparation.released.length, f.preparation.prepared.length);
+  }
+});

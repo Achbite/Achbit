@@ -140,6 +140,7 @@
     "error.context_contribution_identity_invalid": "记忆服务返回了空白或重复的上下文标识。",
     "error.context_contribution_kind_invalid": "上下文内容类型无效。",
     "error.context_contribution_shape_invalid": "记忆服务返回的上下文缺少标签或消息。",
+    "error.context_focus_handoff_pending": "请先发送一条普通消息，让新模型读取会话历史，再使用 /focus。",
     "error.context_focus_run_active": "本轮仍在进行，普通消息可以排队。请在本轮结束后用 /focus 压缩上下文。",
     "error.context_focus_task_empty": "/focus 后请说明接下来要关注什么。",
     "error.context_input_budget_exceeded": "请求内容超出了可用的上下文窗口。",
