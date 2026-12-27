@@ -107,9 +107,13 @@ try {
     await until('document.querySelector("#root")?.childElementCount>0'); await frame();
   };
   const navigate = (name, query) => navigateEntry(`/tests/manual/${name}.html`, query);
-  const click = async selector => {
+  const moveTo = async selector => {
     const point = await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('missing element');e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
     await cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+    return point;
+  };
+  const click = async selector => {
+    const point = await moveTo(selector);
     await cmd('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
     await cmd('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point }); await frame();
   };
@@ -156,7 +160,7 @@ try {
     listeners.set(event, listener);
     return () => listeners.delete(event);
   };
-  const controls = { navigate, evaluate, cmd, until, frame, frameContent, click, key, selectAll, record, onFileChooser };
+  const controls = { navigate, evaluate, cmd, until, frame, frameContent, moveTo, click, key, selectAll, record, onFileChooser };
   async function checkReasoningSliderReopen() {
     const trigger = '.achbit-session-model__selector';
     for (const control of ['default', 'segments']) {
