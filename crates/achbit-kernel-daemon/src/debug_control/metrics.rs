@@ -81,13 +81,12 @@ async fn session_metrics(
             .map_err(|error| error.to_string())?
             .map_err(|error| format!("{}: {}", error.code, error.message));
     }
-    let service = state.session_service;
-    let run_id = params["runId"].clone();
-    tokio::task::spawn_blocking(move || {
-        service.request("debug.metrics", json!({"sessionId":session,"runId":run_id}))
-    })
+    crate::session_service::request_service(
+        state.session_service,
+        "debug.metrics",
+        json!({"sessionId":session,"runId":params["runId"]}),
+    )
     .await
-    .map_err(|e| e.to_string())?
     .map_err(service_error)
 }
 

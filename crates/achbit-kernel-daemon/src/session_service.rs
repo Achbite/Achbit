@@ -41,6 +41,8 @@ impl SessionServiceError {
 #[derive(Clone)]
 pub(crate) struct SessionServiceProcess {
     process: Arc<Mutex<OwnedSessionService>>,
+    // Event and observation registration must not wait for child teardown.
+    responses: Arc<Mutex<PendingResponses>>,
     next_request: Arc<AtomicU64>,
 }
 
@@ -224,6 +226,7 @@ impl SessionServiceProcess {
             }
         });
         let service = Self {
+            responses: Arc::clone(&responses),
             process: Arc::new(Mutex::new(OwnedSessionService {
                 owned: starting.commit(),
                 writer: Some(writer),
@@ -275,11 +278,7 @@ impl SessionServiceProcess {
     pub(crate) fn subscribe_events(
         &self,
     ) -> Result<tokio::sync::broadcast::Receiver<SessionNotification>, SessionServiceError> {
-        let process = self.process.lock().map_err(|_| transport_lock_error())?;
-        let pending = process
-            .responses
-            .lock()
-            .map_err(|_| transport_lock_error())?;
+        let pending = self.responses.lock().map_err(|_| transport_lock_error())?;
         if let Some(error) = pending.terminal_error.as_ref() {
             return Err(error.clone());
         }
@@ -288,24 +287,18 @@ impl SessionServiceProcess {
 
     /// Register before submitting a task. The stdout reader delivers events without polling.
     #[cfg(feature = "debug-control")]
-    pub(crate) fn debug_subscribe(
+    pub(crate) async fn debug_subscribe(
         &self,
         session_id: &str,
         run_id: Option<&str>,
         input_budget_tokens: Option<u64>,
-    ) -> Result<(String, DebugObservationReceiver), SessionServiceError> {
+    ) -> Result<PendingDebugSubscription, SessionServiceError> {
         let id = format!(
             "observation:{}",
             self.next_request.fetch_add(1, Ordering::Relaxed)
         );
         let (sender, receiver) = debug_observation_channel(MAX_DEBUG_OBSERVATION_QUEUE_BYTES);
-        let responses = Arc::clone(
-            &self
-                .process
-                .lock()
-                .map_err(|_| transport_lock_error())?
-                .responses,
-        );
+        let responses = &self.responses;
         responses.lock().map_err(|_| transport_lock_error())?.debug_observers.insert(id.clone(), DebugObserver {
             sender: Some(sender), status: json!({"subscriptionId":id,"status":"active","coverage":"complete","lastDeliveredSequence":0}),
         });
@@ -316,50 +309,66 @@ impl SessionServiceProcess {
         if let Some(budget) = input_budget_tokens {
             data["inputBudgetTokens"] = json!(budget);
         }
-        if let Err(error) = self.request("debug.subscribe", data) {
-            responses
-                .lock()
-                .map_err(|_| transport_lock_error())?
-                .debug_observers
-                .remove(&id);
-            return Err(error);
-        }
-        Ok((id, receiver))
+        // The subscription can outlive a cancelled HTTP request. Finish registering
+        // before closing it, even if the caller left before the acknowledgement.
+        let service = self.clone();
+        tokio::spawn(async move {
+            if let Err(error) = service.clone().request_async("debug.subscribe", data).await {
+                service
+                    .responses
+                    .lock()
+                    .map_err(|_| transport_lock_error())?
+                    .debug_observers
+                    .remove(&id);
+                return Err(error);
+            }
+            Ok(PendingDebugSubscription {
+                service,
+                observation: Some((id, receiver)),
+            })
+        })
+        .await
+        .map_err(session_join_error)?
     }
 
     #[cfg(feature = "debug-control")]
-    pub(crate) fn debug_unsubscribe(&self, id: &str) -> Result<Value, SessionServiceError> {
-        let reply = self.request("debug.unsubscribe", json!({"subscriptionId":id}));
-        let responses = Arc::clone(
-            &self
-                .process
-                .lock()
-                .map_err(|_| transport_lock_error())?
-                .responses,
-        );
-        if let Some(observer) = responses
-            .lock()
-            .map_err(|_| transport_lock_error())?
-            .debug_observers
-            .get_mut(id)
-        {
-            observer.sender = None;
-            if observer.status["status"] != "failed" {
-                observer.status["status"] = json!("closed");
+    pub(crate) async fn debug_unsubscribe(&self, id: &str) -> Result<Value, SessionServiceError> {
+        tokio::spawn(self.clone().close_debug_observer(id.to_owned(), true))
+            .await
+            .map_err(session_join_error)?
+    }
+
+    #[cfg(feature = "debug-control")]
+    async fn close_debug_observer(
+        self,
+        id: String,
+        published: bool,
+    ) -> Result<Value, SessionServiceError> {
+        let reply = self
+            .clone()
+            .request_async("debug.unsubscribe", json!({"subscriptionId":id}))
+            .await;
+        let responses = &self.responses;
+        let mut pending = responses.lock().map_err(|_| transport_lock_error())?;
+        if !published {
+            pending.debug_observers.remove(&id);
+        } else if reply.is_ok() {
+            if let Some(observer) = pending.debug_observers.get_mut(&id) {
+                observer.sender = None;
+                if observer.status["status"] != "failed" {
+                    observer.status["status"] = json!("closed");
+                }
             }
         }
         reply
     }
 
     #[cfg(feature = "debug-control")]
-    pub(crate) fn debug_observation_status(&self, id: &str) -> Result<Value, SessionServiceError> {
-        let responses = Arc::clone(
-            &self
-                .process
-                .lock()
-                .map_err(|_| transport_lock_error())?
-                .responses,
-        );
+    pub(crate) async fn debug_observation_status(
+        &self,
+        id: &str,
+    ) -> Result<Value, SessionServiceError> {
+        let responses = &self.responses;
         let transport = responses
             .lock()
             .map_err(|_| transport_lock_error())?
@@ -372,7 +381,12 @@ impl SessionServiceProcess {
         {
             return Ok(transport.expect("present"));
         }
-        let mut status = self.request("debug.observationStatus", json!({"subscriptionId":id}))?;
+        let mut status = request_service(
+            self.clone(),
+            "debug.observationStatus",
+            json!({"subscriptionId":id}),
+        )
+        .await?;
         if let Some(transport) = transport {
             status["transport"] = transport;
         }
@@ -624,6 +638,36 @@ impl DebugObservationReceiver {
     #[cfg(test)]
     fn blocking_recv(&mut self) -> Option<Value> {
         self.receiver.blocking_recv().map(|queued| queued.value)
+    }
+}
+
+// Until the control registry owns the receiver, cancellation must release
+// both the IPC observer and its Session-side capture.
+#[cfg(feature = "debug-control")]
+pub(crate) struct PendingDebugSubscription {
+    service: SessionServiceProcess,
+    observation: Option<(String, DebugObservationReceiver)>,
+}
+
+#[cfg(feature = "debug-control")]
+impl PendingDebugSubscription {
+    pub(crate) fn publish(mut self) -> (String, DebugObservationReceiver) {
+        self.observation.take().expect("pending subscription")
+    }
+}
+
+#[cfg(feature = "debug-control")]
+impl Drop for PendingDebugSubscription {
+    fn drop(&mut self) {
+        if let Some((id, receiver)) = self.observation.take() {
+            let service = self.service.clone();
+            tokio::spawn(async move {
+                if let Err(error) = service.close_debug_observer(id, false).await {
+                    eprintln!("debug_subscription_cleanup_failed: {error:?}");
+                }
+                drop(receiver);
+            });
+        }
     }
 }
 
@@ -1152,7 +1196,7 @@ fn decode_notification(value: Value) -> Result<SessionNotification, SessionServi
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Cursor;
 
@@ -1252,8 +1296,8 @@ input.on('line', line => {
     }
 
     #[cfg(feature = "debug-control")]
-    #[test]
-    fn active_observations_share_ipc_without_becoming_request_replies() {
+    #[tokio::test]
+    async fn active_observations_share_ipc_without_becoming_request_replies() {
         let child = spawn_owned_host_process(Command::new("node").arg("-e").arg(r#"
 const input = require('node:readline').createInterface({ input: process.stdin });
 function reply(request, data) { process.stdout.write(JSON.stringify({ protocolVersion: 'achbit.local-agent', requestId: request.requestId, ok: true, data }) + '\n'); }
@@ -1270,23 +1314,26 @@ input.on('line', line => {
         let service = SessionServiceProcess::from_process(child).unwrap();
         let (id, mut receiver) = service
             .debug_subscribe("session:test", None, Some(4096))
-            .unwrap();
+            .await
+            .unwrap()
+            .publish();
         let observed = receiver
-            .blocking_recv()
+            .recv()
+            .await
             .expect("unsolicited pushed observation");
         assert_eq!(observed["items"][0]["text"], "First response.");
         assert_eq!(
             service.request("health", json!({})).unwrap()["state"],
             "ready"
         );
-        service.debug_unsubscribe(&id).unwrap();
-        assert!(receiver.blocking_recv().is_none());
+        service.debug_unsubscribe(&id).await.unwrap();
+        assert!(receiver.recv().await.is_none());
         service.shutdown().unwrap();
     }
 
     #[cfg(feature = "debug-control")]
-    #[test]
-    fn observation_burst_preserves_order_without_blocking_shared_rpc() {
+    #[tokio::test]
+    async fn observation_burst_preserves_order_without_blocking_shared_rpc() {
         let child = spawn_owned_host_process(Command::new("node").arg("-e").arg(r#"
 const input = require('node:readline').createInterface({ input: process.stdin });
 function reply(request, data) { process.stdout.write(JSON.stringify({ protocolVersion: 'achbit.local-agent', requestId: request.requestId, ok: true, data }) + '\n'); }
@@ -1303,7 +1350,9 @@ input.on('line', line => {
         let service = SessionServiceProcess::from_process(child).unwrap();
         let (id, mut receiver) = service
             .debug_subscribe("session:test", None, Some(256))
-            .unwrap();
+            .await
+            .unwrap()
+            .publish();
         // Subscribe and health replies share the same stdout reader as this burst.
         assert_eq!(
             service.request("health", json!({})).unwrap()["state"],
@@ -1311,7 +1360,8 @@ input.on('line', line => {
         );
         for sequence in 1..=32 {
             let observed = receiver
-                .blocking_recv()
+                .recv()
+                .await
                 .expect("all accepted observation frames remain available");
             assert_eq!(observed["sequence"], sequence);
             assert_eq!(
@@ -1319,8 +1369,8 @@ input.on('line', line => {
                 if sequence == 32 { "settled" } else { "active" }
             );
         }
-        assert!(receiver.blocking_recv().is_none());
-        service.debug_unsubscribe(&id).unwrap();
+        assert!(receiver.recv().await.is_none());
+        service.debug_unsubscribe(&id).await.unwrap();
         service.shutdown().unwrap();
     }
 
@@ -1465,12 +1515,14 @@ input.on('line', line => {
         assert!(process.stderr_reader.is_none());
     }
 
-    fn held_reads_service() -> SessionServiceProcess {
+    pub(crate) fn held_reads_service() -> SessionServiceProcess {
         let child = spawn_owned_host_process(Command::new("node")
             .arg("-e")
             .arg(r#"
 const lines = require('node:readline').createInterface({input: process.stdin});
 const pending = [];
+const subscriptions = new Set();
+let closeMode;
 function reply(request, data) {
   process.stdout.write(JSON.stringify({protocolVersion:'achbit.local-agent',requestId:request.requestId,ok:true,data})+'\n');
 }
@@ -1478,6 +1530,27 @@ lines.on('line', line => {
   const request = JSON.parse(line);
   if (request.operation === 'health') reply(request, {state:'ready'});
   else if (request.operation === 'read') pending.push(request);
+  else if (request.operation === 'debug.subscribe') {
+    subscriptions.add(request.data.subscriptionId);
+    pending.push(request);
+  }
+  else if (request.operation === 'closeMode') {
+    closeMode = request.data.mode;
+    reply(request, {});
+  }
+  else if (request.operation === 'debug.unsubscribe') {
+    const mode = closeMode;
+    closeMode = undefined;
+    if (mode === 'fail') {
+      process.stdout.write(JSON.stringify({protocolVersion:'achbit.local-agent',requestId:request.requestId,
+        ok:false,error:{code:'fixture_close_failed',message:'original close error'}})+'\n');
+    } else {
+      const data = { closed: subscriptions.delete(request.data.subscriptionId) };
+      if (mode === 'hold') pending.push({ ...request, data });
+      else reply(request, data);
+    }
+  }
+  else if (request.operation === 'subscriptions') reply(request, { count: subscriptions.size });
   else if (request.operation === 'activity') {
     const data = { active: true, keepAwake: false };
     if (request.data.includeExecution) data.executing = false;
@@ -1493,6 +1566,53 @@ lines.on('line', line => {
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()))
             .expect("spawn session fixture");
         SessionServiceProcess::from_process(child).unwrap()
+    }
+
+    #[cfg(feature = "debug-control")]
+    #[test]
+    fn disconnected_debug_subscribe_releases_capture_and_leaves_workers_available() {
+        let service = held_reads_service();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let (health, cleanup) = runtime.block_on(async {
+            let subscriber = service.clone();
+            let subscribe = tokio::spawn(async move {
+                subscriber
+                    .debug_subscribe("session:test", None, None)
+                    .await
+                    .unwrap()
+            });
+            wait_for_requests(&service, 1).await;
+            subscribe.abort();
+            assert!(matches!(subscribe.await, Err(error) if error.is_cancelled()));
+            let check = service.clone();
+            let health = tokio::time::timeout(
+                Duration::from_secs(2),
+                tokio::task::spawn_blocking(move || check.check_ready()),
+            )
+            .await;
+            service
+                .request_with_timeout("release", json!({}), Duration::from_secs(3))
+                .unwrap();
+            let responses = &service.responses;
+            let cleanup = tokio::time::timeout(Duration::from_secs(2), async {
+                while !responses.lock().unwrap().debug_observers.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await;
+            (health, cleanup)
+        });
+        let subscriptions = service.request("subscriptions", json!({})).unwrap();
+        service.shutdown().unwrap();
+        assert!(
+            health.is_ok() && cleanup.is_ok() && subscriptions["count"] == 0,
+            "health={health:?}, cleanup={cleanup:?}, capture={subscriptions}"
+        );
+        health.unwrap().unwrap().unwrap();
     }
 
     #[test]
@@ -1614,8 +1734,8 @@ lines.on('line', line => {
         assert!(service.process.lock().unwrap().stopped);
     }
 
-    async fn wait_for_requests(service: &SessionServiceProcess, count: usize) {
-        let responses = service.process.lock().unwrap().responses.clone();
+    pub(crate) async fn wait_for_requests(service: &SessionServiceProcess, count: usize) {
+        let responses = &service.responses;
         tokio::time::timeout(Duration::from_secs(5), async {
             while responses.lock().unwrap().requests.len() != count {
                 tokio::time::sleep(Duration::from_millis(5)).await;
