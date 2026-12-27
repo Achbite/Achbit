@@ -307,3 +307,64 @@ fn signing_in_again_replaces_the_binding_even_when_the_reference_and_label_match
         .unwrap()
         .is_none());
 }
+
+fn device_flow(id: &str, connection: &str) -> AuthFlow {
+    AuthFlow {
+        id: id.into(),
+        connection_id: connection.into(),
+        method: "deviceCode".into(),
+        status: "pending".into(),
+        verification_url: None,
+        user_code: None,
+        expires_at: now_ms() + 60_000,
+        error: None,
+    }
+}
+
+#[tokio::test]
+async fn a_late_device_code_cannot_displace_the_newer_login_or_start_polling() {
+    let auth = AuthService::default();
+    let old = device_flow("old", "subscription");
+    let mut new = device_flow("new", "subscription");
+    let early = auth.begin(&old).await;
+    let latest = auth.begin(&new).await;
+    new.user_code = Some("new-code".into());
+    let (tx, rx) = oneshot::channel::<()>();
+    assert!(latest
+        .launch(&new, async move {
+            let _ = rx.await;
+        })
+        .is_ok());
+    let (stale, attempted) = oneshot::channel();
+    assert!(early
+        .launch(&old, async move {
+            let _ = stale.send(());
+        })
+        .is_err());
+    assert!(attempted.await.is_err());
+    {
+        let flows = auth.flows.lock().unwrap();
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows["new"].state.user_code.as_deref(), Some("new-code"));
+    }
+    assert!(!tx.is_closed());
+    auth.cancel_connection("subscription").await;
+    assert!(tx.is_closed());
+}
+
+#[tokio::test]
+async fn abandoned_and_cancelled_starts_do_not_block_or_restart_a_login() {
+    let auth = AuthService::default();
+    let cancelled = device_flow("cancelled", "one");
+    let other = device_flow("other", "two");
+    let first = auth.begin(&cancelled).await;
+    let unrelated = auth.begin(&other).await;
+    auth.cancel_connection("one").await;
+    assert!(first.launch(&cancelled, async {}).is_err());
+    assert!(unrelated.launch(&other, async {}).is_ok());
+
+    drop(auth.begin(&device_flow("failed", "one")).await);
+    let flows = auth.flows.lock().unwrap();
+    assert!(!flows.contains_key("failed"));
+    assert!(flows.contains_key("other"));
+}
