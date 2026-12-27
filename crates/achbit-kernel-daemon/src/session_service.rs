@@ -60,6 +60,35 @@ fn session_environment(command: &mut Command, api_base: &str, service_token: &st
         .env("ACHBIT_LOCAL_AGENT_TOKEN", service_token);
 }
 
+pub(crate) async fn request_service(
+    service: SessionServiceProcess,
+    operation: &'static str,
+    data: Value,
+) -> Result<Value, SessionServiceError> {
+    // Reserve child-start waits separately: their completion may need ordinary reads.
+    static CHILD_START_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
+    static READ_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
+    let slots = match operation {
+        "snapshot" if data["waitForChildStart"] == true => Some(&CHILD_START_SLOTS),
+        "read" | "snapshot" | "resourceSnapshot" | "contextComposition" | "statuses" => {
+            Some(&READ_SLOTS)
+        }
+        _ => None,
+    };
+    let slot = match slots {
+        Some(slots) => Some(slots.acquire().await.expect("static semaphore")),
+        None => None,
+    };
+    // Disconnects cancel queueing, but an admitted RPC must consume its reply or
+    // enforce its deadline even when the original HTTP handler is gone.
+    tokio::spawn(async move {
+        let _slot = slot;
+        service.request_async(operation, data).await
+    })
+    .await
+    .map_err(session_join_error)?
+}
+
 impl SessionServiceProcess {
     pub(crate) fn spawn(
         api_base: &str,
@@ -230,6 +259,18 @@ impl SessionServiceProcess {
         self.request_with_timeout(operation, data, REQUEST_TIMEOUT)
     }
 
+    pub(crate) async fn activity(
+        &self,
+        include_execution: bool,
+    ) -> Result<Value, SessionServiceError> {
+        let data = if include_execution {
+            json!({"includeExecution":true})
+        } else {
+            json!({})
+        };
+        request_service(self.clone(), "activity", data).await
+    }
+
     /// Live-only subscription. Register before the client reads its current Session baseline.
     pub(crate) fn subscribe_events(
         &self,
@@ -377,7 +418,7 @@ impl SessionServiceProcess {
 
     // The Session may need a blocking Host worker to answer this very request.
     // Only process access and cleanup belong on blocking workers, never the wait.
-    pub(crate) async fn request_async(
+    async fn request_async(
         self,
         operation: &'static str,
         data: Value,
@@ -464,7 +505,7 @@ fn transport_lock_error() -> SessionServiceError {
     )
 }
 
-pub(crate) fn session_join_error(error: tokio::task::JoinError) -> SessionServiceError {
+fn session_join_error(error: tokio::task::JoinError) -> SessionServiceError {
     SessionServiceError::new(
         "session_service_join_failed",
         format!("Session service request task failed: {error}"),
@@ -1437,6 +1478,11 @@ lines.on('line', line => {
   const request = JSON.parse(line);
   if (request.operation === 'health') reply(request, {state:'ready'});
   else if (request.operation === 'read') pending.push(request);
+  else if (request.operation === 'activity') {
+    const data = { active: true, keepAwake: false };
+    if (request.data.includeExecution) data.executing = false;
+    pending.push({ ...request, data });
+  }
   else {
     for (const read of pending.splice(0).reverse()) reply(read, read.data);
     reply(request, {});
@@ -1459,7 +1505,7 @@ lines.on('line', line => {
             .unwrap();
         let callback = runtime.block_on(async {
             let start = |id| {
-                tokio::spawn(crate::conversation_api::request_service(
+                tokio::spawn(request_service(
                     service.clone(),
                     "read",
                     json!({"view":"overview","id":id}),
@@ -1497,6 +1543,50 @@ lines.on('line', line => {
     }
 
     #[test]
+    fn activity_probes_leave_workers_for_health_and_journal_reads() {
+        let service = held_reads_service();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(2)
+            .build()
+            .unwrap();
+        let health = runtime.block_on(async {
+            let probe = |execution| {
+                let service = service.clone();
+                tokio::spawn(async move { service.activity(execution).await })
+            };
+            let quit = probe(false);
+            let notes = probe(true);
+            wait_for_requests(&service, 2).await;
+            let check = service.clone();
+            let health = tokio::time::timeout(
+                Duration::from_secs(2),
+                tokio::task::spawn_blocking(move || check.check_ready()),
+            )
+            .await;
+            // Unblock both requests even when the worker pool was exhausted.
+            service
+                .request_with_timeout("release", json!({}), Duration::from_secs(3))
+                .unwrap();
+            assert_eq!(
+                quit.await.unwrap().unwrap(),
+                json!({"active":true,"keepAwake":false})
+            );
+            assert_eq!(
+                notes.await.unwrap().unwrap(),
+                json!({"active":true,"keepAwake":false,"executing":false})
+            );
+            health
+        });
+        service.check_ready().unwrap();
+        service.shutdown().unwrap();
+        health
+            .expect("Activity probes exhausted the Host blocking pool")
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
     fn disconnected_conversation_still_enforces_its_session_deadline() {
         let service = held_reads_service();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1504,7 +1594,7 @@ lines.on('line', line => {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let request = tokio::spawn(crate::conversation_api::request_service(
+            let request = tokio::spawn(request_service(
                 service.clone(),
                 "read",
                 json!({"view":"overview"}),

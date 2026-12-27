@@ -1,8 +1,8 @@
 use crate::conversation_api::{
-    projection_binds_directory, request_service, session_service_error, valid_id,
-    workspace_references,
+    projection_binds_directory, session_service_error, valid_id, workspace_references,
 };
 use crate::prelude::*;
+use crate::session_service::request_service;
 use crate::ReadyState;
 use crate::{ApiResponse, HostState};
 use achbit_kernel_runtime::file_watch::FileWatch;

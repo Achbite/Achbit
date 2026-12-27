@@ -53,9 +53,10 @@ use crate::conversation_catalog::{
     ConversationTitleSource, ConversationWorkspaceRecord, WorkspaceBindingDisplayRecord,
 };
 use crate::prelude::*;
+use crate::session_service::request_service;
 use crate::HostState;
 use crate::ReadyState;
-use crate::{ApiResponse, AppState, SessionServiceError, SessionServiceProcess};
+use crate::{ApiResponse, AppState, SessionServiceError};
 use achbit_kernel_abi::{valid_logical_path, MAX_MESSAGE_FILESYSTEM_REFERENCES};
 use axum::response::{sse::Event, IntoResponse, Response, Sse};
 use serde::Deserialize;
@@ -369,35 +370,6 @@ pub(crate) async fn conversation_context_composition_get(
         Ok(value) => ApiResponse::ok(value),
         Err(error) => session_service_error(error),
     }
-}
-
-pub(crate) async fn request_service(
-    service: SessionServiceProcess,
-    operation: &'static str,
-    data: Value,
-) -> Result<Value, SessionServiceError> {
-    // Reserve child-start waits separately: their completion may need ordinary reads.
-    static CHILD_START_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
-    static READ_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
-    let slots = match operation {
-        "snapshot" if data["waitForChildStart"] == true => Some(&CHILD_START_SLOTS),
-        "read" | "snapshot" | "resourceSnapshot" | "contextComposition" | "statuses" => {
-            Some(&READ_SLOTS)
-        }
-        _ => None,
-    };
-    let slot = match slots {
-        Some(slots) => Some(slots.acquire().await.expect("static semaphore")),
-        None => None,
-    };
-    // Disconnects cancel queueing, but an admitted RPC must consume its reply or
-    // enforce its deadline even when the original HTTP handler is gone.
-    tokio::spawn(async move {
-        let _slot = slot;
-        service.request_async(operation, data).await
-    })
-    .await
-    .map_err(crate::session_service::session_join_error)?
 }
 
 pub(crate) fn session_service_error(error: SessionServiceError) -> Json<ApiResponse> {

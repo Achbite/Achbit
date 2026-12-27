@@ -117,10 +117,10 @@ async fn quit_status(host: &HostState) -> Result<HostQuitStatus, String> {
             })
         }
     };
-    let service = services.session_service;
-    let activity = tokio::task::spawn_blocking(move || service.request("activity", json!({})))
+    let activity = services
+        .session_service
+        .activity(false)
         .await
-        .map_err(|error| error.to_string())?
         .map_err(|error| format!("{}: {}", error.code, error.message))?;
     let active = activity
         .get("active")

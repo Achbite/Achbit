@@ -175,12 +175,11 @@ async fn observe(state: &HostState) -> Result<(), String> {
 async fn work_requires_awake(
     services: &crate::host_runtime::ExecutionServices,
 ) -> Result<bool, String> {
-    let service = services.session_service.clone();
-    let activity =
-        tokio::task::spawn_blocking(move || service.request("activity", serde_json::json!({})))
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| format!("{}: {}", error.code, error.message))?;
+    let activity = services
+        .session_service
+        .activity(false)
+        .await
+        .map_err(|error| format!("{}: {}", error.code, error.message))?;
     let awake = activity
         .get("keepAwake")
         .and_then(serde_json::Value::as_bool)
