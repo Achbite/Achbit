@@ -4,6 +4,20 @@ import './paletteBase.css';
 
 export const PALETTE_SETTING = 'workbench.styleTokenOverrides';
 export const UI_PALETTE = palette;
+
+/** The transient excerpt and the full Reader share the same change colors. */
+export function diffColors(dark: boolean) {
+  const colors = palette.diff[dark ? 'dark' : 'light'];
+  return {
+    '--diff-added': colors['diffEditor.insertedLineBackground'],
+    '--diff-removed': colors['diffEditor.removedLineBackground'],
+    '--diff-added-text': colors['diffEditor.insertedTextBackground'],
+    '--diff-removed-text': colors['diffEditor.removedTextBackground'],
+    '--diff-fold': colors['diffEditor.unchangedRegionBackground'],
+    '--diff-fold-label': colors['diffEditor.unchangedRegionForeground'],
+  };
+}
+
 export const PALETTE_FIELDS = [
   'background', 'sidebar', 'surface', 'surface-raised', 'foreground', 'muted',
   'accent', 'border', 'surface-subtle', 'surface-hover', 'surface-active',

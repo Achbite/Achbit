@@ -271,7 +271,8 @@ const LocalAgentPanel: React.FC<LocalAgentPanelProps> = ({ mode = 'panel', heade
           try { setUiActionError(null); await resourcePreview.openAttachment(...args); }
           catch (reason) { setUiActionError(reason instanceof Error ? reason.message : String(reason)); }
         }}
-        changeBar={showChangeBar && <FileChanges key={`${sessionId}:${projection.run!.runId}`} activities={roundChangeActivities(projection, projection.run!.runId)} compact />}
+        changeBar={showChangeBar && <FileChanges key={`${sessionId}:${projection.run!.runId}`} activities={roundChangeActivities(projection, projection.run!.runId)}
+          compact onScrollPastList={viewport.scrollFromAccessory} />}
         language={language}
         composer={composer}
         uiActionError={uiActionError}

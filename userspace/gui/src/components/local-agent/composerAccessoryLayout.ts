@@ -39,7 +39,10 @@ export function observeComposerAccessories(dock: HTMLElement, attach?: (dock: HT
       const owner = shell.closest('.local-agent');
       const surface = owner?.querySelector(owner.matches('.local-agent--expanded') ? '.local-agent__reader' : '.local-agent__viewport');
       const ceiling = Math.max(0, surface?.getBoundingClientRect().top ?? 0) + 8 * scale;
-      put('--file-list-room', (top - ceiling) / scale - extra);
+      // Leave the preview heading and a few code lines above the list on short screens.
+      // When even that won't fit, keep at least two file rows reachable if possible.
+      const above = top / scale - extra;
+      put('--file-list-room', Math.min(above - ceiling / scale, Math.max(88, above - 120)));
     }
     put('--file-list-rise', extra);
   };

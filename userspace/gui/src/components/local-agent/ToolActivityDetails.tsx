@@ -135,7 +135,7 @@ export const ToolActivityGroup: React.FC<ToolActivityGroupProps> = ({
         </span>
       </button></UiRegion>}</div>
       {expanded && hasTools && (
-        <UiRegion slot="activity.detail" data={regionData(tools)} actions={{ setExpanded: changeExpanded }}><div className="local-agent__tool-group-items">
+        <UiRegion slot="activity.detail" data={regionData(tools)} actions={{ setExpanded: changeExpanded }}><div className="local-agent__tool-group-items" data-help-group="">
           {[...tools.map((activity) => (
             activity.providerHosted ? hostedEntry(hostedKeys?.get(activity.activityId) ?? activity.activityId, activity.providerHosted, activity.status)
               : activity.kind === 'approval' ? <ApprovalActivity key={activity.activityId} activity={activity} language={language}
@@ -281,7 +281,7 @@ const ToolActivityEntry: React.FC<ToolActivityEntryProps> = ({
   const filePath = file?.path ?? readFile?.logicalPath;
   const hintPath = readFile && /^(?:[a-z]:[\\/]|[\\/])/iu.test(readFile.label)
     && !readFile.workspaceId?.startsWith('input-workspace-') ? readFile.label : filePath;
-  const fileHint = useFilePathHint(sessionId);
+  const fileHint = useFilePathHint(sessionId, file ? files : undefined);
   const link = hintPath && sessionId ? fileHint(readFile?.workspaceId ?? file!.changes.at(-1)!.change.workspaceId, hintPath) : undefined;
   const toggleExpanded = (event: React.MouseEvent<HTMLButtonElement>) => {
     onExpand(event.currentTarget);

@@ -463,7 +463,8 @@ export const ConversationTranscript = React.memo(function ConversationTranscript
     return <ConversationRoundView sessionId={sessionKey} language={language} key={round.runId ? JSON.stringify(['run', round.key]) : rowMountKey(round.rows[0]!)} roundKey={round.key} virtualizer={virtualizer} eagerRows={eager}
       displaySettled={displaySettled || answering} timing={timing} onToggleProcess={viewport.anchorDisclosure} rows={rows}
       eagerFooter={(current && !viewport.openingAnchor && round === rounds.at(-1)) || eager.has(`${round.key}:file-changes`)}>
-      {changeActivities.some(activity => activity.tool?.fileChanges?.length) ? <FileChanges activities={changeActivities} /> : null}
+      {changeActivities.some(activity => activity.tool?.fileChanges?.length) ? <FileChanges activities={changeActivities}
+        onRevealFile={(target, end) => viewport.revealReadingTarget(target, end && round === rounds.at(-1))} /> : null}
     </ConversationRoundView>;
   };
 

@@ -381,6 +381,20 @@ export function useReadingViewport({
     placeFollowing();
   }, [setLatestFollowMode, placeFollowing]);
 
+  // A list can consume the key before the body sees it. Capture the resulting
+  // reading position synchronously, before a pending follow frame can undo it.
+  const revealReadingTarget = useCallback((target: HTMLElement, endOfTranscript: boolean) => {
+    const body = bodyRef.current;
+    if (!body || !body.contains(target)) return;
+    if (endOfTranscript) {
+      scrollToLatest();
+      return;
+    }
+    const before = body.scrollTop;
+    target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    if (body.scrollTop !== before) setLatestFollowMode(tailDistance(body) <= LATEST_TOLERANCE);
+  }, [scrollToLatest, setLatestFollowMode]);
+
   const scrollToAnchor = useCallback((key: string, offset = 12) => {
     const body = bodyRef.current;
     if (!body) return;
@@ -436,6 +450,17 @@ export function useReadingViewport({
       resumeAtTail();
     }
   };
+
+  // The change list floats in a sibling of the scroll port, so the browser
+  // cannot chain a wheel gesture from its edge into the transcript.
+  function scrollFromAccessory(event: WheelEvent) {
+    const body = bodyRef.current;
+    if (!body || body.inert || !body.clientHeight || pendingViewportRestoreRef.current !== null) return;
+    const unit = event.deltaMode === 1 ? Number.parseFloat(getComputedStyle(body).lineHeight) || 16
+      : event.deltaMode === 2 ? body.clientHeight : 1;
+    readerGesture(event.deltaY);
+    body.scrollTop += event.deltaY * unit;
+  }
 
   function finishTouch() {
     touchYRef.current = null;
@@ -518,9 +543,9 @@ export function useReadingViewport({
   const openingAnchor = saved?.mode === 'detached' ? saved.anchor?.rowKey ?? saved.anchor?.key : undefined;
   const reading = useMemo(() => ({
     bodyRef, transcriptRef, messageEndRef, anchors, followingLatest, openingAnchor, beforeHistoryLayout,
-    setLatestFollowMode, anchorDisclosure, scrollToLatest, scrollToAnchor, preserveReadingPosition,
-  }), [anchors, followingLatest, openingAnchor, beforeHistoryLayout, setLatestFollowMode, anchorDisclosure, scrollToLatest, scrollToAnchor, preserveReadingPosition]);
-  return { ...reading, reading, bodyHandlers, showJumpToLatest: surface && showJumpToLatest };
+    setLatestFollowMode, anchorDisclosure, scrollToLatest, scrollToAnchor, revealReadingTarget, preserveReadingPosition,
+  }), [anchors, followingLatest, openingAnchor, beforeHistoryLayout, setLatestFollowMode, anchorDisclosure, scrollToLatest, scrollToAnchor, revealReadingTarget, preserveReadingPosition]);
+  return { ...reading, reading, bodyHandlers, scrollFromAccessory, showJumpToLatest: surface && showJumpToLatest };
 }
 
 export type ConversationViewport = ReturnType<typeof useConversationViewport>;

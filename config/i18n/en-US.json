@@ -2750,6 +2750,8 @@
     "changes.previous": "Previous change",
     "changes.next": "Next change",
     "changes.unchanged": "Show $ unchanged lines",
+    "changes.omitted": "{count} unmodified lines",
+    "changes.noTextChanges": "No text changes",
     "changes.before": "Before",
     "changes.after": "After",
     "changes.regions": "Changes ({count})",

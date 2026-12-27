@@ -74,7 +74,7 @@ export async function checkComposerOverlays({ navigate, evaluate, cmd, until, fr
     const fit = await evaluate(`(() => {const r=document.querySelector('${list}').getBoundingClientRect(),pane=document.querySelector('.local-agent__body').getBoundingClientRect();return {inside:r.left>=pane.left-1 && r.right<=pane.right+1,width:r.width,above:r.bottom<=document.querySelector('${trigger}').getBoundingClientRect().top+1};})()`);
     await cmd('Input.dispatchMouseEvent', {type:'mouseWheel', ...await point(list), deltaX:0,deltaY:2500});
     await until(`document.querySelector('${list}').scrollTop>0`);
-    const last = row + '[title="src/file-53.ts"]';
+    const last = row + '[aria-description="src/file-53.ts"]';
     await until(`(() => {const b=document.querySelector('${last}'),r=b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})()`);
     const measured = await evaluate('window.endOverlayMeasurement()');
     await record('file-overlay-'+mode, {measured,fit}, steady(measured) && measured.following === (mode === 'wide') && fit.inside && fit.above && (mode !== 'split' || measured.pane < 480));

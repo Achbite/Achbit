@@ -1,4 +1,4 @@
-import { diffLines, structuredPatch } from 'diff';
+import { diffArrays, diffLines, structuredPatch } from 'diff';
 import type { ChangeCounts } from './fileChangeSummary';
 
 /** Runs in the statistics Worker, so the time budget covers computation, not timer waits. */
@@ -94,15 +94,53 @@ export function calculateChangedRanges(before: string, after: string): ChangedRa
   return ranges;
 }
 
+export type HighlightRange = [start: number, end: number];
+
+/** Only refine replacement blocks in the already bounded excerpt. A large rewrite
+ * still has correct line colors and totals if word alignment exceeds the budget. */
+function replacementRanges(lines: string[]) {
+  const marks = lines.map((): HighlightRange[] => []);
+  for (let i = 0; i < lines.length;) {
+    if (lines[i][0] !== '-') { i++; continue; }
+    const oldStart = i;
+    while (lines[i]?.[0] === '-') i++;
+    const newStart = i;
+    while (lines[i]?.[0] === '+') i++;
+    if (i === newStart) continue;
+    // Preserve dashed identifiers. Otherwise merging two selectors can look like
+    // a deletion alone when the resulting name borrows a suffix from the next line.
+    const tokens = (start: number, end: number) => lines.slice(start, end).map(line => line.slice(1)).join('\n')
+      .match(/[\p{L}\p{N}_$]+(?:-[\p{L}\p{N}_$]+)*|[ \t]+|./gsu) ?? [];
+    const edits = diffArrays(tokens(oldStart, newStart), tokens(newStart, i), { maxEditLength: 400 });
+    if (!edits) continue;
+    for (const side of ['removed', 'added'] as const) {
+      let row = side === 'removed' ? oldStart : newStart, column = 0;
+      for (const edit of edits) {
+        if (edit[side === 'removed' ? 'added' : 'removed']) continue;
+        for (const [j, part] of edit.value.join('').split('\n').entries()) {
+          if (j) { row++; column = 0; }
+          // A replacement can share its block with entire added or deleted rows.
+          // Indentation alone isn't an unchanged fragment worth emphasizing against.
+          if (edit[side] && part && part.trim() !== lines[row].slice(1).trim()) {
+            marks[row].push([column, column + part.length]);
+          }
+          column += part.length;
+        }
+      }
+    }
+  }
+  return marks;
+}
+
 export interface ChangePreview {
   counts: ChangeCounts;
-  hunks: { oldStart: number; newStart: number; lines: string[] }[];
+  hunks: { oldStart: number; newStart: number; lines: string[]; marks?: HighlightRange[][] }[];
   truncated: boolean;
 }
 
 /** Inline activity shows nearby changes; the Reader owns the full comparison. */
-export function calculateChangePreview(before: string | null, after: string | null): ChangePreview {
-  const patch = structuredPatch('', '', before ?? '', after ?? '', undefined, undefined, { context: 2, timeout: 1_000 });
+export function calculateChangePreview(before: string | null, after: string | null, mode: 'preview' | 'hover' = 'preview'): ChangePreview {
+  const patch = structuredPatch('', '', before ?? '', after ?? '', undefined, undefined, { context: mode === 'hover' ? 1 : 2, timeout: 1_000 });
   if (!patch) throw new Error('change_preview_timeout');
   const counts = { added: 0, removed: 0 };
   const hunks: ChangePreview['hunks'] = [];
@@ -120,7 +158,8 @@ export function calculateChangePreview(before: string | null, after: string | nu
       remainingCharacters -= displayed.length;
       if (displayed.length < line.length) truncated = true;
     }
-    if (lines.length) hunks.push({ oldStart: hunk.oldStart, newStart: hunk.newStart, lines });
+    if (lines.length) hunks.push({ oldStart: hunk.oldStart, newStart: hunk.newStart, lines,
+      marks: mode === 'hover' ? replacementRanges(lines) : undefined });
   }
   return { counts, hunks, truncated };
 }

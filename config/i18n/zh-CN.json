@@ -2750,6 +2750,8 @@
     "changes.previous": "上一处更改",
     "changes.next": "下一处更改",
     "changes.unchanged": "展开 $ 行未更改的代码",
+    "changes.omitted": "{count} 行未修改",
+    "changes.noTextChanges": "无文本差异",
     "changes.before": "修改前",
     "changes.after": "修改后",
     "changes.regions": "{count} 处更改",

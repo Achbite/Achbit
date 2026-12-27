@@ -20,7 +20,7 @@ export function codeRanges(code: string): CodeRange[] {
   return ranges;
 }
 
-const renderTokens = (tokens: CodeSpan[]) => tokens.map((span, index) =>
+export const renderTokens = (tokens: CodeSpan[]) => tokens.map((span, index) =>
   span.className ? <span key={index} className={span.className}>{span.text}</span> : span.text);
 
 type Highlighted = Map<number, CodeSpan[]>;

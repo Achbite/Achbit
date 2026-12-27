@@ -12,8 +12,8 @@ export async function loadCodeLanguage(name: string, filename = ''): Promise<Lan
 export interface CodeSpan { text: string; className?: string }
 
 /** Parse once so comments and strings crossing visible ranges retain their grammar. */
-export async function loadCodeHighlighter(code: string, name: string, signal?: AbortSignal) {
-  const language = await loadCodeLanguage(name);
+export async function loadCodeHighlighter(code: string, name: string, signal?: AbortSignal, filename = '') {
+  const language = await loadCodeLanguage(name, filename);
   if (!language) return null;
   signal?.throwIfAborted();
   const parser = language.parser.startParse(code);

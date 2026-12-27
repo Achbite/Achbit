@@ -93,6 +93,21 @@ test('hover help can dismiss before a parent even when its anchor is not focused
   stop(); assert.equal(listeners.size, 0);
 });
 
+test('Escape cancels pending help without consuming the parent dismissal', async t => {
+  const { installDismissibleLayer } = await loadGuiModule(t, '/src/components/shared/useDismissibleLayer.ts');
+  const { owner, element, dispatch } = fixture(t);
+  const trigger = element(), calls = [];
+  const stop = installDismissibleLayer(owner, () => ({ regions: [trigger], escapeCapture: true, pending: true,
+    dismiss: reason => calls.push(reason) }));
+  t.after(stop);
+  dispatch('keydown', owner.body, { key: 'Escape', isComposing: true });
+  dispatch('keydown', owner.body, { key: 'Escape', repeat: true });
+  const event = dispatch('keydown', owner.body, { key: 'Escape' });
+  assert.deepEqual(calls, ['escape']);
+  assert.equal(event.defaultPrevented, false);
+  assert.equal(event.stopped, false);
+});
+
 test('Escape respects inner handlers, IME and repeats; background layers do not dismiss native dialogs', async t => {
   const { installDismissibleLayer } = await loadGuiModule(t, '/src/components/shared/useDismissibleLayer.ts');
   const { owner, dialogs, element, dispatch } = fixture(t);
