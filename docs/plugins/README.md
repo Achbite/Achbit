@@ -1,6 +1,6 @@
 # Plugin development
 
-[Product operations](../product/operations.md#settings-and-extensions)
+[Product operations](../product/operations.md#settings-and-extensions) · [Signed PDF Reader and arXiv pilot](pdf-reader-pilot.md)
 
 [Boundaries](#boundaries) · [Artifacts and import](#artifacts-and-import) · [Discovery](#discovery) · [CLI tools](#cli-tools) · [Hosted services](#hosted-services) · [UI and Skills](#ui-and-skills) · [Provider files and conversations](#provider-files-and-conversations)
 
@@ -22,11 +22,38 @@ Managed Shell activity, containers and plugin activation have their own resource
 
 ## Marketplace
 
-Open **Settings → Plugins → Marketplace**. Browse by category or search for a name, author or description. Each row shows what the plugin does and the action available. Its details link to the fixed source revision, the author's license and any verification record. Publisher verification and installation verification have different scopes. An installation record names the tested version and platform.
+Open **Settings → Plugins → Marketplace**. Choose a type and select one or more topic labels. Each result matches every selected label. Search by name, author, description, type or topic in English or Simplified Chinese. Clear filters restores all results and focuses search. Each row shows what the plugin does and the action available. Its details link to the fixed source revision, the author's license and any verification record. Publisher verification and installation verification have different scopes. An installation record names the tested version and platform.
 
 **Install & enable** downloads the selected ZIP on the connected Host. The Host compares the package digest and manifest identity with the directory entry before applying the same installation process used for local packages. **Manage** takes you to installed plugins to disable, update or remove a registration. Existing registrations with the same kind and manifest ID keep their installed copy.
 
 **Download from author** opens the version-specific distribution in your browser. For listings that provide only an author download, save the package and use **All → Add…**. Authors submit a bilingual Markdown entry with a description, source, license and asset link in the appropriate directory category. For direct installation, include the ZIP SHA-256 and the manifest ID reported by Achbit. The directory generates the category tables and the machine-readable index from those pages. [Plugin contribution guide](https://github.com/Achbite/achbit-plugins/blob/main/CONTRIBUTING.md)
+
+The desktop requests `GET /api/host/plugins/v2/market/catalog` from the connected Host. One response contains the Host target and directory revision, ordinary entries with source and verification details, and supported native registrations with the eligible versions, sizes and digests. Switching tags, typing or paging filters that snapshot locally. Topic counts refer to matching listings before pagination. The row shows the publisher and installed native version, or the selected version for a new installation. Approval still identifies the target and package. If the selected package is withdrawn, choose again.
+
+An older Host without this endpoint uses the original public index and, when supported, its separate native version list. Untagged plugins remain visible without a topic filter. Failed signature checks, network errors and access failures do not switch sources. For ordinary installations the Host rechecks the selected identity, version and digest against the public directory. Native packages retain the signed release and approval process.
+
+### Search the Achbit marketplace by tag
+
+A directory such as `plugins/guidance/` determines the installation kind. A listing can also reference several topic IDs from the marketplace vocabulary. A tag has `id`, `name` and `nameZhCN`. Its titles are for display and text matching. Use its stable ID to filter across kinds.
+
+```sh
+achbit-cli plugins search --market
+achbit-cli plugins search --tag examples
+achbit-cli plugins search --kind cli --tag reading --tag research --limit 10
+achbit-cli plugins search --query "文本"
+```
+
+The connected Host accepts the same read-only query at `POST /api/host/plugins/v2/market/search`. The following request selects CLI tools tagged with both topics.
+
+```json
+{"kind":"cli","tags":["reading","research"],"offset":0,"limit":10}
+```
+
+- Every option is optional. Use `cli`, `service`, `ui` or `guidance` for `kind`. Each word in `query` must match the listing ID, name, author, a description or a tag ID or title, ignoring case. The query accepts up to 240 characters.
+- Supply up to 12 distinct lowercase tag IDs of up to 32 ASCII characters, starting with a letter. Use letters and digits with single hyphens between groups. Unknown IDs match nothing. Older entries without tags remain in unfiltered and text searches.
+- The response contains `plugins` in catalog order, `total` and bilingual `tags` with counts over the complete match set before pagination. `limit` defaults to 20 and accepts 1–100. For each following page repeat the filters, send `nextOffset` as `offset` and pass back the opaque `revision`. Stop when `nextOffset` is null. If the directory changes, restart at the first page. For the CLI use `--offset` and `--revision`.
+- The Host reads its fixed public v1 directory when signed distribution is absent. A signed Host reads the v2 superset, verifies it and applies withdrawals. It never switches to v1 after a signed lookup fails. Only a recognized native entry in v2 receives a Host registration ID. Its version is the latest eligible version for this Host, or null if none is compatible. Public and ordinary entries expose no native registration or installation authority.
+- This explicit search fetches metadata only. The Agent's `plugin.search` still checks available capabilities locally before offering a permission card. Neither labels nor directory text can request a download, enable a plugin or change execution permissions. Existing `plugins search pdf` and `plugins search arxiv` keep their version-list output.
 
 ### Review an external plugin for local adaptation
 

@@ -77,9 +77,10 @@ function captureBatch(current: LoopSnapshot, runId: string) {
   const queued = state.queuedInputs.filter(input => input.runId === runId);
   const explicit = queued.flatMap(input => input.pluginSelections);
   const previous = viewPluginSelections(current, runId, activeView);
-  // A previous project can disappear after a directory change. New selections remain required.
+  // Project and user plugins can disappear, and another Host can disable a first-party plugin.
+  // Keep explicit choices and stable local registrations required.
   const optional = explicit.length ? previous.filter(selection => selection.previousMcpRegistration !== undefined
-    || (selection.uri.endsWith('@project') || selection.uri.endsWith('@user'))
+    || (selection.uri.endsWith('@project') || selection.uri.endsWith('@user') || selection.uri.endsWith('@first-party'))
       && !explicit.some(item => item.uri === selection.uri)) : [];
   const required = [...previous.filter(selection => !optional.includes(selection)), ...explicit];
   const selections = [...new Map(required.map(selection => [selection.uri, selection])).values()];

@@ -2,9 +2,10 @@
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT_DIR"
+source "$ROOT_DIR/scripts/build-readers.sh"
 [ -f /.dockerenv ] || { printf 'Run native development in the project Docker container.\n' >&2; exit 1; }
 bash build.sh --stage ui
-cargo build -p achbit-first-party-tools -p achbit-kernel-daemon -p achbit-host-web
+achbit_build_host cargo build -p achbit-first-party-tools -p achbit-kernel-daemon -p achbit-host-web
 NATIVE="$(cd "${CARGO_TARGET_DIR:-$ROOT_DIR/target}/debug" && pwd -P)"
 export ACHBIT_KERNEL_DAEMON_BIN="$NATIVE/achbit-kernel-daemon"
 export ACHBIT_HOST_WEB_BIN="$NATIVE/achbit-host-web"

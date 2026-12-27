@@ -69,6 +69,12 @@ impl KernelToolExecutor for FsReadExecutor {
             target.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")),
         )
         .map_err(|error| match error {
+            TextRangeError::UnsupportedMedia { media_type, reason } => KernelError::Structured {
+                // Preserve the original failure and add the classification from this authorized read.
+                code: "tool_execution_failed", stage: "read",
+                message: KernelError::InvalidCommand(error.to_string()).to_string(),
+                details: serde_json::json!({"mediaType": media_type, "reason": reason}),
+            },
             TextRangeError::BeyondEnd { start_line, start_byte, file_lines, file_bytes } => {
                 let mut details = serde_json::json!({"path": path, "lineCount": file_lines, "fileSizeBytes": file_bytes});
                 let position = if let Some(byte) = start_byte {

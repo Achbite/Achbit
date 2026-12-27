@@ -93,13 +93,26 @@ pub(super) async fn submit_input_and_wait(
     let child =
         conversation_input::child_reply_projection(language(), client, before, text).await?;
     let target = child.as_ref().unwrap_or(before);
-    let command = contextual_input_command(
+    let mut command = contextual_input_command(
         target,
         text,
         profile_id,
         filesystem_references,
         plugin_binding,
     )?;
+    if matches!(
+        command["type"].as_str(),
+        Some("message.submit" | "context.focus")
+    ) {
+        terminal_mentions::attach_readers(
+            language(),
+            client,
+            target,
+            filesystem_references,
+            &mut command,
+        )
+        .await?;
+    }
     submit_checked(client, &target.session_id, &command).await?;
     if let Some(notice) = saved_mode_notice(&command) {
         println!("{notice}");
@@ -167,6 +180,15 @@ pub(super) async fn wait_for_projection(
     let ProjectionWait { plain, timeout } = wait;
     let started = Instant::now();
     let session_id = &before.session_id;
+    // Polling remains the fallback, including when an old Host has no
+    // notification stream. One hint can only cause one extra projection read.
+    let settlement = async {
+        if !client.session_settlement_hint(session_id).await {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(settlement);
+    let mut received = false;
     let mut output = if plain {
         CliRenderState::default()
     } else {
@@ -240,6 +262,7 @@ pub(super) async fn wait_for_projection(
         }
         tokio::select! {
             _ = tokio::time::sleep(POLL_INTERVAL) => {}
+            _ = &mut settlement, if !received => received = true,
             interrupted = tokio::signal::ctrl_c() => {
                 interrupted.map_err(|error| error.to_string())?;
                 output.finish_text(&mut io::stdout().lock()).map_err(|error| error.to_string())?;

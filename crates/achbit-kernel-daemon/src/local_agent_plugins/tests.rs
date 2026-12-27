@@ -1,4 +1,5 @@
 use super::*;
+const PDF_READER_URI: &str = "plugin://pdf@first-party";
 
 #[test]
 fn capability_search_reads_cli_tools_and_mcp_descriptions_without_starting_programs() {
@@ -840,4 +841,372 @@ fn localized_project_skill_names_keep_distinct_stable_identities() {
         assert_eq!(selected.plugins[0].file_entry(), Some(path.as_path()));
         assert_eq!(selected.plugins[0].capability_summary, *description);
     }
+}
+
+#[test]
+fn pdf_discovery_offers_only_user_setup_without_creating_callable_entries() {
+    let (_, mut sources, _) = plugin_catalog(&json!({}), &SkillScope::default()).unwrap();
+    sources.remove(PDF_READER_URI);
+    let search = |catalog: &BTreeMap<String, PluginCatalogEntry>, query, offset| {
+        search_catalog("revision".into(), catalog.clone(), query, 20, offset, false)
+    };
+    for query in [
+        "pdf",
+        "PDF Reader",
+        "application/pdf",
+        "pdf_read",
+        PDF_READER_URI,
+        "读取 PDF",
+    ] {
+        let result = search(&sources, query, 0);
+        let guidance = result["details"]["recovery"].as_str().unwrap();
+        assert!(guidance.contains("achbit-cli plugins install --market achbit-pdf --plan"));
+        assert!(guidance.contains("executing Host") && guidance.contains("trusted signed ZIP"));
+        assert!(guidance.contains("Do not run management commands"));
+        assert!(!guidance.contains("plugins apply"));
+        assert!(result["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["uri"] != PDF_READER_URI));
+    }
+    // Document rendering still appears even if there is no PDF reading capability.
+    assert!(search(&sources, "pdf", 0)["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["uri"] == "plugin://documents@builtin"));
+    assert_eq!(search(&sources, PDF_READER_URI, 0)["total"], 0);
+    for query in [
+        "",
+        "pdf render",
+        "browser",
+        "plugin://other-pdf@mcp",
+        "pdfx",
+    ] {
+        assert!(search(&sources, query, 0).get("details").is_none());
+    }
+    assert!(search(&sources, "pdf", 1).get("details").is_none());
+
+    let mut item = PublicPluginCatalogItem {
+        uri: PDF_READER_URI.into(),
+        display_name: "PDF Reader".into(),
+        short_description: String::new(),
+        icon_ref: None,
+        management: None,
+        activation_media_types: vec!["application/pdf".into()],
+        enabled: false,
+        available: false,
+        error: None,
+    };
+    sources.insert(
+        PDF_READER_URI.into(),
+        PluginCatalogEntry::Unavailable(item.clone()),
+    );
+    let disabled = search(&sources, "pdf", 0);
+    let guidance = disabled["details"]["recovery"].as_str().unwrap();
+    assert!(guidance.contains("plugins enable native:achbit-pdf --plan"));
+    assert!(!guidance.contains("plugins install"));
+    item.error = Some(PluginCatalogError {
+        code: "pdf_reader_unavailable",
+        message: "private local detail".into(),
+    });
+    sources.insert(PDF_READER_URI.into(), PluginCatalogEntry::Unavailable(item));
+    let broken = search(&sources, "pdf", 0);
+    let guidance = broken["details"]["recovery"].as_str().unwrap();
+    assert!(guidance.contains("plugins status native:achbit-pdf"));
+    assert!(!guidance.contains("plugins enable") && !guidance.contains("plugins install"));
+    assert!(!guidance.contains("private local detail"));
+}
+
+#[test]
+fn overlapping_pdf_readers_only_require_a_choice_for_that_attachment() {
+    let root = tempfile::tempdir().unwrap();
+    let mut mounts = Vec::new();
+    for name in ["reader-one", "reader-two"] {
+        let path = root.path().join(name);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("SKILL.md"), "# Reader\nRead the selected file.").unwrap();
+        mounts.push(json!({"id":name,"path":path,"activationMediaTypes":["application/pdf"]}));
+    }
+    // The bundled provider may or may not exist on a test machine.
+    let settings = json!({
+        "plugins.disabled": json!(["plugin://pdf@first-party"]).to_string(),
+        "skills.mounts": json!(mounts).to_string()
+    });
+    let mut catalog = plugin_catalog_projection(&settings).unwrap();
+    let available = catalog["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| {
+            item["available"] == true && item["activationMediaTypes"] == json!(["application/pdf"])
+        })
+        .map(|item| item["uri"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(available.len(), 2);
+    for query in [
+        "application/pdf",
+        "pdf",
+        "read PDF",
+        "PDF Reader",
+        "pdf read",
+        "读取 pdf",
+        "阅读 pdf",
+        "pdf 读取",
+        "pdf 阅读",
+        "PDF 阅读器",
+        "pdf.read",
+        "pdf_read",
+    ] {
+        let found = search_plugins(&settings, &[], query, 20, 0, false).unwrap();
+        assert!(found.get("details").is_none(), "{query}: {found}");
+        assert!(
+            available.iter().all(|uri| found["plugins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["uri"] == uri.as_str())),
+            "{query}: {found}"
+        );
+    }
+    for query in [PDF_READER_URI, "achbit-pdf"] {
+        let found = search_plugins(&settings, &[], query, 20, 0, false).unwrap();
+        assert!(found.get("details").is_none(), "{query}: {found}");
+        assert_eq!(found["plugins"], json!([]), "{query}");
+    }
+    let resolve = |selected: HashSet<&str>| {
+        plugin_uri_for_activation_media_type(&settings, "application/pdf", &selected)
+    };
+    assert_eq!(
+        resolve(HashSet::new()).unwrap_err().0,
+        "plugin_selection_ambiguous"
+    );
+    assert_eq!(
+        resolve(HashSet::from([available[0].as_str()])).unwrap(),
+        Some(available[0].clone())
+    );
+    assert_eq!(
+        resolve(available.iter().map(String::as_str).collect())
+            .unwrap_err()
+            .0,
+        "plugin_selection_ambiguous"
+    );
+    assert_eq!(
+        plugin_uri_for_activation_media_type(&settings, "text/plain", &HashSet::new()).unwrap(),
+        None
+    );
+    project_legacy_media_types(&mut catalog);
+    let entries = catalog["plugins"].as_array().unwrap();
+    assert!(entries
+        .iter()
+        .all(|item| item["activationMediaTypes"] != json!(["application/pdf"])));
+    assert!(entries
+        .iter()
+        .any(|item| item["uri"] == "plugin://computer-use@builtin"));
+
+    fs::write(root.path().join("reader-two/SKILL.md"), [0xff]).unwrap();
+    let only = resolve(HashSet::new()).unwrap().unwrap();
+    let mut degraded = plugin_catalog_projection(&settings).unwrap();
+    project_legacy_media_types(&mut degraded);
+    let claims = degraded["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["activationMediaTypes"] == json!(["application/pdf"]))
+        .collect::<Vec<_>>();
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0]["uri"], only);
+
+    let stale = PluginSelectionInput {
+        selection_id: "selection:old-reader".into(),
+        previous_mcp_registration: None,
+        uri: available.into_iter().find(|uri| uri != &only).unwrap(),
+        label: "reader-two".into(),
+    };
+    let mut selections = Vec::new();
+    let inherited = resolve_plugin_selection(
+        &settings,
+        &[],
+        &mut selections,
+        false,
+        std::slice::from_ref(&stale),
+    )
+    .unwrap();
+    assert!(inherited.plugins.is_empty());
+    assert!(selections.is_empty());
+
+    let mut saved = vec![stale.clone()];
+    let refreshed = resolve_plugin_selection(&settings, &[], &mut saved, true, &[]).unwrap();
+    assert!(refreshed.plugins.is_empty());
+    assert!(saved.is_empty());
+
+    let error = resolve_plugin_selection(&settings, &[], &mut vec![stale], false, &[]).unwrap_err();
+    assert!(error.starts_with("skill_load_failed:"), "{error}");
+    assert!(error.contains("reader-two"), "{error}");
+}
+
+#[test]
+fn broken_inherited_program_does_not_block_a_turn_but_explicit_selection_reports_it() {
+    let settings =
+        json!({"mcp.servers":json!([{"id":"broken","name":"Broken","command":""}]).to_string()});
+    let stale = PluginSelectionInput {
+        selection_id: "selection:stale".into(),
+        previous_mcp_registration: None,
+        uri: "plugin://broken@mcp".into(),
+        label: "Broken".into(),
+    };
+    let mut selections = Vec::new();
+    let refreshed = resolve_plugin_selection(
+        &settings,
+        &[],
+        &mut selections,
+        false,
+        std::slice::from_ref(&stale),
+    )
+    .unwrap();
+    assert!(refreshed.plugins.is_empty());
+    assert!(selections.is_empty());
+    let error = resolve_plugin_selection(&settings, &[], &mut vec![stale], false, &[]).unwrap_err();
+    assert!(error.starts_with("mcp_server_command_missing:"), "{error}");
+}
+
+#[test]
+fn qualified_reader_queries_require_one_declared_intent_and_respect_alternatives() {
+    let (_, mut sources, _) = plugin_catalog(&json!({}), &SkillScope::default()).unwrap();
+    sources.remove(PDF_READER_URI);
+    sources.remove(NativePlugin::Arxiv.uri());
+    let search = |sources: &BTreeMap<String, PluginCatalogEntry>, query, child| {
+        search_catalog("test".into(), sources.clone(), query, 20, 0, child)
+    };
+    for (query, expected) in [
+        ("pdf read extract text page", PDF_READER_URI),
+        ("extract PDF pages text", PDF_READER_URI),
+        ("arxiv paper fetch", NativePlugin::Arxiv.uri()),
+        ("arxiv paper read full text", NativePlugin::Arxiv.uri()),
+    ] {
+        let found = search(&sources, query, false);
+        assert_eq!(found["details"]["setup"]["uri"], expected, "{query}");
+        assert!(search(&sources, query, true).get("details").is_none());
+    }
+    for query in [
+        "pdf render text",
+        "read pdf arxiv",
+        "arxiv paper fake",
+        "read plugin://pdf@local",
+        "arxiv.org.example paper",
+        "arxiv full",
+        "pdf pdf",
+    ] {
+        assert!(
+            search(&sources, query, false).get("details").is_none(),
+            "{query}"
+        );
+    }
+    let PluginCatalogEntry::Loaded(alt) = sources.get_mut("plugin://documents@builtin").unwrap()
+    else {
+        panic!("missing documents fixture")
+    };
+    alt.capability_refs.push("arxiv:metadata-search".into());
+    alt.public
+        .activation_media_types
+        .push("application/pdf".into());
+    let full_text = "arxiv paper read full text";
+    assert!(search(&sources, full_text, false).get("details").is_some());
+    assert!(search(&sources, "extract pdf text", false)
+        .get("details")
+        .is_none());
+    let PluginCatalogEntry::Loaded(alt) = sources.get_mut("plugin://documents@builtin").unwrap()
+    else {
+        unreachable!()
+    };
+    alt.capability_refs.push("arxiv:full-text-read".into());
+    let page = search(&sources, full_text, false);
+    assert!(page.get("details").is_none());
+    assert!(page["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["uri"] == "plugin://documents@builtin"));
+}
+
+#[test]
+fn native_discovery_asks_before_setup_and_does_not_offer_unavailable_tools() {
+    let (_, mut sources, _) = plugin_catalog(&json!({}), &SkillScope::default()).unwrap();
+    let native = NativePlugin::Arxiv;
+    let uri = native.uri();
+    let mut public = sources.remove(uri).unwrap().into_public();
+    let search = |sources: &BTreeMap<String, PluginCatalogEntry>, query, child| {
+        search_catalog("test".into(), sources.clone(), query, 20, 0, child)
+    };
+    for query in [
+        "arXiv",
+        "arxiv_read",
+        "arxiv.search",
+        "arxiv:paper-read",
+        "搜索 arXiv",
+        "native:achbit-arxiv",
+        uri,
+    ] {
+        let page = search(&sources, query, false);
+        let details = &page["details"];
+        assert_eq!(details["setup"]["action"], "install");
+        assert_eq!(details["setup"]["registrationId"], native.registration_id());
+        assert_eq!(details["setup"]["requiresUserConfirmation"], true);
+        let hint = details["recovery"].as_str().unwrap();
+        assert!(hint.contains("Ask the user whether") && hint.contains("Wait for their decision"));
+        assert!(!hint.contains("plugins apply"));
+        assert!(page["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["uri"] != uri));
+        assert!(search(&sources, query, true).get("details").is_none());
+    }
+    for query in [
+        "arxiv fake",
+        "plugin://arxiv@local",
+        "arxiv.org.example",
+        "",
+    ] {
+        assert!(search(&sources, query, false).get("details").is_none());
+    }
+    public.enabled = false;
+    public.available = false;
+    public.error = None;
+    sources.insert(uri.into(), PluginCatalogEntry::Unavailable(public));
+    assert_eq!(
+        search(&sources, "arxiv", false)["details"]["setup"]["action"],
+        "enable"
+    );
+    // A provider must advertise an actual capability, not merely mention a term.
+    let PluginCatalogEntry::Loaded(alt) = sources.get_mut("plugin://documents@builtin").unwrap()
+    else {
+        panic!("missing documents fixture")
+    };
+    alt.capability_refs.push("arxiv:paper-read".into());
+    for query in [
+        "arxiv.search",
+        "arxiv_search",
+        "arxiv:metadata-search",
+        "arxiv 全文",
+    ] {
+        assert_eq!(
+            search(&sources, query, false)["details"]["setup"]["action"],
+            "enable"
+        );
+    }
+    assert_eq!(search(&sources, uri, false)["plugins"], json!([]));
+    assert!(search(&sources, "arxiv.read", false)["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["uri"] == "plugin://documents@builtin"));
+    let found = search(&sources, "arxiv:paper-read", false);
+    assert!(found.get("details").is_none());
+    assert!(found["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["uri"] == "plugin://documents@builtin"));
 }

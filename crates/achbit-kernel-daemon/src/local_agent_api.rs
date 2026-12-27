@@ -720,8 +720,11 @@ pub(crate) async fn local_agent_run_runtime_prepare(
     let runtime = state.local_agent.clone();
     let gui = state.gui.clone();
     let service = Arc::new(state.session_service.clone());
-    match tokio::task::spawn_blocking(move || runtime.prepare_run_runtime(&gui, service, body))
-        .await
+    let host = state.execution.plugin_host(gui.clone());
+    match tokio::task::spawn_blocking(move || {
+        runtime.prepare_with_host(&gui, service, body, Some(host))
+    })
+    .await
     {
         Ok(Ok(prepared)) => ApiResponse::ok(prepared),
         Ok(Err(error)) => ApiResponse::error(error.code, error.message),

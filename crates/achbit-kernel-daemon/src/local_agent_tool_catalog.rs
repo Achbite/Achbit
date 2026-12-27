@@ -1,5 +1,5 @@
 use crate::local_agent_mcp::{McpRuntime, McpTool, McpToolEffectScope};
-use crate::local_agent_product_tools::ProductTools;
+use crate::local_agent_product_tools::{is_setup, ProductTools};
 use crate::local_agent_recipe::ToolSelection;
 use achbit_first_party_tools::documents::{self, DocumentContext, DocumentInput};
 use achbit_kernel_runtime::executors::{
@@ -226,8 +226,16 @@ impl ToolProvider for ProductToolProvider {
                     name: name.into(),
                     description,
                     input_schema,
-                    effect_class: Some(ToolEffectClass::Read),
-                    effect_scope: CatalogEffectScope::LocalRead,
+                    effect_class: Some(if is_setup(name) {
+                        ToolEffectClass::Mutation
+                    } else {
+                        ToolEffectClass::Read
+                    }),
+                    effect_scope: if is_setup(name) {
+                        CatalogEffectScope::External
+                    } else {
+                        CatalogEffectScope::LocalRead
+                    },
                     availability: ToolAvailability::Callable,
                     availability_reason: None,
                     runtime_status: None,
@@ -835,7 +843,15 @@ impl ToolCatalogSnapshot {
         }
 
         if let Some(names) = &selection.kernel {
-            if let Some(name) = names.iter().find(|name| !contributions.contains_key(*name)) {
+            // A recipe allows setup while targets exist. Once the last target
+            // changes, rebuilding the view must not require the spent action.
+            let conditional_setup = matches!(
+                contributions.get("plugin.search").map(|tool| &tool.binding),
+                Some(ToolExecutorBinding::Product(product)) if product.supports_plugin_setup()
+            );
+            if let Some(name) = names.iter().find(|name| {
+                !contributions.contains_key(*name) && !(conditional_setup && is_setup(name))
+            }) {
                 return Err(rollback_installation(
                     ToolCatalogError::new(
                         "task_tool_unavailable",
@@ -1260,8 +1276,21 @@ impl PreparedCatalogBinding {
             ToolExecutorBinding::Document { .. } => documents::prepare(raw_arguments)
                 .map(PreparedToolInput::Document)
                 .map_err(|error| ToolCatalogError::new(error.code, error.message)),
-            ToolExecutorBinding::Product(_) => {
-                let targets = if let Some(target) = self.logical_target() {
+            ToolExecutorBinding::Product(product) => {
+                let targets = if is_setup(self.tool_name()) {
+                    vec![product
+                        .setup_target(self.tool_name(), &raw_arguments)
+                        .map_err(|message| ToolCatalogError {
+                            code: "tool_input_invalid",
+                            input_issues: Some(vec![ToolInputIssue::new(
+                                "$",
+                                "pluginSetup",
+                                &message,
+                                None,
+                            )]),
+                            message,
+                        })?]
+                } else if let Some(target) = self.logical_target() {
                     vec![target.to_owned()]
                 } else {
                     product_logical_targets(self.tool_name(), &raw_arguments)?
@@ -1425,7 +1454,11 @@ impl PreparedCatalogBinding {
                     arguments: input, ..
                 },
             ) => {
-                let result = product.call(self.tool_name(), input);
+                let result = if is_setup(self.tool_name()) {
+                    product.apply_setup(self.tool_name(), &input, &context.cancellation)
+                } else {
+                    product.call(self.tool_name(), input)
+                };
                 Ok(match result {
                     Ok(output) => KernelToolExecutionResult {
                         invocation_id: invocation_id.into(),

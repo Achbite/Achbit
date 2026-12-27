@@ -957,8 +957,14 @@ impl PreparedEffect {
             && self.binding.provider_ref() == "tool-provider:first-party:github"
     }
 
+    fn is_plugin_setup(&self) -> bool {
+        self.binding.provider_ref() == "achbit:product"
+            && crate::local_agent_product_tools::is_setup(self.binding.tool_name())
+    }
+
     fn agent_can_review(&self) -> bool {
         !self.is_github_write()
+            && !self.is_plugin_setup()
             && self.file_requests.git_metadata_write.is_empty()
             && self.review_policy().1 == "review"
             && self.command_rule().is_none_or(|rule| rule == "allow")

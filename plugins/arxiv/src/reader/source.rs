@@ -141,10 +141,7 @@ pub(super) fn atom_get(
         .and_then(Value::as_str)
     {
         Some(dir) => PathBuf::from(dir),
-        None => achbit_host_connection::UserDirectories::resolve()
-            .map_err(ioe)?
-            .cache_dir
-            .join("arxiv"),
+        None => crate::default_arxiv_rate_directory()?,
     };
     std::fs::create_dir_all(&root).map_err(ioe)?;
     let mut lock = std::fs::OpenOptions::new()

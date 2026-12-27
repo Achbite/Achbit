@@ -57,6 +57,7 @@ mod local_agent_tool_catalog;
 mod local_agent_tool_prompts;
 #[cfg(target_os = "macos")]
 mod macos_keychain;
+mod managed_plugins;
 mod managed_processes;
 mod model_auth;
 mod model_connections;
@@ -343,7 +344,15 @@ async fn run() {
         }
         return;
     }
-    let host = std::env::var("ACHBIT_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let host = match std::env::var("ACHBIT_HOST") {
+        Ok(value) => achbit_host_connection::loopback_http::parse_loopback_host(&value),
+        Err(std::env::VarError::NotPresent) => Ok(std::net::Ipv4Addr::LOCALHOST.into()),
+        Err(error) => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, error)),
+    }
+    .unwrap_or_else(|error| {
+        eprintln!("host_address_invalid: ACHBIT_HOST: {error}");
+        std::process::exit(1);
+    });
     let port = match std::env::var("ACHBIT_PORT") {
         Ok(value) => achbit_host_connection::loopback_http::parse_port(&value),
         Err(std::env::VarError::NotPresent) => Ok(31245),
@@ -353,13 +362,23 @@ async fn run() {
         eprintln!("host_port_invalid: ACHBIT_PORT: {error}");
         std::process::exit(1);
     });
-    let addr: SocketAddr = format!("{host}:{port}").parse().expect("valid host/port");
-    assert!(
-        addr.ip().is_loopback(),
-        "The local Achbit daemon only listens on loopback"
-    );
+    let addr = SocketAddr::new(host, port);
 
-    let mut gui_state = GuiState::open_in(&user_directories).expect("Open user directories");
+    if let Err(error) = serve_host(user_directories, addr).await {
+        eprintln!("{error}");
+        if error.kind() == std::io::ErrorKind::AddrInUse {
+            std::process::exit(achbit_host_connection::startup::HOST_ADDRESS_IN_USE_EXIT);
+        }
+        std::process::exit(1);
+    }
+}
+
+async fn serve_host(
+    user_directories: achbit_host_connection::UserDirectories,
+    addr: SocketAddr,
+) -> std::io::Result<()> {
+    let mut gui_state = GuiState::open_in(&user_directories)
+        .map_err(|error| std::io::Error::other(format!("Open user directories: {error}")))?;
     achbit_host_connection::startup::timing("kernel.gui_state");
     let model_usage = Arc::new(
         model_usage::UsageStore::open(&gui_state.paths.usage_store_path).expect("Open usage index"),
@@ -368,9 +387,12 @@ async fn run() {
     let session_store_path = gui_state.paths.session_store_path.clone();
     let tool_record_store_path = gui_state.paths.tool_record_store_path.clone();
     let user_settings = gui_state.user_settings.clone();
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .unwrap_or_else(|error| panic!("Could not bind the local Achbit daemon: {error}"));
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("Could not bind the local Achbit daemon at {addr}: {error}"),
+        )
+    })?;
     let addr = listener.local_addr().expect("Read Host listener address");
     achbit_host_connection::startup::timing("kernel.listener");
     configure_host_process_identity(addr).expect("Initialize Host process identity");
@@ -504,7 +526,7 @@ async fn run() {
         achbit_host_connection::startup::timing("kernel.execution_finished");
     });
     achbit_host_connection::startup::timing("kernel.execution_spawned");
-    configure_host_lifetime().expect("Initialize Host lifetime");
+    configure_host_lifetime(&user_directories.data_dir).expect("Initialize Host lifetime");
     let app = routes::build_app(state.clone());
     achbit_host_connection::startup::timing("kernel.routes");
     let lifetime_monitor = tokio::spawn(monitor_host_lifetime(
@@ -543,9 +565,7 @@ async fn run() {
         cleanup_complete,
         "Incomplete cleanup of local Achbit resources"
     );
-    if let Err(error) = result {
-        panic!("Local Achbit daemon failed: {error}");
-    }
+    result.map_err(|error| std::io::Error::other(format!("Local Achbit daemon failed: {error}")))
 }
 
 #[derive(Debug, Clone)]

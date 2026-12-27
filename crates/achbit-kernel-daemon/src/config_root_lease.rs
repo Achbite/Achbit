@@ -10,6 +10,21 @@ pub(crate) struct ConfigRootLease {
 
 impl ConfigRootLease {
     pub(crate) fn acquire(path: &Path) -> Result<Self, String> {
+        Self::acquire_with_timeout(path, Duration::ZERO)
+    }
+
+    pub(crate) fn acquire_for_host(path: &Path) -> Result<Self, String> {
+        if std::env::var(achbit_host_connection::HOST_LIFETIME_ENV).as_deref() == Ok("automatic") {
+            // Older Hosts can close their listener while still draining HTTP
+            // without holding startup admission. Wait only for SQLite ownership,
+            // within the shell's readiness budget, before touching any user data.
+            Self::acquire_with_timeout(path, Duration::from_secs(2))
+        } else {
+            Self::acquire(path)
+        }
+    }
+
+    fn acquire_with_timeout(path: &Path, timeout: Duration) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("create {}: {error}", parent.display()))?;
@@ -17,7 +32,7 @@ impl ConfigRootLease {
         let connection = Connection::open(path)
             .map_err(|error| format!("open config-root lease {}: {error}", path.display()))?;
         connection
-            .busy_timeout(Duration::ZERO)
+            .busy_timeout(timeout)
             .map_err(|error| format!("configure config-root lease {}: {error}", path.display()))?;
         connection
             .execute_batch("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE;")

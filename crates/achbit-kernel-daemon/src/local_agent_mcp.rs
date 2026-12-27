@@ -494,6 +494,9 @@ impl McpRuntime {
     ) -> Result<Self, McpRuntimeError> {
         let mut sources_by_uri = BTreeMap::new();
         for server in servers {
+            if let Some(error) = server.descriptor.error {
+                return Err(error);
+            }
             validate_server(&server.setting)?;
             let uri = server.descriptor.uri.clone();
             if sources_by_uri.insert(uri.clone(), server).is_some() {

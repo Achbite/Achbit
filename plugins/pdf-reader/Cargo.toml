@@ -1,0 +1,19 @@
+[package]
+name = "achbit-plugin-pdf"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.86"
+license = "MIT"
+description = "Achbit PDF Reader, bound to a Kernel-authorized file."
+
+[workspace]
+
+[dependencies]
+pdf-extract = "=0.12.1"
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = "symbols"

@@ -1,9 +1,11 @@
 //! Direct CLI execution, pinned to the prepared contribution and owned by one attempt.
+mod native;
 use crate::local_agent_mcp::{McpRuntimeError, McpToolCallFailure, McpToolCallResult};
 use achbit_host_connection::process::{
     spawn_owned_host_process, terminate_owned_process_tree_checked, OwnedHostProcess,
 };
 use achbit_kernel_runtime::executors::KernelToolExecutionContext;
+pub(crate) use native::{unavailable_code, NativeBinding};
 use serde_json::{json, Value};
 use std::{
     io::{Read, Write},
@@ -31,6 +33,7 @@ impl std::fmt::Display for StopFailure {
 pub(crate) struct CliClient {
     pub command: String,
     pub args: Vec<String>,
+    pub reader: Option<NativeBinding>,
     /// Local single-file bundle bytes are captured at preparation, before authorization waits.
     pub entry: Option<(String, Vec<u8>)>,
 }
@@ -51,12 +54,33 @@ impl CliClient {
             ));
         }
         let mut metadata = metadata.unwrap_or_else(|| json!({}));
-        if let Some(directory) = &context.output_directory {
+        if let Some(directory) = context
+            .output_directory
+            .as_ref()
+            .filter(|_| self.reader.is_none())
+        {
             std::fs::create_dir_all(directory)
                 .map_err(|error| fail("cli_archive_failed", error.to_string()))?;
             metadata["achbit"]["outputDirectory"] = json!(directory);
         }
-        let mut command = Command::new(&self.command);
+        let executable = std::path::Path::new(&self.command);
+        let image = match &self.reader {
+            Some(binding @ NativeBinding::Installed { sha256, .. }) => Some(
+                native::ReaderImage::prepare(executable, sha256)
+                    .map_err(|error| binding.unavailable(error.to_string()))?,
+            ),
+            _ => None,
+        };
+        let mut command = match &image {
+            Some(image) => {
+                let mut command = image.command();
+                if let Some(binding) = &self.reader {
+                    binding.configure_network(&mut command)?;
+                }
+                command
+            }
+            None => Command::new(&self.command),
+        };
         if let Some((filename, bytes)) = &self.entry {
             let archive = context.output_directory.as_ref().ok_or_else(|| {
                 fail(
@@ -76,11 +100,30 @@ impl CliClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(directory) = &context.workspace_root {
-            command.current_dir(directory);
+        if image.is_none() {
+            if let Some(directory) = &context.workspace_root {
+                command.current_dir(directory);
+            }
+        }
+        let launch = self
+            .reader
+            .as_ref()
+            .map(|reader| crate::managed_plugins::launch_guard().map_err(|e| reader.unavailable(e)))
+            .transpose()?;
+        if let Some(reader) = &self.reader {
+            reader
+                .authorize(executable)
+                .map_err(|e| reader.unavailable(e))?;
+            if context.cancellation.is_cancelled() {
+                return Err(fail(
+                    "tool_cancelled",
+                    "Native plugin call cancelled before spawn".into(),
+                ));
+            }
         }
         let child = spawn_owned_host_process(&mut command)
             .map_err(|error| fail("cli_spawn_failed", format!("{}: {error}", self.command)))?;
+        drop(launch);
         let mut owned = OwnedCli {
             process: child,
             cleanup_attempted: false,
@@ -110,6 +153,9 @@ impl CliClient {
             errors,
         });
         let start = Instant::now();
+        // Most CLI readers exit within a few milliseconds. Bound the extra
+        // checks to startup, then keep the existing cancellation cadence.
+        let mut interval = Duration::from_millis(2);
         let status = loop {
             if context.cancellation.is_cancelled() {
                 break Err(fail("tool_cancelled", "CLI call cancelled".into()));
@@ -119,7 +165,10 @@ impl CliClient {
             }
             match owned.process.child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
-                Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                Ok(None) => {
+                    std::thread::sleep(interval);
+                    interval = (interval * 2).min(Duration::from_millis(25));
+                }
                 Err(error) => break Err(fail("cli_wait_failed", error.to_string())),
             }
         };

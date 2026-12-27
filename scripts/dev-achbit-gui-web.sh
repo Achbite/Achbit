@@ -143,10 +143,11 @@ if [ -n "$CONFIG_SOURCE" ]; then
 fi
 
 cd "$ROOT_DIR"
+source "$ROOT_DIR/scripts/build-readers.sh"
 if [ "${ACHBIT_DEV_SKIP_BUILD:-0}" != "1" ]; then
   pnpm --filter @achbit/protocol build
   pnpm --filter @achbit/session-core build
-  cargo build -p achbit-first-party-tools -p achbit-kernel-daemon -p achbit-host-web
+  achbit_build_host cargo build -p achbit-first-party-tools -p achbit-kernel-daemon -p achbit-host-web
 fi
 
 NATIVE="${CARGO_TARGET_DIR:-$ROOT_DIR/target}/debug"

@@ -26,6 +26,26 @@ pub fn timing(stage: &'static str) {
 }
 
 pub const STARTUP_BUDGET: Duration = Duration::from_secs(15);
+/// Only the owned daemon's initial listener bind may report this exit.
+pub const HOST_ADDRESS_IN_USE_EXIT: i32 = 98;
+
+#[derive(Debug)]
+struct BindConflict(io::Error);
+
+impl std::fmt::Display for BindConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Host address already in use: {}", self.0)
+    }
+}
+
+impl std::error::Error for BindConflict {}
+
+/// A transport error, failed cleanup or unclassified child exit must never
+/// authorize changing the endpoint.
+pub fn owned_bind_conflict(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<BindConflict>())
+}
+
 const ATTEMPT_BUDGET: Duration = Duration::from_secs(6);
 // Readiness can arrive within one frame; avoid adding a 75 ms polling step to
 // each owned child. Deadlines, retry conditions and cleanup remain unchanged.
@@ -91,15 +111,17 @@ pub fn start_owned_ready<T>(
         let attempt_deadline = (Instant::now() + ATTEMPT_BUDGET)
             .min(deadline.checked_sub(CLEANUP_RESERVE).unwrap_or(deadline));
         let mut pending_error = None;
+        let mut bind_conflict = false;
         let (error, can_retry) = loop {
             match process.child.try_wait() {
                 Ok(Some(status)) => {
+                    bind_conflict = status.code() == Some(HOST_ADDRESS_IN_USE_EXIT);
                     break (
                         io::Error::other(format!(
                             "owned Host process exited before readiness: {status}"
                         )),
                         false,
-                    )
+                    );
                 }
                 Err(error) => break (error, false),
                 Ok(None) => {}
@@ -124,6 +146,12 @@ pub fn start_owned_ready<T>(
             pause(attempt_deadline);
         };
         let cleanup_error = terminate_owned_process_tree_until(&mut process, deadline).err();
+        if bind_conflict && cleanup_error.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                BindConflict(startup_error(first_error, error, None)),
+            ));
+        }
         if cleanup_error.is_some() || !can_retry || attempt == 1 || remaining(deadline).is_err() {
             return Err(startup_error(first_error, error, cleanup_error));
         }
@@ -297,6 +325,33 @@ mod tests {
             io::ErrorKind::NotFound,
             "missing binary"
         )));
+    }
+
+    #[test]
+    fn only_the_owned_listener_exit_identifies_a_bind_conflict() {
+        for code in [HOST_ADDRESS_IN_USE_EXIT, 101] {
+            let mut command = Command::new("/bin/sh");
+            command.arg("-c").arg(format!("exit {code}"));
+            let error =
+                start_owned_ready::<()>(&mut command, Instant::now() + STARTUP_BUDGET, |_, _| {
+                    Err(io::ErrorKind::ConnectionRefused.into())
+                })
+                .err()
+                .unwrap();
+            assert_eq!(
+                owned_bind_conflict(&error),
+                code == HOST_ADDRESS_IN_USE_EXIT
+            );
+            assert!(error.to_string().contains(&format!("exit status: {code}")));
+        }
+        let probe =
+            start_owned_ready::<()>(&mut command(), Instant::now() + STARTUP_BUDGET, |_, _| {
+                Err(io::ErrorKind::AddrInUse.into())
+            })
+            .err()
+            .unwrap();
+        assert_eq!(probe.kind(), io::ErrorKind::AddrInUse);
+        assert!(!owned_bind_conflict(&probe));
     }
 
     #[test]

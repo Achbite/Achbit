@@ -536,6 +536,7 @@ pub(super) async fn run_chat(
                 );
                 if task && editor.editor.draft.files().next().is_some() {
                     if let Err(e) = terminal_mentions::attach(
+                        language(),
                         client,
                         target,
                         &editor.editor.draft,

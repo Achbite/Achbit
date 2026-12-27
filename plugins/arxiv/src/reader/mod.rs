@@ -106,7 +106,15 @@ fn search_page(response: &crate::HttpResponse, query: &str, start: u64) -> ToolR
 fn read(input: &Value, context: Option<&Value>) -> ToolResult<Value> {
     let object = input_object(
         input,
-        &["id", "view", "section", "page", "offset", "maxBytes"],
+        &[
+            "id",
+            "view",
+            "section",
+            "page",
+            "offset",
+            "htmlRevision",
+            "maxBytes",
+        ],
     )?;
     let id = source::identifier(&required_string(object, "id")?)?;
     let view = optional_string(object, "view")?.unwrap_or_else(|| "metadata".into());
@@ -114,13 +122,13 @@ fn read(input: &Value, context: Option<&Value>) -> ToolResult<Value> {
         return full_text::read(&id, object, context);
     }
     if view != "metadata"
-        || ["section", "page", "offset", "maxBytes"]
+        || ["section", "page", "offset", "htmlRevision", "maxBytes"]
             .iter()
             .any(|key| object.contains_key(*key))
     {
         return Err(ToolError::new(
             "tool_input_invalid",
-            "Section, page, offset and byte limit apply to fullText reads",
+            "Section, page, offset, HTML revision and byte limit apply to fullText reads",
         ));
     }
     let (paper, source_url) = lookup(&id, context)?;

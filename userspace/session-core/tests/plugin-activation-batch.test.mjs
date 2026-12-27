@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
+import { admitSessionEvents } from '../dist/local-agent/admission.js';
 import { buildConversationProviderRequest } from '../dist/local-agent/contextComposer.js';
 import { loopSnapshot } from '../dist/local-agent/loop.js';
 import { consumeProvider } from '../dist/local-agent/loopProvider.js';
@@ -20,11 +21,12 @@ const reasoning = { type: 'reasoning', id: 'reasoning:one', encrypted_content: '
 const nativeItem = call => ({ type: 'function_call', id: `item:${call.callId}`, call_id: call.callId, name: call.name,
   arguments: call.arguments, status: 'completed' });
 
-async function batch(t, label, calls, { surface = 'aggregate', execute, prepareActivation, toolSelection } = {}) {
+async function batch(t, label, calls, { surface = 'aggregate', execute, prepareActivation, toolSelection, extraTools = [], priorCalls } = {}) {
   const journal = new InMemoryCommandJournal(), sessionId = `session:${label}`;
   await createSession(journal, sessionId, [workspaceBinding]);
   const requests = [], executions = [], activations = [];
-  const preparation = fakeRunPreparation({ tools: [search, read], contextWindowTokens: 32_000,
+  const batches = priorCalls ? [priorCalls, calls] : [calls];
+  const preparation = fakeRunPreparation({ tools: [search, read, ...extraTools], contextWindowTokens: 32_000,
     apiSurface: surface === 'responses' ? 'responses' : 'chatCompletions' });
   const port = { ...preparation.port, async prepare(input) {
     if (input.modelActivation) { activations.push(input); await prepareActivation?.(input); }
@@ -41,9 +43,10 @@ async function batch(t, label, calls, { surface = 'aggregate', execute, prepareA
   } };
   const actor = actorWith(journal, sessionId, { async *stream(request) {
     requests.push(request);
-    if (requests.length === 1) {
+    const pending = batches[requests.length - 1];
+    if (pending) {
       if (surface === 'responses') yield providerEvent(request.requestId, 'output.item.completed', { outputIndex: 0, item: reasoning });
-      for (const [index, call] of calls.entries()) yield surface === 'aggregate'
+      for (const [index, call] of pending.entries()) yield surface === 'aggregate'
         ? providerEvent(request.requestId, 'tool.call', call)
         : providerEvent(request.requestId, 'output.item.completed', { outputIndex: index + 1, item: nativeItem(call) });
     } else yield providerEvent(request.requestId, 'text.delta', { text: 'Batch processed.' });
@@ -111,6 +114,78 @@ for (const surface of ['aggregate', 'responses']) {
       }
     });
   }
+}
+
+for (const surface of ['aggregate', 'responses']) for (const retry of [false, true]) {
+  const code = retry ? 'plugin_setup_declined' : 'plugin_setup_duplicate';
+  test(`${surface}: ${code} preserves an independent activation and its exact call identities`, async t => {
+    const registrationId = 'native:fixture';
+    const install = { callId: 'native:first', name: 'plugin_install', arguments: JSON.stringify({ registrationId }) };
+    const repeat = { ...install, callId: 'native:repeat' };
+    const calls = retry ? [activate, repeat] : [install, repeat, activate];
+    const run = await batch(t, `mixed-${surface}-${code}`, calls, {
+      surface, priorCalls: retry ? [install] : undefined,
+      extraTools: [{ ...search, name: 'plugin.install', toolBindingRef: 'binding:install',
+        inputSchema: { type: 'object', properties: { registrationId: { type: 'string', enum: [registrationId] } } } }],
+      execute(request) {
+        const authority = request.nonWorkspaceAuthority;
+        if (!authority) return { schemaVersion: 'achbit.kernel-reply', type: 'tool.execution',
+          requestId: request.requestId, callId: request.callId, status: 'approvalRequired',
+          preview: { summary: 'Install', logicalTargets: [registrationId], effects: ['external'] } };
+        const reply = completedExecutionReply(request, {});
+        reply.status = reply.record.outcome = 'denied';
+        reply.record.preparedEffect.providerRef = 'achbit:product';
+        reply.record.authority = { ...authority, source: 'user' };
+        delete reply.record.output;
+        return reply;
+      },
+    });
+    const state = await waitForProjection(run.actor, s => s.pendingApproval || s.run?.status === 'failed');
+    assert.ok(state.pendingApproval, JSON.stringify(state.terminalError));
+    const { runId, callId, approvalId } = state.pendingApproval;
+    await run.actor.submit({ schemaVersion: 'achbit.command.v3', type: 'approval.respond', sessionId: run.sessionId,
+      commandId: 'command:deny', runId, callId, approvalId, decision: 'deny' });
+    const final = await waitForProjection(run.actor, s => ['completed', 'failed'].includes(s.run?.status)
+      || s.pendingApproval && s.pendingApproval.approvalId !== approvalId);
+    assert.equal(final.run.status, 'completed', JSON.stringify(final.terminalError));
+    assert.equal(run.executions.length, 2);
+    assert.equal(run.activations.length, 1);
+    assert.ok(run.requests.at(-1).tools.some(tool => tool.name === 'inspector_report'));
+    const events = await readEvents(run.journal, run.sessionId);
+    assert.equal(events.filter(e => e.type === 'approval.requested').length, 1);
+    const end = events.findLastIndex(e => e.type === 'provider.turn.settled' && e.payload.orderedCallIds?.length > 0);
+    const receipt = events[end].payload;
+    const inputs = receipt.toolCallInputs ?? receipt.orderedOutputBlocks.filter(block => 'callId' in block);
+    const errors = inputs.filter(call => call.error);
+    assert.deepEqual(errors.map(e => [e.providerCallId, e.error.code]), [[repeat.callId, code]]);
+    assert.equal(events.some(e => e.type === 'session.control.rejected'), false);
+    assert.equal(events.some(e => e.type === 'tool.requested' && e.callId === errors[0].callId), false);
+    assert.deepEqual(inputs.map(e => e.providerCallId), calls.map(c => c.callId));
+    assert.deepEqual(inputs.map(e => e.arguments ?? e.item.arguments), calls.map(c => c.arguments));
+    assert.equal(new Set(inputs.map(e => e.callId)).size, calls.length);
+    const results = run.requests.at(-1).messages.filter(m => m.role === 'tool');
+    assert.deepEqual(results.filter(m => m.providerCallId === repeat.callId).map(m => m.toolOutcome), ['inputRejected']);
+    assert.deepEqual(JSON.parse(results.find(m => m.providerCallId === activate.callId).content).activated, [uri]);
+
+    const ids = receipt.orderedCallIds;
+    assert.deepEqual(ids, inputs.filter(c => !c.error).map(c => c.callId));
+    const start = events.findIndex(e => e.callId === ids[0]);
+    assert.ok(start >= 0 && start < end);
+    const before = loopSnapshot(run.sessionId, events.slice(0, start));
+    const facts = events.slice(start, end + 1);
+    assert.deepEqual(facts.filter(e => e.callId).map(e => [e.callId, e.payload.providerCallId]),
+      calls.filter(c => c !== repeat).map((call, i) => [ids[i], call.callId]));
+    assert.doesNotThrow(() => admitSessionEvents(before, facts));
+    for (const change of [{ arguments: '{}' }, { arguments: '{' }, { arguments: JSON.stringify({ registrationId: 'native:other' }) }, { providerCallId: 'native:other' },
+      { error: { code: 'other', message: 'Unknown error' } }]) {
+      const forged = structuredClone(facts);
+      const payload = forged.at(-1).payload;
+      const target = (payload.toolCallInputs ?? payload.orderedOutputBlocks).find(c => c.providerCallId === repeat.callId);
+      if (target.item && change.arguments) target.item.arguments = change.arguments;
+      else Object.assign(target, change);
+      assert.throws(() => admitSessionEvents(before, forged), /plugin_activation_batch_invalid/);
+    }
+  });
 }
 
 test('both reads start, B completes while A is held, then the activation prepares; the model sees A before B', async t => {
@@ -275,3 +350,16 @@ for (const outcome of ['published', 'indeterminate']) {
     }
   });
 }
+
+test('a missing setup target cannot invalidate a sibling enable and an independent activation', async t => {
+  const bad = { callId: 'native:bad', name: 'plugin_enable', arguments: '{}' };
+  const good = { ...bad, callId: 'native:good', arguments: JSON.stringify({ registrationId: 'native:second' }) };
+  const run = await batch(t, 'missing-target', [bad, good, activate], {
+    extraTools: [{ ...search, name: 'plugin.enable', toolBindingRef: 'binding:enable' }],
+  });
+  const { results } = await finish(run);
+  assert.deepEqual(run.executions.map(e => e.input), [{}, { registrationId: 'native:second' }]);
+  assert.equal(run.activations.length, 1);
+  assert.equal(results.find(m => m.providerCallId === good.callId).toolOutcome, 'completed');
+  assert.deepEqual(JSON.parse(results.find(m => m.providerCallId === activate.callId).content).activated, [uri]);
+});

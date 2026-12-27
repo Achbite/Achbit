@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BRIDGE = ROOT / '.build-cache' / 'macos-build-bridge'
 WORKER = BRIDGE / 'worker.json'
 PACKAGER = ROOT / 'scripts' / 'package-macos.sh'
+READER_FLAGS = ('ACHBIT_BUNDLED_PDF', 'ACHBIT_BUNDLED_ARXIV')
 
 
 def write_json(path, value):
@@ -47,6 +48,8 @@ def request_host(operation, shared=None, output=None, timeout=3600):
     directory = Path(tempfile.mkdtemp(prefix='request-', dir=BRIDGE))
     request = {'workerId': worker['workerId'], 'operation': operation,
                'buildKind': os.environ.get('ACHBIT_BUILD_KIND', 'normal')}
+    if operation in ('runtime', 'package'):
+        request['omitReaders'] = [name for name in READER_FLAGS if os.environ.get(name) == '0']
     if 'ACHBIT_BUILD_VERSION' in os.environ:
         request['buildVersion'] = os.environ['ACHBIT_BUILD_VERSION']
     # Forward the public identity selector explicitly; credentials stay in the host keychain.
@@ -219,6 +222,12 @@ def serve_requests(container_id):
                         arguments = ['bash', str(PACKAGER)]
                         environment = os.environ.copy()
                         environment['ACHBIT_BUILD_KIND'] = request.get('buildKind', 'normal')
+                        # Use the requesting build's selection, never a stale worker default.
+                        for name in READER_FLAGS:
+                            if name in request.get('omitReaders', []):
+                                environment[name] = '0'
+                            else:
+                                environment.pop(name, None)
                         if request.get('buildVersion'):
                             environment['ACHBIT_BUILD_VERSION'] = request['buildVersion']
                         else:

@@ -1,0 +1,42 @@
+[
+  {
+    "uri": "plugin://pdf@first-party",
+    "queries": ["pdf", "pdf.read", "pdf reader", "read pdf", "pdf read", "阅读 pdf", "读取 pdf", "pdf 阅读", "pdf 读取", "pdf 阅读器"],
+    "qualifiedQueries": [
+      { "query": "pdf", "required": ["pdf"], "optional": ["read", "reader", "extract", "text", "page", "pages", "阅读", "读取", "提取", "文本"] }
+    ],
+    "capabilities": ["pdf:paged-text-read"],
+    "reader": { "mediaType": "application/pdf", "operation": "pdf.read", "query": "pdf", "format": "PDF" }
+  },
+  {
+    "uri": "plugin://arxiv@first-party",
+    "queries": ["arxiv"],
+    "reader": { "operation": "arxiv.read", "query": "arxiv.read", "format": "arXiv" },
+    "qualifiedQueries": [
+      { "query": "arxiv.read", "required": ["arxiv"], "optional": ["read", "reader", "fetch", "paper", "papers", "阅读", "读取", "论文"] },
+      { "query": "arxiv full text", "required": ["arxiv", "full", "text"], "optional": ["read", "reader", "fetch", "paper", "papers", "extract"] },
+      { "query": "arxiv 全文", "required": ["arxiv", "全文"], "optional": ["阅读", "读取", "论文", "提取"] }
+    ],
+    "operations": {
+      "arxiv:metadata-search": ["arxiv.search", "search arxiv", "arxiv search", "搜索 arxiv", "arxiv 搜索"],
+      "arxiv:paper-read": ["arxiv.read", "read arxiv", "arxiv read", "arxiv paper", "arxiv papers", "arxiv 论文", "读取 arxiv", "arxiv 阅读"],
+      "arxiv:full-text-read": ["arxiv full text", "arxiv 全文"]
+    },
+    "capabilities": ["arxiv:metadata-search", "arxiv:paper-read", "arxiv:full-text-read"],
+    "links": {
+      "protocols": ["https:", "http:"],
+      "hosts": ["arxiv.org", "www.arxiv.org", "export.arxiv.org"],
+      "path": "^/(?:abs|pdf|html)/(?:\\d{4}\\.\\d{4,5}|[a-zA-Z][a-zA-Z.-]*/\\d{7})(?:v[1-9]\\d*)?(?:\\.pdf)?$"
+    }
+  },
+  {
+    "uri": "plugin://github@first-party",
+    "queries": [],
+    "capabilities": [],
+    "links": {
+      "protocols": ["https:"],
+      "hosts": ["github.com", "www.github.com"],
+      "path": "^/[\\w.-]+/[\\w.-]+(?:/(?:issues/[1-9]\\d*|pull/[1-9]\\d*(?:/(?:files|commits))?))?$"
+    }
+  }
+]

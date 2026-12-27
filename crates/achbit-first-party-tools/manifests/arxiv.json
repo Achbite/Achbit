@@ -135,6 +135,12 @@
             "minimum": 0,
             "description": "UTF-8 byte position from a continuation."
           },
+          "htmlRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "Copy only from next when continuing older cached HTML. On arxiv_cursor_stale, restart the section at offset zero without this field."
+          },
           "maxBytes": {
             "type": "integer",
             "minimum": 1024,

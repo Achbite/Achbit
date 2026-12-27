@@ -639,16 +639,11 @@ pub(super) fn validate_required_filesystem_plugins(
         {
             continue;
         }
-        let required_uri =
-            crate::local_agent_plugins::plugin_uri_for_activation_media_type(settings, media_type)
-                .map_err(|message| ("plugin_catalog_unavailable", message))?;
-        if media_type == "application/pdf" && required_uri.is_none() {
-            return Err((
-                "plugin_selection_unavailable",
-                "PDF references require an available plugin declaring application/pdf activation."
-                    .to_string(),
-            ));
-        }
+        let required_uri = crate::local_agent_plugins::plugin_uri_for_activation_media_type(
+            settings,
+            media_type,
+            &selected_uris,
+        )?;
         if let Some(uri) = required_uri {
             if !selected_uris.contains(uri.as_str()) {
                 return Err((

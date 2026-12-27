@@ -89,7 +89,7 @@ pub(crate) async fn commit_host_shutdown(
     cancel_active_runs: bool,
     update_guard: Option<OwnedRwLockWriteGuard<()>>,
 ) -> Result<Value, String> {
-    let cleanup_complete = if crate::host_lifecycle::begin_host_shutdown() {
+    let cleanup_complete = if crate::host_lifecycle::begin_shutdown(true)? {
         let cleanup = finish_host_shutdown(host, cancel_active_runs);
         tokio::spawn(async move {
             let complete = cleanup.await;

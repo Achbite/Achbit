@@ -1,8 +1,11 @@
 //! Resolve configured, built-in and first-party registrations before run selection.
 use super::{McpPluginDescriptor, McpRuntimeError, RemoteToolDefinition};
+use crate::local_agent_cli::{unavailable_code, NativeBinding};
 use crate::local_agent_first_party_plugins::{
     self, FirstPartyPluginDescriptor, FirstPartyToolDescriptor,
 };
+use crate::managed_plugins::{selection, Selection};
+use achbit_host_connection::plugin_artifact::NativePlugin;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -24,7 +27,10 @@ pub(super) enum McpServerContract {
         tools: Vec<RemoteToolDefinition>,
         args: Vec<String>,
     },
-    FirstParty(Vec<FirstPartyToolDescriptor>),
+    FirstParty {
+        tools: Vec<FirstPartyToolDescriptor>,
+        reader: Option<NativeBinding>,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -61,20 +67,32 @@ pub(crate) fn available_server_sources(
             "First-party provider path is not UTF-8.",
         )
     })?;
+    let disabled: Vec<String> = serde_json::from_str(
+        settings
+            .get("plugins.disabled")
+            .and_then(Value::as_str)
+            .unwrap_or("[]"),
+    )
+    .map_err(|error| McpRuntimeError::new("plugin_config_invalid", error.to_string()))?;
     for descriptor in local_agent_first_party_plugins::descriptors()
         .map_err(|message| McpRuntimeError::new("first_party_manifest_invalid", message))?
     {
-        let mut source = first_party_server_source(descriptor, provider_binary);
-        let disabled: Vec<String> = serde_json::from_str(
-            settings
-                .get("plugins.disabled")
-                .and_then(Value::as_str)
-                .unwrap_or("[]"),
-        )
-        .map_err(|error| McpRuntimeError::new("plugin_config_invalid", error.to_string()))?;
-        source.setting.enabled = !disabled.contains(&source.descriptor.uri);
-        source.descriptor.enabled = source.setting.enabled;
-        sources.push(source);
+        let plugin = NativePlugin::from_uri(&descriptor.uri);
+        let reader = plugin.map(|kind| (kind, selection(kind)));
+        if let Some(mut source) = first_party_server_source(descriptor, provider_binary, reader) {
+            let mut configured = !disabled.contains(&source.descriptor.uri);
+            // An adjacent Host sharing the config may have changed this preference.
+            if let Some(plugin) = plugin.filter(|_| !cfg!(test)) {
+                configured = crate::managed_plugins::enabled(plugin).unwrap_or_else(|message| {
+                    source.descriptor.error =
+                        Some(McpRuntimeError::new(unavailable_code(plugin), message));
+                    false
+                });
+            }
+            source.setting.enabled = configured;
+            source.descriptor.enabled = configured;
+            sources.push(source);
+        }
     }
     let local: Vec<LocalPluginSource> = serde_json::from_str(
         settings
@@ -214,7 +232,8 @@ pub(super) fn chrome_devtools_source_at(
 fn first_party_server_source(
     plugin: FirstPartyPluginDescriptor,
     provider_binary: &str,
-) -> McpServerSource {
+    reader: Option<(NativePlugin, Result<Selection, String>)>,
+) -> Option<McpServerSource> {
     let FirstPartyPluginDescriptor {
         id,
         uri,
@@ -243,13 +262,55 @@ fn first_party_server_source(
             })
         })
         .collect::<Vec<_>>();
+    // The host owns the tool schema and effect. Only the process
+    // and its immutable identity are provided by the installed native release.
+    let mut command = provider_binary.to_owned();
+    let mut args = format!("--plugin {id} --call");
+    let mut error = None;
+    let binding = match reader {
+        None => None,
+        Some((_, Ok(Selection::Removed))) => return None,
+        Some((plugin, Ok(Selection::Bundled { generation }))) => {
+            Some(NativeBinding::Bundled { plugin, generation })
+        }
+        Some((
+            plugin,
+            Ok(Selection::Installed {
+                executable,
+                lease,
+                sha256,
+                generation,
+            }),
+        )) => {
+            args = "--call".into();
+            match executable.into_os_string().into_string() {
+                Ok(path) => command = path,
+                Err(_) => {
+                    error = Some(McpRuntimeError::new(
+                        unavailable_code(plugin),
+                        "Reader path is not UTF-8.",
+                    ))
+                }
+            }
+            Some(NativeBinding::Installed {
+                plugin,
+                sha256,
+                generation,
+                _lease: lease,
+            })
+        }
+        Some((plugin, Err(message))) => {
+            error = Some(McpRuntimeError::new(unavailable_code(plugin), message));
+            None
+        }
+    };
     let descriptor = McpPluginDescriptor {
         management: json!({"key":"plugins.disabled","id":uri}),
         uri: uri.clone(),
         name: display_name.clone(),
         short_description,
         activation_media_types,
-        implementation: json!({"manifest": implementation, "command": provider_binary}),
+        implementation: json!({"manifest": implementation, "command": command, "reader": binding}),
         content: Arc::from([]),
         provider_ref,
         capability_refs,
@@ -261,22 +322,25 @@ fn first_party_server_source(
             "contributions": prompt_contributions,
         })),
         enabled: true,
-        error: None,
+        error,
     };
-    McpServerSource {
+    Some(McpServerSource {
         setting: McpServerSetting {
             id: format!("first-party.{id}"),
             name: display_name,
             description: descriptor.short_description.clone(),
             transport: "cli".to_string(),
-            command: provider_binary.to_string(),
-            args: format!("--plugin {id} --call"),
+            command,
+            args,
             enabled: true,
         },
         descriptor,
-        contract: McpServerContract::FirstParty(tools),
+        contract: McpServerContract::FirstParty {
+            tools,
+            reader: binding,
+        },
         cli_entry: None,
-    }
+    })
 }
 
 /// The URI depends only on the registration's exact ID. Historical URI authorities
@@ -518,4 +582,88 @@ fn default_transport() -> String {
 
 const fn enabled_by_default() -> bool {
     true
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use crate::local_agent_mcp::{McpRuntime, McpToolEffectScope, ToolClient};
+
+    #[test]
+    fn replacement_keeps_the_host_contract_and_old_requests_remain_bound() {
+        let pdf = local_agent_first_party_plugins::descriptors()
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == "pdf")
+            .unwrap();
+        let build = |choice| {
+            first_party_server_source(
+                pdf.clone(),
+                "compat-provider",
+                Some((NativePlugin::Pdf, choice)),
+            )
+        };
+        let installed = |version: &str, generation| {
+            build(Ok(Selection::Installed {
+                executable: format!("reader-{version}").into(),
+                lease: crate::managed_plugins::ReaderLease::acquire(
+                    format!("test-{version}").into(),
+                )
+                .unwrap(),
+                sha256: version.into(),
+                generation,
+            }))
+            .unwrap()
+        };
+        let bundled = build(Ok(Selection::Bundled { generation: 0 })).unwrap();
+        let v1 = installed("one", 0);
+        let v2 = installed("two", 0);
+        assert_eq!(bundled.setting.args, "--plugin pdf --call");
+        assert_eq!(v1.setting.args, "--call");
+        assert_eq!(bundled.descriptor.uri, v1.descriptor.uri);
+        assert_eq!(
+            bundled.descriptor.capability_refs,
+            v1.descriptor.capability_refs
+        );
+        assert_ne!(v1.descriptor.implementation, v2.descriptor.implementation);
+        assert_ne!(
+            v1.descriptor.implementation,
+            installed("one", 1).descriptor.implementation
+        );
+        let selected = |id: &str| BTreeMap::from([(pdf.uri.clone(), id.to_owned())]);
+        let old =
+            McpRuntime::from_selected_sources(&[v1], &selected("instance:one"), None).unwrap();
+        let new = old
+            .extend_selected_sources(&[v2], &selected("instance:two"))
+            .unwrap();
+        for (view, version) in [(&old, "one"), (&new, "two")] {
+            let tool = view.tools().next().unwrap();
+            assert_eq!(tool.public_name, "pdf.read");
+            assert_eq!(tool.plugin_uri, "plugin://pdf@first-party");
+            assert!(matches!(
+                tool.effect_scope,
+                McpToolEffectScope::WorkspaceRead
+            ));
+            assert_eq!(
+                tool.logical_targets(&json!({"path":"paper.pdf"})).unwrap(),
+                ["paper.pdf"]
+            );
+            let ToolClient::Cli(cli) = &tool.instance.client else {
+                panic!("PDF reader must be a CLI")
+            };
+            assert_eq!(cli.command, format!("reader-{version}"));
+            assert!(
+                matches!(&cli.reader,Some(NativeBinding::Installed {sha256,..}) if sha256==version)
+            );
+        }
+        assert!(build(Ok(Selection::Removed)).is_none());
+        let broken = build(Err("missing receipt".to_owned())).unwrap();
+        let Err(error) =
+            McpRuntime::from_selected_sources(&[broken], &selected("instance:broken"), None)
+        else {
+            panic!("A damaged installation must not start the bundled provider")
+        };
+        assert_eq!(error.code, "pdf_reader_unavailable");
+        assert_eq!(error.message, "missing receipt");
+    }
 }

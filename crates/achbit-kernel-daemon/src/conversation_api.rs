@@ -233,6 +233,7 @@ pub(crate) async fn conversation_skill_settings_get(
 
 pub(crate) async fn conversation_plugin_catalog_get(
     ReadyState(state): ReadyState,
+    axum::extract::Query(options): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Json<ApiResponse> {
     let settings = state
         .gui
@@ -241,7 +242,16 @@ pub(crate) async fn conversation_plugin_catalog_get(
         .user_settings
         .clone();
     match crate::local_agent_plugins::plugin_catalog_projection(&settings) {
-        Ok(catalog) => ApiResponse::ok(catalog),
+        Ok(mut catalog) => {
+            if options.get("setupHints").map(String::as_str) == Some("1") {
+                catalog["setupMediaTypes"] =
+                    json!(crate::local_agent_plugins::setup_media_types(&catalog));
+            }
+            if options.get("mediaChoices").map(String::as_str) != Some("1") {
+                crate::local_agent_plugins::project_legacy_media_types(&mut catalog);
+            }
+            ApiResponse::ok(catalog)
+        }
         Err(error) => ApiResponse::error("plugin_catalog_unavailable", error),
     }
 }

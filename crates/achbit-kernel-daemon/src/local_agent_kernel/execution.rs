@@ -211,6 +211,34 @@ impl LocalAgentKernel {
                                 None,
                             )
                         }
+                        (Some(ActivePhase::Executing), Some(Ok(result)))
+                            if prepared.is_plugin_setup()
+                                && result.output["status"] == "cancelled" =>
+                        {
+                            tool_record(
+                                &request,
+                                &prepared,
+                                authority,
+                                &started_at,
+                                &completed_at,
+                                "cancelled",
+                                Some(result.output),
+                                None,
+                            )
+                        }
+                        (Some(ActivePhase::Executing), Some(Ok(result)))
+                            if prepared.is_plugin_setup()
+                                && result.output["status"] == "succeeded" =>
+                        {
+                            tool_record_from_execution_result(
+                                &request,
+                                &prepared,
+                                authority,
+                                &started_at,
+                                &completed_at,
+                                result,
+                            )
+                        }
                         (Some(ActivePhase::Executing), result) => {
                             let output = result
                                 .as_ref()

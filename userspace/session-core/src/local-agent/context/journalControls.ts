@@ -197,7 +197,7 @@ export function appendSessionUpdate(
     const view = prepared.payload.toolView;
     const activatedTools = view.tools.filter(tool => tool.pluginUri && event.payload.pluginUris.includes(tool.pluginUri));
     const skillEntries = mountedSkillEntries(view.selectedPlugins.plugins.filter(plugin => event.payload.pluginUris.includes(plugin.uri)),
-      view.tools, replay.reader?.tool.name);
+      view.tools, replay.reader?.tool?.name);
     const guidance = resourceGuidance.get(`plugin-activation:${event.callId}`);
 
     // Previously a standalone success registered the call before its Provider turn settled.

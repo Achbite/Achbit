@@ -1,8 +1,33 @@
 //! Bounded HTTP exchange for synchronous Host startup and shutdown requests.
 use serde::de::DeserializeOwned;
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
+
+/// Keep the same numeric address for binding, probing and authenticating.
+/// Never use DNS to decide whether a Host endpoint is local.
+pub fn parse_loopback_host(host: &str) -> io::Result<IpAddr> {
+    if host.eq_ignore_ascii_case("localhost") {
+        return Ok(Ipv4Addr::LOCALHOST.into());
+    }
+    let ip = match host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        Some(literal) => literal.parse::<Ipv6Addr>().map(IpAddr::V6),
+        None => host.parse::<IpAddr>(),
+    }
+    .map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Invalid Host address {host:?}: {error}"),
+        )
+    })?;
+    if !ip.is_loopback() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Host address {ip} must be loopback"),
+        ));
+    }
+    Ok(ip)
+}
 
 pub fn parse_port(value: &str) -> io::Result<u16> {
     value.parse::<u16>().map_err(|error| {
@@ -157,6 +182,32 @@ pub fn request_connected_json_until<T: DeserializeOwned>(
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn host_literals_are_loopback_without_dns() {
+        for host in ["localhost", "LOCALHOST", "127.0.0.1"] {
+            assert_eq!(parse_loopback_host(host).unwrap(), Ipv4Addr::LOCALHOST);
+        }
+        for host in ["::1", "[::1]", "0:0:0:0:0:0:0:1"] {
+            assert_eq!(parse_loopback_host(host).unwrap(), Ipv6Addr::LOCALHOST);
+        }
+        for host in [
+            "0.0.0.0",
+            "::",
+            "[::]",
+            "[::1]evil",
+            "192.0.2.1",
+            "::ffff:192.0.2.1",
+            "localhost.example",
+            "localhost:80",
+            "[127.0.0.1]",
+        ] {
+            assert_eq!(
+                parse_loopback_host(host).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+    }
 
     #[test]
     fn startup_http_deadline_bounds_a_trickling_response() {

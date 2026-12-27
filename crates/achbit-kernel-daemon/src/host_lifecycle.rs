@@ -9,6 +9,7 @@ use std::sync::{Mutex, OnceLock};
 
 #[derive(Default)]
 struct Lifetime {
+    data_root: PathBuf,
     persistent: bool,
     // Desktop residency survives a window, but unlike start-host does not veto GUI updates.
     desktop_resident: bool,
@@ -58,7 +59,7 @@ impl Lifetime {
 
 static LIFETIME: OnceLock<Mutex<Lifetime>> = OnceLock::new();
 
-pub(crate) fn configure_host_lifetime() -> Result<(), String> {
+pub(crate) fn configure_host_lifetime(data_root: &Path) -> Result<(), String> {
     let mode = std::env::var(achbit_host_connection::HOST_LIFETIME_ENV)
         .unwrap_or_else(|_| "persistent".into());
     let persistent = match mode.as_str() {
@@ -68,13 +69,27 @@ pub(crate) fn configure_host_lifetime() -> Result<(), String> {
     };
     LIFETIME
         .set(Mutex::new(Lifetime {
+            data_root: data_root.to_owned(),
             persistent,
             ..Default::default()
         }))
         .map_err(|_| "Host lifetime already configured".into())
 }
 
-struct RegisteredClient;
+pub(crate) struct RegisteredClient;
+
+// A submitted install outlives both its HTTP response and its requesting terminal.
+pub(crate) fn attach_installation() -> Result<RegisteredClient, String> {
+    let mut state = LIFETIME
+        .get()
+        .ok_or("Host is not ready")?
+        .lock()
+        .map_err(|e| e.to_string())?;
+    if !state.attach(false, false) {
+        return Err("Host is shutting down".into());
+    }
+    Ok(RegisteredClient)
+}
 impl Drop for RegisteredClient {
     fn drop(&mut self) {
         LIFETIME
@@ -142,13 +157,33 @@ pub(crate) fn can_prepare_update() -> bool {
 }
 
 pub(crate) fn begin_host_shutdown() -> bool {
+    begin_shutdown(false).expect("unconditional shutdown")
+}
+
+// Check installation admission under the very lock used by attach_installation.
+// A disconnected caller may still have an accepted job on a worker thread.
+pub(crate) fn begin_shutdown(respect_installs: bool) -> Result<bool, String> {
     let Some(lifetime) = LIFETIME.get() else {
-        return false;
+        return Ok(false);
     };
     let mut lifetime = lifetime.lock().expect("Host lifetime lock");
-    let started = !lifetime.stopping;
+    if lifetime.stopping {
+        return Ok(false);
+    }
+    if respect_installs && crate::managed_plugins::busy() {
+        return Err(
+            "A plugin operation is still active. Wait for it to finish or cancel it.".into(),
+        );
+    }
+    // Keep new shells out until the listener, publication and owner lease are
+    // all gone. Desktop startup rollback may itself hold admission while it
+    // waits for our receipt, so an explicit quit must never wait on this lock.
+    match HostStartGuard::try_acquire(&lifetime.data_root) {
+        Ok(guard) => lifetime._shutdown_start_guard = guard,
+        Err(error) => eprintln!("host_shutdown_start_guard_failed: {error}"),
+    }
     lifetime.stopping = true;
-    started
+    Ok(true)
 }
 
 async fn observe_host_lifetime(state: &HostState, data_root: &Path) -> Result<(), String> {

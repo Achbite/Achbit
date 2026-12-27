@@ -1,9 +1,46 @@
 //! A decision is bound to the operation the human actually inspected, not its displayed ordinal.
 use crate::i18n::Language;
+use achbit_host_connection::plugin_artifact::NativePlugin;
 use achbit_kernel_client::{
     approval_response_command, ApprovalProjection, EffectPreview, HttpKernelClient,
     SessionProjection, AUTHORIZATION_OPTIONS,
 };
+
+/// Keep the Kernel target, argument and human-readable action in agreement.
+/// Custom warnings and broader grants always keep their original summary.
+pub(crate) fn plugin_setup_summary(l: Language, preview: &EffectPreview) -> Option<String> {
+    let op = preview.operation.as_ref()?;
+    let (prefix, key) = match op.tool_name.as_str() {
+        "plugin.install" => ("official-market:", "agent.approval.installPlugin"),
+        "plugin.enable" => ("official-plugin:", "agent.approval.enablePlugin"),
+        _ => return None,
+    };
+    let id = op.arguments.get("registrationId")?.as_str()?;
+    let plugin = NativePlugin::from_registration(id)?;
+    let [target] = preview.logical_targets.as_slice() else {
+        return None;
+    };
+    if target.strip_prefix(prefix) != Some(id)
+        || op.arguments.len() != 1
+        || op.execution_scope.is_some()
+        || preview.effects != ["external"]
+        || preview.authorization_scope.is_some()
+        || preview.authorization_context.is_some()
+        || preview
+            .authorization_scopes
+            .as_deref()
+            .is_some_and(|v| !v.is_empty())
+        || preview.summary
+            != Language::EnUs.format(
+                "agent.approval.runTarget",
+                &[op.tool_name.clone(), target.clone()],
+            )
+    {
+        return None;
+    }
+    let name = l.text(&format!("plugins.builtin.{}.name", plugin.slug()));
+    Some(l.format(key, &[name.to_owned()]))
+}
 
 /// Old Hosts embedded login instructions in their summary. Leave that text and
 /// custom warnings intact and add guidance only to a plain operation summary.
@@ -124,6 +161,8 @@ impl ApprovalMenu {
         }
         let t = &self.items[self.request];
         let a = &t.approval;
+        let summary =
+            plugin_setup_summary(l, &a.preview).unwrap_or_else(|| a.preview.summary.clone());
         let mut rows = vec![
             format!(
                 "{} {}/{} · {}",
@@ -132,9 +171,9 @@ impl ApprovalMenu {
                 self.items.len(),
                 t.session
             ),
-            a.preview.summary.lines().next().unwrap_or("").to_owned(),
+            summary.lines().next().unwrap_or("").to_owned(),
         ];
-        let mut details = vec![a.preview.summary.clone()];
+        let mut details = vec![summary];
         if let Some(hint) = github_connection_hint(l, &a.preview) {
             details.push(hint.to_owned());
         }
@@ -269,4 +308,46 @@ fn advertised(p: &SessionProjection, sid: &str, a: &ApprovalProjection) -> bool 
                 .as_ref()
                 .is_some_and(|v| v.call_id == a.call_id && v.approval_id == a.approval_id)
     })
+}
+
+#[test]
+fn plugin_setup_displays_only_the_bound_single_action_and_keeps_warnings() {
+    for (tool, target, name, action, chinese) in [
+        (
+            "plugin.install",
+            "official-market:native:achbit-pdf",
+            "PDF Reader",
+            "Download",
+            "下载",
+        ),
+        (
+            "plugin.enable",
+            "official-plugin:native:achbit-arxiv",
+            "arXiv",
+            "Enable",
+            "启用",
+        ),
+    ] {
+        let mut preview: EffectPreview = serde_json::from_value(serde_json::json!({
+            "summary": format!("Run {tool}: {target}"),
+            "logicalTargets": [target], "effects": ["external"],
+            "operation": {"toolName":tool,"arguments":{"registrationId":target.split_once(':').unwrap().1}}
+        })).unwrap();
+        let text = plugin_setup_summary(Language::EnUs, &preview).unwrap();
+        assert!(text.contains(action) && text.contains(name));
+        assert!(plugin_setup_summary(Language::ZhCn, &preview)
+            .unwrap()
+            .contains(chinese));
+        preview.authorization_scopes = Some(vec!["runCommand".to_owned()]);
+        assert!(plugin_setup_summary(Language::EnUs, &preview).is_none());
+        preview.authorization_scopes = None;
+        preview.summary = "custom warning".to_owned();
+        assert!(plugin_setup_summary(Language::EnUs, &preview).is_none());
+        preview.summary = format!("Run {tool}: {target}");
+        preview.operation.as_mut().unwrap().arguments.insert(
+            "registrationId".to_owned(),
+            serde_json::json!("native:other"),
+        );
+        assert!(plugin_setup_summary(Language::EnUs, &preview).is_none());
+    }
 }

@@ -485,7 +485,8 @@ class CodeCompilationTests(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory(prefix='achbit-code-build-')
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
-        for name in ('build.sh', 'scripts/source-identity.sh', 'scripts/dev-language.sh', 'scripts/build-platforms.sh'):
+        for name in ('build.sh', 'scripts/source-identity.sh', 'scripts/dev-language.sh',
+                     'scripts/build-readers.sh', 'scripts/build-platforms.sh'):
             destination = self.root / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, destination)
@@ -536,6 +537,27 @@ else: sys.exit('Expected workspace compilation: '+str(args))
     def build(self, *arguments):
         return subprocess.run(['bash', str(self.root / 'build.sh'), *arguments],
                               env=self.environment, text=True, capture_output=True, timeout=20)
+
+    def test_code_build_honors_reader_selection_only_for_host(self):
+        for pdf, arxiv, remaining in (
+            ('1', '1', None), ('0', '1', 'arxiv'), ('1', '0', 'pdf'), ('0', '0', None),
+        ):
+            with self.subTest(pdf=pdf, arxiv=arxiv):
+                self.environment.update(ACHBIT_BUNDLED_PDF=pdf, ACHBIT_BUNDLED_ARXIV=arxiv)
+                calls = self.root / 'calls.jsonl'
+                calls.write_text('')
+                result = self.build('--stage', 'code')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                commands = [json.loads(line) for line in calls.read_text().splitlines()]
+                host, gui = [call['args'] for call in commands if call['name'] == 'cargo']
+                expected = ['build', '--release', '--workspace']
+                if '0' in (pdf, arxiv):
+                    expected.append('--no-default-features')
+                if remaining:
+                    expected.extend(['--features', 'achbit-first-party-tools/bundled-' + remaining])
+                self.assertEqual(host, expected)
+                self.assertNotIn('--no-default-features', gui)
+                self.assertNotIn('--features', gui)
 
     def test_explicit_code_compiles_without_touching_packages(self):
         write(self.root, 'bin/macos-arm64/running-product', b'existing macOS')
@@ -1055,6 +1077,7 @@ class NativeMacArgumentsTests(unittest.TestCase):
             (root / 'commands').mkdir()
             (root / 'shared').mkdir()
             shutil.copy2(ROOT / 'scripts/package-macos.sh', root / 'scripts/package-macos.sh')
+            shutil.copy2(ROOT / 'scripts/build-readers.sh', root / 'scripts/build-readers.sh')
             shutil.copy2(ROOT / 'scripts/package-updates.py', root / 'scripts/package-updates.py')
             shutil.copy2(ROOT / 'scripts/version.py', root / 'scripts/version.py')
             write(root, 'Cargo.toml', b'[workspace.package]\nversion = "0.0.0"\n')
@@ -1246,7 +1269,8 @@ class BridgeCleanupTests(unittest.TestCase):
             with patch.object(bridge, 'ROOT', root), patch.object(bridge, 'BRIDGE', channel), \
                     patch.object(bridge, 'WORKER', worker), \
                     patch.object(bridge, 'write_json', side_effect=accept_request), \
-                    patch.dict(os.environ, {'ACHBIT_BUILD_COMMIT': 'current-source', 'ACHBIT_BUILD_TIME': 'current-time'}):
+                    patch.dict(os.environ, {'ACHBIT_BUILD_COMMIT': 'current-source', 'ACHBIT_BUILD_TIME': 'current-time',
+                                            'ACHBIT_BUNDLED_ARXIV': '0', 'ACHBIT_BUNDLED_PDF': '1'}):
                 self.assertEqual(bridge.request_host('runtime', shared, root / 'bin'), 0)
             request, = captured
             self.assertEqual(request['operation'], 'runtime')
@@ -1254,6 +1278,7 @@ class BridgeCleanupTests(unittest.TestCase):
             self.assertEqual(request['output'], 'bin')
             self.assertEqual(request['commit'], 'current-source')
             self.assertEqual(request['builtAt'], 'current-time')
+            self.assertEqual(request['omitReaders'], ['ACHBIT_BUNDLED_ARXIV'])
             self.assertFalse((shared.parent / 'macos-request').exists())
 
     def test_request_forwards_explicit_signing_selection(self):

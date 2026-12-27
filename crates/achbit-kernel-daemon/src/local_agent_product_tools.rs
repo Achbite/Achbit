@@ -1,7 +1,8 @@
-//! Read-only product contributions. Session remains the journal/reducer owner;
-//! these executors only adapt registered tool calls to its query port.
+//! Session owns reads. Host changes have separate bindings, effects and approvals.
+mod setup;
 use crate::session_service::{SessionServiceError, SessionServiceProcess};
 use serde_json::{json, Value};
+pub(crate) use setup::is_setup;
 use std::sync::Arc;
 
 pub(crate) trait SessionReadPort: Send + Sync {
@@ -21,6 +22,7 @@ pub(crate) struct ProductTools {
     plugin_settings: Value,
     skill_scope: crate::local_agent_plugins::SkillScope,
     is_child_agent: bool,
+    setup: Option<setup::SetupPort>,
     pub(crate) browser_binding: Option<Value>,
     pub(crate) desktop: Option<crate::desktop_tools::DesktopRun>,
     pub(crate) computer_use_instance: Option<String>,
@@ -39,6 +41,7 @@ impl ProductTools {
             plugin_settings: json!({}),
             skill_scope: Default::default(),
             is_child_agent: false,
+            setup: None,
             browser_binding: None,
             desktop: None,
             computer_use_instance: None,
@@ -79,6 +82,9 @@ impl ProductTools {
     /// and managed readers on their original, ID-scoped read contract.
     pub(crate) fn bound_definitions(&self) -> Vec<(&'static str, String, Value)> {
         let mut tools = Self::definitions();
+        if let Some(setup) = &self.setup {
+            tools.extend(setup.definitions());
+        }
         if self.history.is_some() && !self.is_child_agent {
             if let Some((_, description, schema)) = tools
                 .iter_mut()
@@ -221,7 +227,7 @@ impl ProductTools {
                 let query = input["query"].as_str().unwrap_or("");
                 let limit = input["limit"].as_u64().unwrap_or(20) as usize;
                 let offset = input["offset"].as_u64().unwrap_or(0) as usize;
-                crate::local_agent_plugins::search_scoped(
+                let mut result = crate::local_agent_plugins::search_scoped(
                     &self.plugin_settings,
                     &self.skill_scope,
                     query,
@@ -229,7 +235,13 @@ impl ProductTools {
                     offset,
                     self.is_child_agent,
                 )
-                .map_err(|message| SessionServiceError::new("plugin_catalog_unavailable", message))
+                .map_err(|message| {
+                    SessionServiceError::new("plugin_catalog_unavailable", message)
+                })?;
+                if let Some(port) = &self.setup {
+                    port.suggest(&mut result, query);
+                }
+                Ok(result)
             }
             _ => Err(SessionServiceError::new("tool_not_found", name)),
         }
@@ -238,7 +250,7 @@ impl ProductTools {
     pub(crate) fn definitions() -> Vec<(&'static str, String, Value)> {
         let embedded_skills: Vec<_> = SKILLS.iter().map(|skill| skill.id).collect();
         vec![
-            ("plugin.search", "Find available plugins and Skills. Search a supplied URI directly, or use a short name, operation or file format. Try fewer keywords on an empty result.".into(), json!({
+            ("plugin.search", "Use a matching callable tool first. Otherwise search plugins and Skills by short format or service name before probing commands or writing scripts. Retry an empty exact-ID lookup by operation or format. Check capabilities even when total is zero. If needed invoke details.setup.tool directly with its registrationId. Only its approval card asks the user. Respect denial without asking again. Search grants no permission.".into(), json!({
                 "type":"object", "additionalProperties":false, "properties":{
                     "query":{"type":"string","maxLength":240,"description":"Short literal keywords; all must match. Omit to browse the catalog."},
                     "limit":{"type":"integer","minimum":1,"description":"Page size; defaults to 20. More results remain accessible through nextOffset."},

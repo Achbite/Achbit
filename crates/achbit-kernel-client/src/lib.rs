@@ -19,6 +19,7 @@ pub use executors::{ExecutorEdit, ExecutorInventory, ExecutorSummary, ExecutorVe
 mod model_services;
 pub use model_services::*;
 
+mod settlement;
 mod shell_resources;
 use conversation::invalid_filesystem_references;
 pub use shell_resources::ShellResourceEntry;
@@ -116,7 +117,11 @@ impl KernelClientConfig {
         }
         let host = std::env::var("ACHBIT_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
         let port = std::env::var("ACHBIT_PORT").unwrap_or_else(|_| "31245".to_string());
-        Self::new(format!("http://{host}:{port}"))
+        if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
+            Self::new(format!("http://[{ip}]:{port}"))
+        } else {
+            Self::new(format!("http://{host}:{port}"))
+        }
     }
 
     pub fn new(base_url: impl Into<String>) -> Self {
@@ -376,7 +381,7 @@ impl HttpKernelClient {
     pub async fn conversation_plugin_catalog(&self) -> KernelClientResult<PluginCatalogProjection> {
         let value = self
             .http
-            .get(self.url("/api/conversation/plugins"))
+            .get(self.url("/api/conversation/plugins?mediaChoices=1&setupHints=1"))
             .send()
             .await?
             .error_for_status()?

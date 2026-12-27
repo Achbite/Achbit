@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { continuingPluginSelection } from '../dist/local-agent/pluginActivation.js';
+import { takeQueuedInputs } from '../dist/local-agent/actor/queuedInputs.js';
 import { createProviderToolAliases } from '../dist/local-agent/providerToolCodec.js';
 import { sessionControlToolDefinitions } from '../dist/index.js';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
@@ -87,6 +88,53 @@ test('activated plugins survive completed Loops and journal reload, merge explic
   assert.equal(new Set(preparation.released.map(release => release.runId)).size, 4);
   assert.notEqual(starts[1].payload.runtimeSnapshot.tools.find(tool => tool.name === 'browser.observe').toolBindingRef,
     starts[2].payload.runtimeSnapshot.tools.find(tool => tool.name === 'browser.observe').toolBindingRef);
+});
+
+test('queued mentions allow a withdrawn first-party plugin but preserve explicit choices and historical MCP identity', async () => {
+  const sessionId = 'session:queue', runId = 'run:queue';
+  const pdf = { selectionId: 'selection:pdf', uri: 'plugin://pdf@first-party', label: 'PDF Reader' };
+  const scout = { selectionId: 'selection:old', uri: 'plugin://scout@mcp', label: 'Scout' };
+  const current = { ...scout, selectionId: 'selection:current', label: 'scout' };
+  const notes = { selectionId: 'selection:notes', uri: 'plugin://notes@local', label: 'Notes' };
+  const preparation = fakeRunPreparation().port;
+  const { runtimeSnapshot } = await preparation.prepare({ runId, pluginSelections: [pdf, scout] });
+  runtimeSnapshot.selectedPlugins.plugins[1].capabilityRefs = ['mcp-server:Scout'];
+  const events = [
+    { type: 'input.accepted', payload: { messageId: 'message:first', pluginSelections: [pdf, scout] } },
+    { type: 'run.started', runId, payload: { inputMessageId: 'message:first' } },
+  ];
+  const applied = [], requests = [];
+  async function accept(pluginSelections) {
+    const queuedInputs = [{ runId, commandId: 'command:next', messageId: 'message:next',
+      text: 'Use these tools.', pluginSelections, filesystemReferences: [] }];
+    const state = { mode: 'full', run: { runId, status: 'running', workspaceBindings: [workspaceBinding] },
+      runRuntimeSnapshots: { [runId]: runtimeSnapshot }, runToolViews: {}, queuedInputs,
+      workspaceBindings: [workspaceBinding], creationWorkspaceBindings: [workspaceBinding] };
+    return takeQueuedInputs({
+      sessionId, withWrite: action => action(), loadSnapshot: async () => ({ events, state }),
+      appendEvents: async batch => applied.push(...batch),
+      async prepareRun(request) {
+        requests.push(request);
+        if (request.pluginSelections.some(item => item.uri === pdf.uri)) throw new Error('plugin_selection_disabled');
+        const prepared = await preparation.prepare({ ...request,
+          inheritedPluginSelections: request.inheritedPluginSelections.filter(item => item.uri !== pdf.uri) });
+        prepared.runtimeSnapshot.kernelCatalogSnapshotRef = 'catalog:updated';
+        return prepared;
+      },
+    }, runId, new AbortController().signal);
+  }
+  await accept([notes, current]);
+  assert.equal(requests[0].refreshPlugins, false);
+  assert.deepEqual(requests[0].pluginSelections, [notes, current]);
+  assert.deepEqual(requests[0].inheritedPluginSelections, [pdf, { ...scout, previousMcpRegistration: 'Scout' }]);
+  assert.deepEqual(applied.map(e => e.type), ['run.tools.prepared', 'input.accepted', 'message.committed']);
+  assert.deepEqual(applied[2].payload.pluginSelections, [notes, current]);
+  assert.equal(applied[0].payload.toolView.selectedPlugins.plugins.some(p => p.uri === pdf.uri), false);
+  const selectedAgain = { ...pdf, selectionId: 'selection:again' };
+  await assert.rejects(accept([selectedAgain]), /plugin_selection_disabled/);
+  assert.deepEqual(requests[1].pluginSelections, [selectedAgain]);
+  assert.deepEqual(requests[1].inheritedPluginSelections, [{ ...scout, previousMcpRegistration: 'Scout' }]);
+  assert.equal(applied.length, 3, 'a failed explicit selection must not consume the input');
 });
 
 test('historical MCP selection requires exactly one original registration capability', () => {

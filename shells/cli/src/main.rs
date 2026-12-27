@@ -92,6 +92,7 @@ fn print_help() {
 
 fn command_help(topic: &str) {
     let key = match topic.trim_start_matches('/') {
+        "plugins" => return println!("{}", plugins::USAGE),
         "auth" => "cli.authUsage",
         "config" | "settings" => "cli.configUsage",
         "session" | "sessions" | "list" | "new" | "resume" | "fork" | "rename" | "delete"
@@ -155,6 +156,16 @@ async fn main() {
         return;
     }
     let values: Vec<String> = env::args().skip(1).collect();
+    if matches!(values.as_slice(), [topic, action, ..] if topic=="plugins" && action=="preflight") {
+        match plugins::preflight::run(&values[2..]) {
+            Ok(report) => println!("{report}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(EXIT_BAD_ARGS);
+            }
+        }
+        return;
+    }
     if values.first().is_some_and(|s| s == "path") {
         if let Err(e) = path_env::run(&values[1..]) {
             eprintln!("{e}");
@@ -430,6 +441,10 @@ impl Args {
                     index += 1;
                     session_id = Some(required_arg(&values, index, "--session")?.to_string());
                 }
+                "--tag" | "--kind" | "--query" | "--revision" | "--offset" | "--limit" if matches!(positional.as_slice(), [group, command, ..] if group == "plugins" && command == "search") =>
+                {
+                    positional.push(values[index].clone());
+                }
                 "--view" | "--record" | "--request" | "--before" | "--limit" | "--offset" => {
                     let option = values[index].clone();
                     index += 1;
@@ -462,6 +477,14 @@ impl Args {
                 }
                 "--plain" => plain = true,
                 "--yes" if !yes => yes = true,
+                "--market" | "--version" | "--plan" | "--request-id" | "--async" | "--offline"
+                | "--json"
+                    if positional.first().map(String::as_str) == Some("plugins") =>
+                {
+                    if values[index] != "--json" {
+                        positional.push(values[index].clone());
+                    }
+                }
                 "--json" if !json_output => json_output = true,
                 "--last" if !last => last = true,
                 "--plugin" => {
@@ -1011,8 +1034,7 @@ async fn run(client: &HttpKernelClient, args: Args) -> Result<Outcome, String> {
                 &args.directories,
             )
             .await?;
-            let plugin_binding =
-                resolve_plugin_selections(client, &args.plugins, &filesystem_references).await?;
+            let plugin_binding = resolve_plugin_selections(client, &args.plugins).await?;
             if !args.wait.plain {
                 eprintln!("session: {}", projection.session_id);
             }

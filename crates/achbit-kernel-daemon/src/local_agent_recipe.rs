@@ -129,7 +129,7 @@ impl ToolSelection {
     }
 
     pub fn allows_kernel(&self, name: &str) -> bool {
-        (self.plugins || name != "plugin.search")
+        (self.plugins || !matches!(name, "plugin.search" | "plugin.install" | "plugin.enable"))
             && self
                 .kernel
                 .as_ref()

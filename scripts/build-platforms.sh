@@ -3,6 +3,7 @@
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT_DIR"
+source "$ROOT_DIR/scripts/build-readers.sh"
 [ -f /.dockerenv ] || { printf 'Shared/Linux/Windows builds require the project Docker container.\n' >&2; exit 1; }
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
 GUI_MANIFEST="$ROOT_DIR/shells/achbit-gui/src-tauri/Cargo.toml"
@@ -78,7 +79,7 @@ case "${1:-}" in
       key="${target//-/_}"
       export ACHBIT_CLI_MACHINE="$machine" "CC_$key=$ROOT_DIR/scripts/linux-cli-cc.sh"
       export "CARGO_TARGET_${key^^}_LINKER=$ROOT_DIR/scripts/linux-cli-cc.sh"
-      cargo build --locked --release --target "$target" "${host_packages[@]}"
+      achbit_build_host cargo build --locked --release --target "$target" "${host_packages[@]}"
       python3 scripts/package-runtime.py linux-cli "$machine" "$ROOT_DIR" "$CARGO_TARGET_DIR/$target/release" "$2"
     done
     ;;
@@ -118,12 +119,12 @@ case "${1:-}" in
       code)
         started=$SECONDS
         printf '==[build][code][START]== Linux Rust workspace and GUI shell\n'
-        cargo build --release --workspace
+        achbit_build_host cargo build --release --workspace
         cargo build --release --manifest-path "$GUI_MANIFEST"
         printf '==[build][code][DONE]== seconds=%s native=%s/release\n' "$((SECONDS - started))" "$CARGO_TARGET_DIR"
         ;;
       native-gui) cargo build --release --manifest-path "$GUI_MANIFEST" ;;
-      daemon) cargo build --release -p achbit-kernel-daemon -p achbit-first-party-tools ;;
+      daemon) achbit_build_host cargo build --release -p achbit-kernel-daemon -p achbit-first-party-tools ;;
       cli) cargo build --release -p achbit-cli ;;
       tui) cargo build --release -p achbit-tui ;;
       *) printf 'Unknown native stage: %s\n' "$2" >&2; exit 2 ;;
@@ -170,7 +171,7 @@ case "${1:-}" in
       kernel_toolchain=(+1.93.0)
       cargo_features+=(--features achbit-kernel-daemon/windows-mxc)
     fi
-    cargo "${kernel_toolchain[@]}" build --release "${target_args[@]}" "${cargo_features[@]}" "${host_packages[@]}" -p achbit-tui
+    achbit_build_host cargo "${kernel_toolchain[@]}" build --release "${target_args[@]}" "${cargo_features[@]}" "${host_packages[@]}" -p achbit-tui
     if [ "$platform" = windows ]; then
       # The desktop executor is a sibling program of the Windows GUI.
       cargo build --release "${target_args[@]}" -p achbit-computer-use

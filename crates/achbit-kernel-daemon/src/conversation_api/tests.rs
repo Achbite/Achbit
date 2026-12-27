@@ -815,6 +815,7 @@ fn pdf_reference_requires_the_declared_media_type_plugin_selection() {
     let required_uri = crate::local_agent_plugins::plugin_uri_for_activation_media_type(
         &settings,
         "application/pdf",
+        &HashSet::new(),
     )
     .expect("resolve activation owner")
     .expect("PDF activation owner");
@@ -957,6 +958,24 @@ fn native_pdf_declaration_removes_only_the_redundant_reader_plugin_gate() {
         &["application/pdf".into()]
     )
     .is_ok());
+    let disabled = json!({"plugins.disabled":json!(["plugin://pdf@first-party"]).to_string()});
+    let (code, message) =
+        validate_required_filesystem_plugins(&disabled, &command, &[]).unwrap_err();
+    assert_eq!(code, "plugin_selection_unavailable");
+    assert!(
+        message.contains(
+            if achbit_host_connection::plugin_artifact::bundles_pdf_reader() {
+                "plugins enable native:achbit-pdf --plan"
+            } else {
+                "plugins install --market achbit-pdf --plan"
+            }
+        ),
+        "{message}"
+    );
+    assert!(
+        validate_required_filesystem_plugins(&disabled, &command, &["application/pdf".into()])
+            .is_ok()
+    );
 }
 
 #[tokio::test]

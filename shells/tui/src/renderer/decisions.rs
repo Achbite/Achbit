@@ -2,6 +2,9 @@ use super::*;
 
 /// Keep custom warnings intact, including old summaries without a full operation.
 fn approval_summary(language: Language, preview: &achbit_kernel_client::EffectPreview) -> String {
+    if let Some(summary) = crate::terminal_approval::plugin_setup_summary(language, preview) {
+        return summary;
+    }
     let Some(op) = preview.operation.as_ref() else {
         return preview.summary.clone();
     };
@@ -81,6 +84,9 @@ fn approval_actions(
     multiple: bool,
 ) -> String {
     let prefix = crate::conversation_input::approval_reply_prefix(approval, multiple);
+    if crate::terminal_approval::plugin_setup_summary(language, &approval.preview).is_some() {
+        return language.format("cli.approvalOptions", &[prefix]);
+    }
     let mut actions = language.format("tui.authorizationActions", std::slice::from_ref(&prefix));
     for (scope, input) in achbit_kernel_client::AUTHORIZATION_OPTIONS {
         if approval

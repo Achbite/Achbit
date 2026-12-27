@@ -142,3 +142,20 @@ export function projectSessionResources(read: ResourceJournalRead, recordIds: re
     messages, shellAuthorizations: grants, artifacts: [...artifacts.values()],
     activities: [...selected.values()].map(({ tool }) => ({ tool })) };
 }
+
+// The receipt's addressable bindings include files. Preparation receives only the directories
+// the run owned when that receipt was written, even after a later workspace edit.
+export function activationDirectoryIds(events: readonly SessionEvent[], through: number): string[] {
+  let workspace: WorkspaceState = { creationWorkspaceBindings: [], sessionDirectoryIndexes: [], workspaceBindings: [] };
+  let directories: WorkspaceState['workspaceBindings'] = [];
+  for (const event of events) {
+    if (event.sequence > through) break;
+    if (event.type === 'run.started') directories = event.payload.workspaceBindings;
+    if (event.type === 'session.created' || event.type === 'session.workspaces.updated'
+      || event.type === 'session.directory-index.attached' || event.type === 'session.directory-index.detached') {
+      workspace = reduceWorkspaceBindings(workspace, event);
+      directories = workspace.workspaceBindings;
+    }
+  }
+  return directories.map(binding => binding.workspaceId);
+}

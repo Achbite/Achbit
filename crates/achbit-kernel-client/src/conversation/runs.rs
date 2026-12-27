@@ -10,6 +10,8 @@ pub struct RunProjection {
     pub run_id: String,
     pub host_binding: Option<HostWindowBinding>,
     pub profile_id: String,
+    #[serde(default)]
+    pub file_input_media_types: Vec<String>,
     pub reasoning_effort: Option<String>,
     pub thinking: Option<String>,
     pub waiting_reason: Option<String>,

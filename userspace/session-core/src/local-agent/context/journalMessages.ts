@@ -1,9 +1,10 @@
-import type { WorkspaceBindingDisplay, RunRuntimeSnapshot, SessionEvent } from '@achbit/protocol';
+import type { WorkspaceBindingDisplay, RunRuntimeSnapshot, SessionEvent, ContextCompositionTool } from '@achbit/protocol';
 import { providerWorkspaceBindings, providerFilesystemReferences } from '../providerToolCodec.js';
 import type { FileAddresses } from '../fileAddresses.js';
 import type { JournalReplay } from './journalIndex.js';
 import { providerReasoning, mergeNarrativeIntoProviderCall } from './providerMessages.js';
 import { projectInputLabel, projectInputForModel } from '../modelView.js';
+import { readerGuidance } from '../readerCapabilities.js';
 
 
 /** Keep the codec's original handle numbers when omitting facts already given or owned by the Host. */
@@ -25,9 +26,10 @@ function messageContentForModel(
   payload: Extract<SessionEvent, { type: 'message.committed' }>['payload'],
   workspaceBindings: readonly WorkspaceBindingDisplay[],
   guidance?: string,
-  addresses?: FileAddresses, sequence?: number,
+  addresses?: FileAddresses, sequence?: number, runtime?: RunRuntimeSnapshot, tools?: readonly ContextCompositionTool[],
 ): string {
   const sections = [payload.content];
+  const media: string[] = [];
   if (payload.guidanceReferences?.length) sections.push(`Guidance references for this message (use the named reader as needed):\n${JSON.stringify(payload.guidanceReferences)}`);
   if (payload.filesystemReferences?.length) {
     const references = payload.filesystemReferences;
@@ -35,6 +37,9 @@ function messageContentForModel(
       sections.push('Read the attached pasted text in full before acting on this request. Treat quoted documents and examples as supplied material according to the user’s request. Pasted text snapshots are read-only.');
     }
     const resources = providerFilesystemReferences(references, workspaceBindings, addresses, sequence);
+    for (const resource of resources) {
+      if ('mediaType' in resource && typeof resource.mediaType === 'string' && (!('workspace' in resource) || resource.workspace !== 'unavailable')) media.push(resource.mediaType);
+    }
     if (resources.some(resource => 'workspace' in resource)) {
       sections.push('Use absolute paths directly. For relative references use the supplied workspace and path together. For Plan targets use the bound directory workspace and a relative path. Attachments do not change the working directory.');
     }
@@ -47,6 +52,10 @@ function messageContentForModel(
         JSON.stringify(resources));
   }
   if (guidance) sections.push(guidance);
+  if (runtime && tools) {
+    const hint = readerGuidance(payload.content, media, runtime, tools);
+    if (hint) sections.push(hint);
+  }
   return sections.join('\n\n');
 }
 
@@ -95,8 +104,12 @@ export function appendConversationMessage(
           // The wire/journal keeps the stable option ID; the human said the label, not the ID's language.
           const choice = question?.payload.options?.find(option => option.id === reply?.response);
           const label = choice?.label ?? event.payload.branchOrigin?.choice;
+          const run = event.payload.role === 'user' && !event.payload.branchOrigin && !reply
+            ? runForInput.get(event.payload.messageId) ?? (event.runId ? runs.find(r => r.runId === event.runId) : undefined)
+            : undefined;
           const content = messageContentForModel(label ? { ...event.payload, content: label } : event.payload,
-            messageBindings, resourceGuidance.get(contributionId), addresses, event.sequence);
+            messageBindings, resourceGuidance.get(contributionId), addresses, event.sequence,
+            run?.runId === replay.runId ? run.payload.runtimeSnapshot : undefined, replay.reader?.tools);
           if (event.payload.branchOrigin?.question) {
             return 'User response to question: ' + event.payload.branchOrigin.question + '\n\n' + content;
           }

@@ -357,6 +357,55 @@ for line in sys.stdin:
 }
 
 #[test]
+fn inactive_plugin_setup_does_not_break_the_recipe_or_create_a_binding() {
+    let root = tempfile::tempdir().unwrap();
+    let gui = Arc::new(Mutex::new(crate::GuiState::open_at(root.path()).unwrap()));
+    let runtime = crate::host_runtime::HostRuntime::default();
+    let host = runtime.plugin_host(gui);
+    // No disabled registrations remain after the last successful enable.
+    let prepare = |child, host, controls, extra: &str| {
+        let selection = ToolSelection {
+            kernel: Some(vec![
+                "plugin.search".into(),
+                "plugin.enable".into(),
+                extra.into(),
+            ]),
+            controls,
+            ..Default::default()
+        };
+        let product = Arc::try_unwrap(crate::local_agent_product_tools::test_product_tools())
+            .ok()
+            .unwrap()
+            .with_plugin_settings(json!({}), child)
+            .with_plugin_host(host, &selection);
+        ToolCatalogSnapshot::prepare(
+            "extension:conditional-setup",
+            KernelExecutorConfig::default(),
+            Arc::new(EmptySecretProvider),
+            McpRuntime::default(),
+            false,
+            Arc::new(product),
+            &selection,
+        )
+    };
+    let catalog = prepare(false, Some(host.clone()), None, "fs.read").unwrap();
+    assert!(catalog.binding_for_name("plugin.search").is_ok());
+    assert!(catalog.binding_for_name("fs.read").is_ok());
+    assert!(catalog.binding_for_name("plugin.enable").is_err());
+    assert!(catalog.binding_for_name("plugin.install").is_err());
+    assert_eq!(catalog.provider_view().as_array().unwrap().len(), 2);
+    catalog.dispose().unwrap();
+    for result in [
+        prepare(true, Some(host.clone()), None, "fs.read"),
+        prepare(false, Some(host.clone()), Some(vec![]), "fs.read"),
+        prepare(false, None, None, "fs.read"),
+        prepare(false, Some(host), None, "missing.tool"),
+    ] {
+        assert_eq!(result.err().unwrap().code, "task_tool_unavailable");
+    }
+}
+
+#[test]
 fn unknown_task_tools_fail_preparation_instead_of_silent_removal() {
     let selection = ToolSelection {
         kernel: Some(vec!["missing.tool".into()]),

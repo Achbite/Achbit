@@ -112,7 +112,7 @@ impl LocalAgentKernel {
         }
         // A GitHub account or a broad external grant is not approval for publishing
         // this specific change. A matching per-call grant was checked above.
-        if prepared.is_github_write() {
+        if prepared.is_github_write() || prepared.is_plugin_setup() {
             return Ok(Admission::ApprovalRequired);
         }
         if prepared.binding.is_internal_preview() {
@@ -786,6 +786,16 @@ pub(super) fn policy_denial(prepared: &PreparedEffect) -> Option<Admission> {
         }
     }
     let constraints = prepared.permissions.constraints;
+    if prepared.is_plugin_setup()
+        && (!constraints.allow_host_execution
+            || (prepared.operation == "plugin.install"
+                && prepared.permissions.network == PermissionMode::Deny))
+    {
+        return Some(Admission::denied(
+            "permission_policy_denied",
+            "Plugin setup is not permitted by the current Host or network policy.",
+        ));
+    }
     if (!constraints.allow_host_execution || !constraints.allow_external_tools)
         && prepared.binding.uses_external_runtime()
         || !constraints.allow_host_execution
