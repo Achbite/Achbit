@@ -814,6 +814,9 @@ pub(crate) async fn get(ReadyState(state): ReadyState) -> Json<ApiResponse> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Edit {
     connection: Option<ModelConnection>,
+    // Omitted for an explicit CLI upsert. A new form expects the ID to be unused.
+    #[serde(default, deserialize_with = "present_value")]
+    expected_connection: Option<Value>,
     #[serde(default, deserialize_with = "present_value")]
     api_key: Option<Value>,
     profile: Option<Value>,
@@ -838,7 +841,10 @@ pub(crate) async fn patch(
             Err(error) => return ApiResponse::error("runtime_transition_lock_failed", error),
         };
         let mut gui = state.gui.lock().expect("gui state");
-        apply_edit(&mut gui, edit).and_then(|()| summary(&gui))
+        if let Err(error) = apply_edit(&mut gui, edit) {
+            return error;
+        }
+        summary(&gui)
     };
     match result {
         Ok(value) => {
@@ -872,7 +878,32 @@ pub(crate) fn shared_secret(
         })
 }
 
-fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), String> {
+fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), Json<ApiResponse>> {
+    let failed = |e| ApiResponse::error("connection_save_failed", e);
+    let list = connections(gui).map_err(failed)?;
+    if let Some(expected) = &edit.expected_connection {
+        let id = edit
+            .connection
+            .as_ref()
+            .map(|c| &c.id)
+            .or(edit.remove_connection_id.as_ref())
+            .ok_or_else(|| failed("Expected connection requires a save or removal.".into()))?;
+        let current = list.iter().find(|c| &c.id == id);
+        if json!(current) != *expected {
+            return Err(ApiResponse::error(
+                "connection_changed",
+                "The connection changed. Reload before saving.",
+            ));
+        }
+    }
+    write_edit(gui, edit, list).map_err(failed)
+}
+
+fn write_edit(
+    gui: &mut GuiState,
+    edit: Edit,
+    mut list: Vec<ModelConnection>,
+) -> Result<(), String> {
     if [
         edit.connection.is_some(),
         edit.remove_connection_id.is_some(),
@@ -886,7 +917,6 @@ fn apply_edit(gui: &mut GuiState, edit: Edit) -> Result<(), String> {
         return Err("Only one connection operation is allowed at a time.".into());
     }
     let mut next = document(gui)?;
-    let mut list = connections(gui)?;
     let mut changes = credential_vault::Changes::new();
     if let Some(mut item) = edit.connection {
         item.validate()?;
@@ -1356,6 +1386,55 @@ mod tests {
             assert_eq!(preset["contextWindowTokens"], 512_000, "{id}");
             assert_eq!(preset["reasoningEffort"], "max", "{id}");
         }
+    }
+
+    #[test]
+    fn stale_edits_only_conflict_with_changes_to_the_same_connection() {
+        let root = tempfile::tempdir().unwrap();
+        let mut gui = GuiState::open_at(root.path()).unwrap();
+        let edit = |body| serde_json::from_value(body).unwrap();
+        let original = json!({"id":"a","name":"Local","adapterId":"custom","billingMode":"metered",
+            "baseUrl":"http://127.0.0.1:1/v1","credentialKind":"apiKey"});
+        let create = || edit(json!({"connection":original,"expectedConnection":null}));
+        apply_edit(&mut gui, create()).unwrap();
+        let mut other = original.clone();
+        other["id"] = json!("b");
+        apply_edit(&mut gui, edit(json!({"connection":other}))).unwrap();
+        let mut updated = original.clone();
+        updated["baseUrl"] = json!("http://127.0.0.1:2/v1");
+        apply_edit(
+            &mut gui,
+            edit(json!({"connection":updated,"expectedConnection":original})),
+        )
+        .unwrap();
+
+        let stale = || {
+            edit(
+                json!({"connection":original,"apiKey":"unused-test-value","expectedConnection":original}),
+            )
+        };
+        for request in [
+            create(),
+            stale(),
+            edit(json!({"removeConnectionId":"a","expectedConnection":original})),
+        ] {
+            assert_eq!(
+                apply_edit(&mut gui, request).unwrap_err().error.as_deref(),
+                Some("connection_changed")
+            );
+        }
+        assert_eq!(json!(connection(&gui, "a").unwrap()), updated);
+        assert_eq!(json!(connection(&gui, "b").unwrap()), other);
+        assert!(credential_vault::keys(&gui.paths.llm_secrets_path)
+            .unwrap()
+            .is_empty());
+        apply_edit(
+            &mut gui,
+            edit(json!({"removeConnectionId":"a","expectedConnection":updated})),
+        )
+        .unwrap();
+        assert!(apply_edit(&mut gui, stale()).is_err());
+        assert!(connection(&gui, "a").is_err());
     }
 
     #[test]

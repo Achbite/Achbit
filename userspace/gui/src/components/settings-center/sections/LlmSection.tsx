@@ -95,7 +95,7 @@ function connectionSettings(connection: ModelConnection): ModelConnection {
 
 export function ConnectionDetail({ current, adapters, profiles, defaultId, mode, onMode, onSaved, onBack, targetProfileId }: {
   current?: ConnectionSummary; adapters: ProviderAdapterDescriptor[]; profiles: LlmProviderProfile[];
-  targetProfileId?: string; defaultId?: string; mode: 'metered' | 'subscription'; onMode?(mode: 'metered' | 'subscription'): void; onSaved(id?: string): Promise<void>; onBack(): void;
+  targetProfileId?: string; defaultId?: string; mode: 'metered' | 'subscription'; onMode?(mode: 'metered' | 'subscription'): void; onSaved(id?: string): Promise<ConnectionsResult>; onBack(): void;
 }) {
   const { language } = useModelLanguage();
   const theme = useDisplayTheme();
@@ -116,15 +116,38 @@ export function ConnectionDetail({ current, adapters, profiles, defaultId, mode,
   const [saved, setSaved] = useState(false);
   useAutoDismiss(saved, () => setSaved(false));
   const models = profiles.filter(p => p.connectionId === draft.id);
-  const baseline = useRef(JSON.stringify(draft));
+  // Keep original editable fields across refreshes. Sign-in owns the credential reference.
+  const [baseline, setBaseline] = useState(draft);
+  const expectedConnection = { ...baseline, credentialRef: current?.credentialRef };
   const initialModelBaseline = useRef(initialModel);
-  useInterfaceReloadGuard(!!apiKey || !current && initialModel !== initialModelBaseline.current || JSON.stringify(draft) !== (current ? JSON.stringify(connectionSettings(current)) : baseline.current), draft.name, busy);
+  const dirty = !!apiKey || !current && initialModel !== initialModelBaseline.current || JSON.stringify(draft) !== JSON.stringify(baseline);
+  useInterfaceReloadGuard(dirty, draft.name, busy);
+  const resetDraft = (catalog: ConnectionsResult) => {
+    const entry = catalog.connections.find(c => c.id === draft.id);
+    if (!entry) return;
+    const settings = connectionSettings(entry);
+    setBaseline(settings);
+    setDraft(settings);
+    setApiKey('');
+  };
+  const refresh = async () => { await onSaved(); };
+  const reload = async () => {
+    setBusy(true); setError(''); setSaved(false);
+    try { resetDraft(await onSaved()); }
+    catch (e) { setError(asServiceError(e)); }
+    finally { setBusy(false); }
+  };
   const save = async () => {
     setBusy(true); setError(''); setSaved(false);
     try {
-      requireServiceData(await patchModelConnections({ connection: draft, ...(apiKey ? { apiKey } : {}),
-        ...(!current ? { profile: newModelDraft(draft.id, adapter, initialModel) } : {}) }));
-      setApiKey(''); await onSaved(draft.id); setSaved(true);
+      const savedCatalog = requireServiceData(await patchModelConnections({
+        connection: draft, expectedConnection: current ? expectedConnection : null,
+        ...(apiKey ? { apiKey } : {}),
+        ...(!current ? { profile: newModelDraft(draft.id, adapter, initialModel) } : {}),
+      }));
+      if (current) resetDraft(savedCatalog);
+      else setApiKey('');
+      await onSaved(draft.id); setSaved(true);
     } catch (e) { setError(asServiceError(e)); } finally { setBusy(false); }
   };
   return <>
@@ -152,17 +175,21 @@ export function ConnectionDetail({ current, adapters, profiles, defaultId, mode,
     </form>
     {error && <ModelServiceFailure error={error} language={language} />}
     {current && <>
-      {current.credentialKind === 'oauth' && <SubscriptionAuth connection={current} onChanged={() => onSaved()} />}
-      <UiSettingsContributions slot="settings.connection.detail" onConnectionChanged={() => onSaved()} input={{ kind: 'settings.connection', connection: current, locale: language, theme }} />
+      {current.credentialKind === 'oauth' && <SubscriptionAuth connection={current} onChanged={refresh} />}
+      <UiSettingsContributions slot="settings.connection.detail" onConnectionChanged={refresh} input={{ kind: 'settings.connection', connection: current, locale: language, theme }} />
       <div className="model-heading model-divider"><h3>{t(language, 'model.connection.model')}</h3><button type="button" onClick={() => { setModelAdded(false); setPickerOpen(true); }}>{t(language, 'model.connection.addModel')}</button></div>
-      {models.map(profile => <ModelEditor key={profile.id} profile={profile} adapter={adapter} contextWindows={current.contextWindows} defaultId={defaultId} reveal={targetProfileId === profile.id} onSaved={() => onSaved()} />)}
+      {models.map(profile => <ModelEditor key={profile.id} profile={profile} adapter={adapter} contextWindows={current.contextWindows} defaultId={defaultId} reveal={targetProfileId === profile.id} onSaved={refresh} />)}
       {modelAdded && <p className="model-feedback" role="status">{t(language, 'model.connection.added')}</p>}
       {pickerOpen && <ModelPickerDialog connection={current} adapter={adapter} onClose={() => setPickerOpen(false)}
         onSaved={async () => { await onSaved(); setModelAdded(true); setPickerOpen(false); }} />}
-      <div className="model-actions model-divider"><button onClick={() => void onSaved()}>{t(language, 'model.connection.reload')}</button><ConfirmRemoval label={t(language, 'model.connection.remove')} name={current.name} language={language}
+      <div className="model-actions model-divider">
+        <button disabled={busy} onClick={() => void reload()}>
+          {t(language, dirty ? 'conversation.interfaceReloadDialog.discardAndReload' : 'model.connection.reload')}
+        </button>
+        <ConfirmRemoval label={t(language, 'model.connection.remove')} name={current.name} language={language}
         disabled={busy || models.length > 0} remove={async () => {
           setBusy(true);
-          try { requireServiceData(await patchModelConnections({removeConnectionId:draft.id})); await onSaved(); onBack(); }
+          try { requireServiceData(await patchModelConnections({ removeConnectionId: draft.id, expectedConnection })); await onSaved(); onBack(); }
           catch(e) { setError(asServiceError(e)); }
           finally { setBusy(false); }
         }}/>{models.length > 0 && <ModelSettingsHelp>{t(language, 'model.connection.removeHint')}</ModelSettingsHelp>}</div>
@@ -214,13 +241,15 @@ export default function LlmSection({ active = true, initialModelTarget }: { acti
   });
   const refresh = useCallback(async (id?: string) => {
     const [connectionsResult, profilesResult] = await Promise.all([getModelConnections(), getLlmProfiles()]);
-    setCatalog(requireServiceData(connectionsResult));
+    const latest = requireServiceData(connectionsResult);
+    setCatalog(latest);
     // An invalid default still exposes editable profiles; the original error remains visible.
     if (profilesResult.data) setProfiles(profilesResult.data);
     if (!profilesResult.ok) setError(new ModelServiceError(profilesResult.error, profilesResult.message ?? 'Profile read failed'));
     else { setError(''); await useLocalAgentStore.getState().refreshProfiles(); }
     setRevision(n => n + 1);
     if (id) setPage({ kind: 'connection', id });
+    return latest;
   }, []);
   useEffect(() => { setLoading(true); void refresh().catch(e => setError(asServiceError(e))).finally(() => setLoading(false)); }, [refresh]);
   useEffect(() => {

@@ -1295,6 +1295,7 @@
     "error.oauth_callback_bind_failed": "Could not listen on OAuth callback port 1455. Check whether it is in use or sign in with a device code.",
     "model.service.failure": "Model service request failed.",
     "error.connections_read_failed": "Could not read model connections.",
+    "error.connection_changed": "The model connection changed or was removed. Copy any edits you want to keep before reloading.",
     "error.connection_save_failed": "Could not save connection changes.",
     "error.llm_profile_save_failed": "Could not save model settings.",
     "error.invalid_llm_profile_store_schema": "Invalid model settings. Check saved models and defaults.",

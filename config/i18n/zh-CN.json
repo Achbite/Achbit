@@ -1295,6 +1295,7 @@
     "error.oauth_callback_bind_failed": "无法监听 OAuth 回调端口 1455。请检查端口占用，或改用设备码登录。",
     "model.service.failure": "模型服务请求失败。",
     "error.connections_read_failed": "无法读取模型连接。",
+    "error.connection_changed": "模型连接已更改或删除。请先保留需要的内容，再重新加载。",
     "error.connection_save_failed": "无法保存连接更改。",
     "error.llm_profile_save_failed": "无法保存模型配置。",
     "error.invalid_llm_profile_store_schema": "模型配置无效，请检查已保存的模型和默认值。",

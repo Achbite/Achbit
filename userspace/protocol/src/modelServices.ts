@@ -34,8 +34,8 @@ export interface ConnectionsResult {
   adapters: ProviderAdapterDescriptor[];
 }
 export type ConnectionEdit =
-  | { connection: ModelConnection; apiKey?: string | null; profile?: LlmProviderProfile }
-  | { removeConnectionId: string }
+  | { connection: ModelConnection; expectedConnection: ModelConnection | null; apiKey?: string | null; profile?: LlmProviderProfile }
+  | { removeConnectionId: string; expectedConnection: ModelConnection }
   | { order: string[] };
 export interface AuthFlow {
   id: string;
