@@ -74,7 +74,11 @@ async fn github(client: &HttpKernelClient, action: &str) -> Result<Outcome, Stri
             "This command did not start the GitHub connection. Check the Host and retry.".into(),
         );
     }
-    let generation = state["generation"].clone();
+    // Older Hosts only return the generation for the login this command started.
+    fn login_id(status: &Value) -> &Value {
+        status.get("connectionId").unwrap_or(&status["generation"])
+    }
+    let connection_id = login_id(&state).clone();
     let mut shown = false;
     while state["pending"] == true {
         if let Some(code) = state["code"].as_str().filter(|_| !shown) {
@@ -86,7 +90,7 @@ async fn github(client: &HttpKernelClient, action: &str) -> Result<Outcome, Stri
             .github_account("status")
             .await
             .map_err(|e| e.to_string())?;
-        if state["generation"] != generation {
+        if login_id(&state) != &connection_id {
             return Err("GitHub connection cancelled or replaced.".into());
         }
     }

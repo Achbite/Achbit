@@ -188,7 +188,7 @@ impl GuiState {
             settings_changes: tokio::sync::watch::channel(()).0,
             ui_plugin_clients: HashMap::new(),
             service_plugins: crate::service_plugins::ServicePlugins::default(),
-            github_login: Default::default(),
+            github_login: crate::github_plugin_account::Login::new()?,
             llm_profiles,
             rejected_subscriptions: HashMap::new(),
             conversation_catalog,

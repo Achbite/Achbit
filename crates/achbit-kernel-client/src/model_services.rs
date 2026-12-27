@@ -109,11 +109,30 @@ impl HttpKernelClient {
             .await
     }
     pub async fn github_account(&self, action: &str) -> KernelClientResult<Value> {
+        const ACCOUNT: &str = "/api/host/plugins/github/account";
+        const LOGIN: &str = "/api/host/plugins/github/login";
         let (method, route) = match action {
-            "login" => (reqwest::Method::POST, "/api/host/plugins/github/login"),
+            "login" => (reqwest::Method::POST, LOGIN),
             "link" => (reqwest::Method::POST, "/api/host/plugins/github/link"),
-            "cancel" => (reqwest::Method::DELETE, "/api/host/plugins/github/login"),
-            _ => (reqwest::Method::GET, "/api/host/plugins/github/account"),
+            "cancel" => {
+                let state: Value = self
+                    .model_service(reqwest::Method::GET, ACCOUNT, None)
+                    .await?;
+                if state["pending"] == false {
+                    return Ok(state);
+                }
+                let id = state["connectionId"].as_str().ok_or_else(|| {
+                    KernelClientError::Api("Missing GitHub connection ID. Update the Host.".into())
+                })?;
+                return self
+                    .model_service(
+                        reqwest::Method::DELETE,
+                        LOGIN,
+                        Some(&json!({"connectionId": id})),
+                    )
+                    .await;
+            }
+            _ => (reqwest::Method::GET, ACCOUNT),
         };
         self.model_service(method, route, None).await
     }

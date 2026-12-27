@@ -7,8 +7,9 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::task::JoinHandle;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Login {
+    scope: String,
     generation: u64,
     task: Option<JoinHandle<()>>,
     code: Option<String>,
@@ -17,6 +18,22 @@ pub(crate) struct Login {
 }
 
 impl Login {
+    pub(crate) fn new() -> Result<Self, String> {
+        Ok(Self {
+            scope: crate::new_runtime_ref("github")?,
+            generation: 0,
+            task: None,
+            code: None,
+            error: None,
+            verified_generation: None,
+        })
+    }
+
+    // A generation can recur when a Host reopens the same binding.
+    fn connection_id(&self) -> String {
+        format!("{}:{}", self.scope, self.generation)
+    }
+
     fn cancel(&mut self) {
         self.generation += 1;
         if let Some(task) = self.task.take() {
@@ -38,22 +55,29 @@ fn path(gui: &GuiState) -> PathBuf {
     github_account::binding_path(&gui.paths.directories.config_dir)
 }
 
+fn bound_account(gui: &GuiState) -> Result<Option<String>, Json<ApiResponse>> {
+    let stored = crate::read_optional_json_file(&path(gui))
+        .map_err(|e| ApiResponse::error("github_account_unavailable", e))?;
+    stored
+        .filter(|v| !v.is_null())
+        .map(|value| {
+            serde_json::from_value::<Account>(value)
+                .map(|a| a.login)
+                .map_err(|e| ApiResponse::error("github_account_invalid", e.to_string()))
+        })
+        .transpose()
+}
+
 fn status(gui: &GuiState, started: bool) -> Json<ApiResponse> {
-    let stored = match crate::read_optional_json_file(&path(gui)) {
-        Ok(stored) => stored,
-        Err(e) => return ApiResponse::error("github_account_unavailable", &e),
-    };
-    let account = match stored.as_ref().filter(|v| !v.is_null()) {
-        Some(v) => match serde_json::from_value::<Account>(v.clone()) {
-            Ok(a) => Some(a.login),
-            Err(e) => return ApiResponse::error("github_account_invalid", &e.to_string()),
-        },
-        None => None,
+    let account = match bound_account(gui) {
+        Ok(account) => account,
+        Err(error) => return error,
     };
     let login = &gui.github_login;
     ApiResponse::ok(
         json!({"account":account, "pending":login.task.is_some(), "code":login.code, "error":login.error,
-            "started":started,"generation":login.generation,"connected":login.verified_generation == Some(login.generation)}),
+            "started":started,"generation":login.generation,"connectionId":login.connection_id(),
+            "connected":login.verified_generation == Some(login.generation)}),
     )
 }
 
@@ -236,10 +260,64 @@ async fn authenticate(
     })
 }
 
-pub(crate) async fn cancel(ReadyState(state): ReadyState) -> Json<ApiResponse> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExpectedConnection {
+    connection_id: String,
+    account: Option<String>,
+}
+
+pub(crate) async fn cancel(
+    ReadyState(state): ReadyState,
+    expected: Option<Json<ExpectedConnection>>,
+) -> Json<ApiResponse> {
     let mut gui = state.gui.lock().expect("gui state lock");
+    cancel_pending(&mut gui, expected)
+}
+
+fn cancel_pending(
+    gui: &mut GuiState,
+    expected: Option<Json<ExpectedConnection>>,
+) -> Json<ApiResponse> {
+    // Completing the login keeps its ID so the initiating client can recognize it.
+    if gui.github_login.task.is_none()
+        || !expected.is_some_and(|e| e.connection_id == gui.github_login.connection_id())
+    {
+        return login_conflict();
+    }
     gui.github_login.cancel();
-    status(&gui, false)
+    status(gui, false)
+}
+
+pub(crate) async fn disconnect(
+    ReadyState(state): ReadyState,
+    expected: Option<Json<ExpectedConnection>>,
+) -> Json<ApiResponse> {
+    let mut gui = state.gui.lock().expect("gui state lock");
+    disconnect_bound(&mut gui, expected)
+}
+
+fn disconnect_bound(
+    gui: &mut GuiState,
+    expected: Option<Json<ExpectedConnection>>,
+) -> Json<ApiResponse> {
+    let Some(Json(expected)) = expected else {
+        return login_conflict();
+    };
+    if gui.github_login.task.is_some() || expected.connection_id != gui.github_login.connection_id()
+    {
+        return login_conflict();
+    }
+    match bound_account(gui) {
+        Ok(Some(account)) if expected.account.as_ref() == Some(&account) => {}
+        Ok(_) => return login_conflict(),
+        Err(error) => return error,
+    }
+    if let Err(e) = crate::atomic_write_json(&path(gui), &Value::Null) {
+        return ApiResponse::error("github_account_disconnect_failed", e);
+    }
+    gui.github_login.cancel();
+    status(gui, false)
 }
 
 #[cfg(all(test, unix))]
@@ -247,27 +325,95 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    fn observed(state: &Value) -> Option<Json<ExpectedConnection>> {
+        Some(Json(serde_json::from_value(state.clone()).unwrap()))
+    }
+
+    fn assert_conflict(reply: Json<ApiResponse>) {
+        assert!(!reply.ok);
+        assert_eq!(reply.error.as_deref(), Some("github_login_conflict"));
+        assert!(reply.data.is_none());
+    }
+
+    #[tokio::test]
+    async fn cancel_only_stops_the_observed_pending_login() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut gui = GuiState::open_at(tmp.path()).unwrap();
+        gui.github_login.task = Some(tokio::spawn(std::future::pending()));
+        let first = status(&gui, false).0.data.unwrap();
+        assert_conflict(cancel_pending(&mut gui, None));
+        assert!(cancel_pending(&mut gui, observed(&first)).ok);
+        assert!(gui.github_login.task.is_none());
+
+        gui.github_login.task = Some(tokio::spawn(std::future::pending()));
+        let second = status(&gui, false).0.data.unwrap();
+        assert_conflict(cancel_pending(&mut gui, observed(&first)));
+        assert!(gui.github_login.task.is_some());
+        gui.github_login.task.take().unwrap().abort();
+        gui.github_login.verified_generation = Some(gui.github_login.generation);
+        assert_conflict(cancel_pending(&mut gui, observed(&second)));
+        assert_eq!(status(&gui, false).0.data.unwrap()["connected"], true);
+    }
+
+    #[tokio::test]
+    async fn disconnect_requires_the_observed_binding_and_preserves_it_on_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut gui = GuiState::open_at(tmp.path()).unwrap();
+        let binding = path(&gui);
+        let bind = |login| {
+            crate::atomic_write_json(&binding, &json!({"login":login,"executable":"/fixture/gh"}))
+                .unwrap()
+        };
+        bind("first");
+        let old = status(&gui, false).0.data.unwrap();
+        bind("second");
+        assert_conflict(disconnect_bound(&mut gui, observed(&old)));
+        let other = status(&gui, false).0.data.unwrap();
+        drop(gui);
+
+        let mut gui = GuiState::open_at(tmp.path()).unwrap();
+        assert_conflict(disconnect_bound(&mut gui, observed(&other)));
+        assert_conflict(disconnect_bound(&mut gui, None));
+        gui.github_login.task = Some(tokio::spawn(std::future::pending()));
+        let pending = status(&gui, false).0.data.unwrap();
+        assert_conflict(disconnect_bound(&mut gui, observed(&pending)));
+        gui.github_login.task.take().unwrap().abort();
+        gui.github_login.verified_generation = Some(gui.github_login.generation);
+        let current = status(&gui, false).0.data.unwrap();
+        assert_eq!(current["account"], "second");
+        let blocked = binding.with_extension("json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        let failed = disconnect_bound(&mut gui, observed(&current));
+        assert_eq!(
+            failed.error.as_deref(),
+            Some("github_account_disconnect_failed")
+        );
+        assert_eq!(status(&gui, false).0.data.unwrap(), current);
+        std::fs::remove_dir(blocked).unwrap();
+        let result = disconnect_bound(&mut gui, observed(&current))
+            .0
+            .data
+            .unwrap();
+        assert_eq!(result["account"], Value::Null);
+        assert_eq!(result["connected"], false);
+    }
+
     #[tokio::test]
     async fn only_the_post_that_installs_a_github_login_owns_it() {
         let tmp = tempfile::tempdir().unwrap();
         let gui = Arc::new(Mutex::new(GuiState::open_at(tmp.path()).unwrap()));
-        let begin = || begin_login(&gui, 0, tmp.path().join("gh"), true).0;
-        let check_conflict = |reply: ApiResponse| {
-            assert!(!reply.ok);
-            assert_eq!(reply.error.as_deref(), Some("github_login_conflict"));
-            assert!(reply.data.is_none());
-        };
+        let begin = || begin_login(&gui, 0, tmp.path().join("gh"), true);
         let current = || status(&gui.lock().unwrap(), false).0.data.unwrap();
         // Both clients finished discovery from the same generation.
-        let winner = begin().data.unwrap();
-        check_conflict(begin());
+        let winner = begin().0.data.unwrap();
+        assert_conflict(begin());
         let other = current();
         assert_eq!(winner["started"], true);
         assert_eq!(other["started"], false);
         assert_eq!(other["generation"], winner["generation"]);
         assert_eq!(other["pending"], true);
         gui.lock().unwrap().github_login.cancel();
-        check_conflict(begin());
+        assert_conflict(begin());
         let late = current();
         assert_eq!(late["started"], false);
         assert_eq!(late["pending"], false);
@@ -291,14 +437,5 @@ mod tests {
         std::fs::write(&exe, "#!/bin/sh\necho private-diagnostic >&2\nexit 1\n").unwrap();
         let error = verify(exe, None).await.err().unwrap();
         assert!(!error.contains("private-diagnostic"));
-    }
-}
-
-pub(crate) async fn disconnect(ReadyState(state): ReadyState) -> Json<ApiResponse> {
-    let mut gui = state.gui.lock().expect("gui state lock");
-    gui.github_login.cancel();
-    match crate::atomic_write_json(&path(&gui), &Value::Null) {
-        Ok(()) => status(&gui, false),
-        Err(e) => ApiResponse::error("github_account_disconnect_failed", &e),
     }
 }

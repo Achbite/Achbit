@@ -4,10 +4,24 @@ import { Button } from '../../../ui-components';
 import { getHostConnectionHeaders, getKernelApiBase } from '../../../services/hostTarget';
 import { openExternalUrl } from '../../../services/runtimeAdapter';
 
-interface AccountStatus { started: boolean; account: string | null; pending: boolean; code: string | null; error: string | null; generation: number; connected: boolean }
+interface AccountStatus {
+  started: boolean;
+  account: string | null;
+  pending: boolean;
+  code: string | null;
+  error: string | null;
+  generation: number;
+  connectionId?: string;
+  connected: boolean;
+}
 
-async function request(language: UiLanguage, resource: 'account' | 'login' | 'link', method = 'GET', signal?: AbortSignal): Promise<AccountStatus> {
-  const response = await fetch(`${getKernelApiBase()}/host/plugins/github/${resource}`, { method, signal, headers: getHostConnectionHeaders() });
+// Older Hosts still support explicit sign-in, but cannot check a conditional DELETE.
+const loginId = (status: AccountStatus) => status.connectionId ?? status.generation;
+
+async function request(language: UiLanguage, resource: 'account' | 'login' | 'link', options: RequestInit): Promise<AccountStatus> {
+  const headers = getHostConnectionHeaders();
+  if (options.body) headers['Content-Type'] = 'application/json';
+  const response = await fetch(`${getKernelApiBase()}/host/plugins/github/${resource}`, { ...options, headers });
   const result = await response.json();
   if (result.error === 'github_login_conflict') throw new Error(t(language, 'settings.gitHubPluginAccount.conflict'));
   if (!response.ok || !result.ok) throw new Error(result.message ?? `GitHub: ${response.status}`);
@@ -25,14 +39,14 @@ export default function GitHubPluginAccount({ chinese, inline = false, deferResu
   const [refreshKey, setRefreshKey] = useState(0);
   const opened = useRef<string | null>(null);
   // A passive status refresh or a login from another surface must not approve a call.
-  const requested = useRef<number | null>(null);
+  const requested = useRef<string | number | null>(null);
   const isPending = useEffectEvent(() => status?.pending);
   const verifyUrl = 'https://github.com/login/device';
-  // Recheck the generation after another command settles instead of queuing an approval.
+  // Recheck ownership after another command settles instead of queuing an approval.
   const pauseRefresh = busy || (deferResume && status?.pending === true);
   const finishLogin = useEffectEvent((next: AccountStatus) => {
     if (requested.current === null || deferResume) return;
-    const own = requested.current === next.generation;
+    const own = requested.current === loginId(next);
     requested.current = null;
     if (own && next.connected && next.account && !next.error) onConnected?.();
   });
@@ -43,7 +57,7 @@ export default function GitHubPluginAccount({ chinese, inline = false, deferResu
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = async () => {
       try {
-        const next = await request(language, 'account', 'GET', abort.signal);
+        const next = await request(language, 'account', { method: 'GET', signal: abort.signal });
         if (abort.signal.aborted) return;
         setStatus(next);
         setStatusError('');
@@ -51,7 +65,7 @@ export default function GitHubPluginAccount({ chinese, inline = false, deferResu
         else finishLogin(next);
       } catch (e) {
         if (!abort.signal.aborted) {
-          setStatusError(String(e));
+          setStatusError(e instanceof Error ? e.message : String(e));
           if (isPending()) timer = setTimeout(() => void refresh(), 3000);
         }
       }
@@ -61,18 +75,20 @@ export default function GitHubPluginAccount({ chinese, inline = false, deferResu
   }, [pauseRefresh, refreshKey, language]);
 
   useEffect(() => {
-    if (!status?.pending || requested.current !== status.generation || !status.code || opened.current === status.code) return;
+    if (!status?.pending || requested.current !== loginId(status) || !status.code || opened.current === status.code) return;
     opened.current = status.code;
     void openExternalUrl(verifyUrl).catch(e => setError(String(e)));
-  }, [status?.pending, status?.generation, status?.code]);
+  }, [status]);
 
-  const manage = async (resource: 'account' | 'login' | 'link', method: string) => {
-    if (busy) return;
+  const manage = async (resource: 'account' | 'login' | 'link', method: 'POST' | 'DELETE') => {
+    if (busy || !status) return;
     requested.current = null;
     setBusy(true); setError('');
     try {
-      const next = await request(language, resource, method);
-      if (next.started === true) requested.current = next.generation;
+      if (method === 'DELETE' && !status.connectionId) throw new Error(t(language, 'settings.gitHubPluginAccount.updateHost'));
+      const body = method === 'DELETE' ? JSON.stringify({ connectionId: status.connectionId, account: status.account }) : undefined;
+      const next = await request(language, resource, { method, body });
+      if (next.started === true) requested.current = loginId(next);
       setStatus(next);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
