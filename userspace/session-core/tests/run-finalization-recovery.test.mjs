@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { InMemoryCommandJournal } from './support/memoryJournal.mjs';
 import { SessionService } from '../dist/local-agent/service.js';
-import { actorWith, runtimeSnapshot, fakeRunPreparation, createSession, readEvents, emptyKernel } from './local-agent-fixtures.mjs';
+import { actorWith, runtimeSnapshot, fakeRunPreparation, createSession, readEvents, emptyKernel, completedExecutionReply } from './local-agent-fixtures.mjs';
 
-async function appendStartedRun(journal, sessionId, runId) {
-  const runtime = runtimeSnapshot(runId);
+async function appendStartedRun(journal, sessionId, runId, tools) {
+  const runtime = runtimeSnapshot(runId, { tools });
   await journal.append({ type: 'message.committed', sessionId,
     payload: { messageId: 'message:original', role: 'user', content: 'Original task' } });
   await journal.append({ type: 'run.started', sessionId, runId,
@@ -60,6 +60,153 @@ async function recordReleaseFailure(journal, sessionId, runId, runtime) {
   } });
   return error;
 }
+
+async function interruptedProcessWait(t, { changeEvidence, changeStart, otherJob, lookupFailure } = {}) {
+  const journal = new InMemoryCommandJournal(), sessionId = 'session:process-wait', runId = 'run:process-wait';
+  await createSession(journal, sessionId);
+  const tool = { toolBindingRef: 'binding:process', name: 'process', description: 'Manage a command',
+    origin: 'coreBuiltin', availability: 'callable', possibleEffects: ['process'], inputSchema: { type: 'object' } };
+  const runtime = await appendStartedRun(journal, sessionId, runId, [tool]);
+  const append = (type, payload, callId) => journal.append({ type, sessionId, runId, payload, ...(callId && { callId }) });
+  async function request(input, output, name = input.action) {
+    const callId = 'call:' + name, attemptId = 'attempt:' + name, providerRequestId = 'request:' + name;
+    await append('context.composed', { providerRequestId, purpose: 'agent', responseConstraint: 'normal',
+      dynamicInstructionBytes: 0, messages: [], workspaceBindings: [], tools: [], modelView: { throughSequence: 3, additions: [] },
+      partitions: ['instructions', 'sessionControls', 'tools', 'workspaceBindings', 'contextProviders', 'journalMessages', 'filesystemReferences']
+        .map(kind => ({ kind, itemCount: kind === 'instructions' ? 1 : 0, requestShapeUnits: kind === 'instructions' ? 24 : 0 })) });
+    await append('tool.requested', { providerCallId: callId, attemptId, toolName: tool.name, input }, callId);
+    await append('provider.turn.settled', { providerRequestId, purpose: 'agent', outcome: 'completed',
+      providerRuntimeRef: runtime.provider.providerRuntimeRef, orderedCallIds: [callId] });
+    const { record } = completedExecutionReply({ ...runtime, sessionId, runId, callId, attemptId,
+      toolBindingRef: tool.toolBindingRef, toolName: tool.name, input }, output);
+    record.preparedEffect.providerRef = 'achbit:processes';
+    return record;
+  }
+  const active = { sessionId, runId, jobId: 'job:command', callId: 'call:start', attemptId: 'attempt:start',
+    revision: 1, status: 'active', startedAt: '100', toolName: 'bash', command: 'build', targets: ['.'],
+    output: { stdout: '', stderr: '', stdoutBytes: 0, stderrBytes: 0, truncated: false } };
+  const start = await request({ action: 'start', tool: 'bash', input: { command: 'build' } }, { job: active });
+  Object.assign(start.preparedEffect, { operation: 'bash', processExecutionScope: 'host' });
+  changeStart?.(start);
+  await append('tool.completed', { record: start }, active.callId);
+  const final = { ...active, revision: 5, status: 'completed', completedAt: '200',
+    result: { executionScope: 'host', exitCode: 0, timedOut: false, durationMs: 100,
+      details: { host: { v: 1, commandOutcome: 'exited', processReaped: true, outputArchived: true, tempCleanup: 'removed' } } } };
+  const revisions = { [active.jobId]: 3 }, live = [];
+  if (otherJob) {
+    const job = { ...active, jobId: 'job:other', callId: 'call:other', attemptId: 'attempt:other' };
+    const record = await request(start.input, { job }, 'other');
+    Object.assign(record.preparedEffect, { operation: 'bash', processExecutionScope: 'host' });
+    await append('tool.completed', { record }, job.callId);
+    revisions[job.jobId] = job.revision;
+    live.push({ ...job, status: 'completed', revision: 2, result: final.result, completedAt: '180' });
+  }
+  const wait = await request({ action: 'wait', jobId: active.jobId, waitSeconds: 8 },
+    { job: final, wait: { jobId: active.jobId, timeoutSeconds: 8 } });
+  await append('process.updated', { job: { ...active, revision: 3 } }, active.callId);
+  const settlement = { outcome: 'failed', error: { code: 'tool_cancel_cleanup_failed', message: 'Control deadline expired' } };
+  await append('run.finishing', settlement);
+  await recordReleaseFailure(journal, sessionId, runId, runtime);
+  changeEvidence?.({ wait, final, host: final.result.details.host });
+  let waitReads = 0;
+  const releases = [];
+  const kernel = emptyKernel({
+    async readProcesses(input) {
+      assert.deepEqual(input, { sessionId, runId, cancel: true, revisions });
+      return live;
+    },
+    async readRecord(callId) {
+      assert.equal(callId, wait.callId);
+      if (++waitReads > 1 || lookupFailure) throw new Error('wait_record_unavailable');
+      return structuredClone(wait);
+    },
+  });
+  const actor = actorWith(journal, sessionId, noProvider, kernel, {
+    async prepare() { assert.fail('Cold cleanup cannot reconstruct the executor'); },
+    async release(request) {
+      releases.push(request);
+      assert.deepEqual((await readEvents(journal, sessionId)).at(-1).payload.job, final);
+      return { kernelCatalogSnapshotRef: request.kernelCatalogSnapshotRef, alreadyReleased: false, recoveredAfterRestart: true };
+    },
+  }, 'cold-wait');
+  t.after(() => actor.dispose());
+  await actor.submit({ schemaVersion: 'achbit.command.v3', type: 'run.cancel', sessionId, runId, commandId: 'command:cleanup' });
+  const events = await readEvents(journal, sessionId);
+  return { events, releases, settlement, wait, final, live, waitReads };
+}
+
+test('cold stop journals the lost process terminal from a matching Kernel wait receipt before release', async t => {
+  const { events, releases, settlement, wait, final, waitReads } = await interruptedProcessWait(t);
+  assert.deepEqual(events.slice(-4).map(event => event.type), ['process.updated', 'run.runtime.released', 'tool.completed', 'run.settled']);
+  assert.equal(releases.length, 1);
+  assert.equal(waitReads, 1);
+  assert.equal(events.at(-4).callId, final.callId);
+  assert.deepEqual(events.at(-4).payload.job, final);
+  assert.equal(events.at(-3).payload.recoveredAfterRestart, true);
+  assert.deepEqual(events.at(-2).payload.record, wait);
+  assert.deepEqual(events.at(-1).payload, settlement);
+});
+
+test('cold stop rejects unrelated waits, stale jobs and missing physical cleanup evidence', async t => {
+  for (const change of [
+    ({ wait }) => { wait.sessionId = 'session:other'; },
+    ({ wait }) => { wait.attemptId = 'attempt:other'; },
+    ({ wait }) => { wait.input.jobId = 'job:other'; },
+    ({ wait }) => { wait.preparedEffect.toolBindingRef = 'binding:other'; },
+    ({ wait }) => { wait.preparedEffect.origin = 'extension'; },
+    ({ wait }) => { wait.output.wait.jobId = 'job:other'; },
+    ({ final }) => { final.sessionId = 'session:other'; },
+    ({ final }) => { final.runId = 'run:other'; },
+    ({ final }) => { final.jobId = 'job:other'; },
+    ({ final }) => { final.callId = 'call:other'; },
+    ({ final }) => { final.attemptId = 'attempt:other'; },
+    ({ final }) => { final.startedAt = '101'; },
+    ({ final }) => { final.revision = 3; },
+    ({ final }) => { final.result.executionScope = 'workspace'; },
+    ({ host }) => { host.v = 2; },
+    ({ host }) => { delete host.processReaped; },
+    ({ host }) => { delete host.outputArchived; },
+    ({ host }) => { host.tempCleanup = 'failed'; },
+  ]) {
+    const { events, releases } = await interruptedProcessWait(t, { changeEvidence: change });
+    assert.deepEqual(releases, [], String(change));
+    assert.equal(events.at(-1).type, 'run.runtime.release_failed', String(change));
+    assert.equal(events.filter(e => e.type === 'process.updated').length, 1, String(change));
+    assert.ok(!events.some(e => e.type === 'run.runtime.released' || e.type === 'run.settled'), String(change));
+  }
+});
+
+test('cold stop needs the matching host launch as well as the terminal wait', async t => {
+  for (const change of [
+    start => { start.preparedEffect.processExecutionScope = 'workspace'; },
+    start => { start.preparedEffect.providerRef = 'provider:other'; },
+    start => { start.kernelCatalogSnapshotRef = 'kernel-catalog:other'; },
+    start => { start.output.job = { ...start.output.job, attemptId: 'attempt:other' }; },
+  ]) {
+    const { events, releases } = await interruptedProcessWait(t, { changeStart: change });
+    assert.deepEqual(releases, [], String(change));
+    assert.equal(events.at(-1).type, 'run.runtime.release_failed', String(change));
+    assert.equal(events.filter(e => e.type === 'process.updated').length, 1, String(change));
+  }
+});
+
+test('cold stop preserves live terminals before a missing job lookup even if the lookup fails', async t => {
+  for (const lookupFailure of [true, false]) {
+    const { events, releases, settlement, final, live } = await interruptedProcessWait(t, { otherJob: true, lookupFailure });
+    const terminals = events.filter(e => e.type === 'process.updated' && e.payload.job.status !== 'active');
+    assert.deepEqual(terminals.map(e => e.payload.job), lookupFailure ? live : [...live, final]);
+    if (lookupFailure) {
+      assert.equal(events.at(-1).type, 'run.runtime.release_failed');
+      assert.equal(events.at(-1).payload.error.message, 'wait_record_unavailable');
+      assert.deepEqual(releases, []);
+      assert.ok(!events.some(e => e.type === 'run.runtime.released' || e.type === 'run.settled'));
+    } else {
+      assert.equal(releases.length, 1);
+      assert.equal(events.at(-1).type, 'run.settled');
+      assert.deepEqual(events.at(-1).payload, settlement);
+    }
+  }
+});
 
 for (const status of ['running', 'waiting', 'releasing']) {
   test(`explicitly deleting an interrupted ${status} run checks its current owners without recovery`, async t => {

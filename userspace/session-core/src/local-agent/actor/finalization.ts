@@ -1,6 +1,9 @@
 import type { AgentComposition } from '../plugins.js';
-import type { NewSessionEvent, RunSettlement } from '@achbit/protocol';
-import { type LoopSnapshot, terminalToolEvents } from '../loop.js';
+import { readHostShellReceipt, type ManagedProcessSnapshot, type NewSessionEvent, type RunSettlement, type ToolExecutionRecord } from '@achbit/protocol';
+import { type LoopSnapshot, pendingToolRequests, terminalToolEvents } from '../loop.js';
+import { assertToolRecordIdentity, expectedToolRecordIdentity } from '../loopTools.js';
+import { isRecord } from '../loopFacts.js';
+import { managedJobFromRecord } from '../modelToolResult.js';
 import { errorFact } from '../loopFailure.js';
 import { terminalCapacityEvents } from '../agentCapacity.js';
 
@@ -15,6 +18,62 @@ interface FinalizationPort {
   loadSnapshot(): Promise<LoopSnapshot>;
 }
 
+function matchesProcessRecord(record: ToolExecutionRecord, expected: ReturnType<typeof expectedToolRecordIdentity>): boolean {
+  const effect = record.preparedEffect;
+  if (record.outcome !== 'completed' || effect.origin !== 'coreBuiltin' || effect.providerRef !== 'achbit:processes') return false;
+  assertToolRecordIdentity(record, expected);
+  assertToolRecordIdentity({ ...effect, input: record.input }, expected);
+  return true;
+}
+
+// A Host may persist a wait result after Session loses the feed. Persist the
+// process fact before release and reuse the verified wait for tool settlement.
+async function recoverWaitTerminals(
+  kernel: FinalizationPort['kernel'], snapshot: LoopSnapshot, runId: string, missing: ManagedProcessSnapshot[],
+) {
+  const terminals: ManagedProcessSnapshot[] = [];
+  const waits = new Map<string, ToolExecutionRecord>();
+  for (const request of pendingToolRequests(snapshot.events, runId)) {
+    const { toolName, input } = request.payload;
+    if (toolName !== 'process' || input.action !== 'wait') continue;
+    const active = missing.find(job => job.jobId === input.jobId);
+    if (!active?.attemptId || terminals.some(job => job.jobId === active.jobId)) continue;
+    const wait = await kernel.readRecord(request.callId);
+    if (!wait || !matchesProcessRecord(wait, expectedToolRecordIdentity(snapshot, request))
+      || wait.preparedEffect.operation !== 'process' || wait.outcome !== 'completed'
+      || !isRecord(wait.output) || !isRecord(wait.output.wait) || wait.output.wait.jobId !== active.jobId) continue;
+    const job = managedJobFromRecord(wait);
+    if (!job || job.status !== 'completed' || job.revision <= active.revision || job.jobId !== active.jobId
+      || job.sessionId !== snapshot.state.sessionId || job.runId !== runId || job.callId !== active.callId
+      || job.attemptId !== active.attemptId || job.startedAt !== active.startedAt || job.toolName !== active.toolName) continue;
+    const launch = snapshot.events.find(event => event.type === 'tool.requested' && event.runId === runId && event.callId === job.callId);
+    const completed = snapshot.events.find(event => event.type === 'tool.completed' && event.runId === runId && event.callId === job.callId);
+    if (launch?.type !== 'tool.requested' || completed?.type !== 'tool.completed'
+      || launch.payload.toolName !== 'process' || launch.payload.input.action !== 'start'
+      || launch.payload.attemptId !== job.attemptId || completed.sequence >= request.sequence) continue;
+    const start = completed.payload.record;
+    if (!matchesProcessRecord(start, expectedToolRecordIdentity(snapshot, launch))
+      || start.preparedEffect.operation !== job.toolName || start.preparedEffect.processExecutionScope !== 'host') continue;
+    const original = managedJobFromRecord(start);
+    if (!original || original.status !== 'active' || original.revision > active.revision
+      || original.jobId !== job.jobId || original.sessionId !== job.sessionId || original.runId !== job.runId
+      || original.callId !== job.callId || original.attemptId !== job.attemptId || original.startedAt !== job.startedAt
+      || original.toolName !== job.toolName) continue;
+    const receipt = readHostShellReceipt(job, job.result);
+    if (receipt?.processReaped && receipt.outputArchived && receipt.tempCleanup === 'removed') {
+      terminals.push(job);
+      waits.set(request.callId, wait);
+    }
+  }
+  return { terminals, waits };
+}
+
+async function appendProcessTerminals(port: FinalizationPort, runId: string, jobs: ManagedProcessSnapshot[]): Promise<void> {
+  if (jobs.length) await port.appendLifecycleEvents(jobs.map(job => ({
+    type: 'process.updated', sessionId: port.sessionId, runId, callId: job.callId, payload: { job },
+  })));
+}
+
 export async function finalizeRun(
   port: FinalizationPort,
   snapshot: LoopSnapshot,
@@ -23,6 +82,7 @@ export async function finalizeRun(
 ): Promise<boolean> {
   const runtime = snapshot.state.runRuntimeSnapshots[runId];
   if (!runtime) throw new Error('run_runtime_snapshot_missing');
+  let verifiedWaits: ReadonlyMap<string, ToolExecutionRecord> | undefined;
   if (!snapshot.state.runRuntimeReleases[runId]) {
     let released;
     try {
@@ -36,8 +96,14 @@ export async function finalizeRun(
           const jobs = await port.kernel.readProcesses({ sessionId: port.sessionId, runId, revisions, cancel: true });
           const changed = jobs.filter(job => owned.some(old => old.jobId === job.jobId && old.callId === job.callId
             && old.attemptId === job.attemptId && job.revision > old.revision) && job.status !== 'active');
-          if (changed.length) await port.appendLifecycleEvents(changed.map(job => ({ type:'process.updated', sessionId:port.sessionId,
-            runId, callId:job.callId, payload:{job} })));
+          // Keep live receipts durable even if a separate archived wait cannot be read.
+          await appendProcessTerminals(port, runId, changed);
+          const missing = owned.filter(old => !jobs.some(job => job.jobId === old.jobId));
+          if (missing.length) {
+            const recovered = await recoverWaitTerminals(port.kernel, snapshot, runId, missing);
+            await appendProcessTerminals(port, runId, recovered.terminals);
+            verifiedWaits = recovered.waits;
+          }
         }
       }
       snapshot = await port.loadSnapshot();
@@ -92,7 +158,7 @@ export async function finalizeRun(
     snapshot = await port.loadSnapshot();
   }
   const tools = await terminalToolEvents(
-    snapshot, runId, port.kernel, settlement,
+    snapshot, runId, port.kernel, settlement, verifiedWaits,
   );
   await port.appendLifecycleEvents([
     ...tools, ...terminalCapacityEvents(snapshot.events, runId, settlement),
