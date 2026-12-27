@@ -1,3 +1,4 @@
+import { isExactRecord, validDisplayName } from './ports/validation.js';
 import { permissionSettings, validatePermissionPatches } from '@achbit/protocol';
 import type { UserSettings, RunRuntimeSnapshot } from '@achbit/protocol';
 
@@ -27,8 +28,7 @@ export interface RunPluginConfig {
 
 export function decodeRunPluginConfig(value: unknown): RunPluginConfig {
   if (
-    !isRecord(value)
-    || !hasExactKeys(value, [
+    !isExactRecord(value, [
       'extensionGenerationRef',
       'permissions',
       'selectedPlugins',
@@ -42,14 +42,11 @@ export function decodeRunPluginConfig(value: unknown): RunPluginConfig {
   const seen = new Set<string>();
   const selectedPlugins = value.selectedPlugins.map((item) => {
     if (
-      !isRecord(item)
-      || !hasExactKeys(item, ['uri', 'displayName', 'capabilitySummary'])
+      !isExactRecord(item, ['uri', 'displayName', 'capabilitySummary'])
       || typeof item.uri !== 'string'
       || !/^plugin:\/\/[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(item.uri)
       || seen.has(item.uri)
-      || typeof item.displayName !== 'string'
-      || !item.displayName.trim()
-      || item.displayName.length > 160
+      || !validDisplayName(item.displayName, 160)
       || typeof item.capabilitySummary !== 'string'
       || !item.capabilitySummary.trim()
     ) {
@@ -80,15 +77,6 @@ export function runtimeInstructions(instructions: readonly InstructionContributi
   return Object.freeze([...instructions]
     .sort((left, right) => left.id.localeCompare(right.id, 'en'))
     .map((instruction) => Object.freeze({ ...instruction })));
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  return Object.keys(value).length === keys.length
-    && Object.keys(value).every((key) => keys.includes(key));
 }
 
 function isIdentifier(value: unknown): value is string {

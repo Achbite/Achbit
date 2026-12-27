@@ -841,3 +841,63 @@ fn localized_project_skill_names_keep_distinct_stable_identities() {
         assert_eq!(selected.plugins[0].capability_summary, *description);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn skill_mounts_use_the_exact_registered_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let requested = temp.path().join("demo ");
+    let other = temp.path().join("demo");
+    let name = format!("A{}", "界".repeat(159));
+    for root in [&requested, &other] {
+        fs::create_dir(root).unwrap();
+        fs::write(
+            root.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Fixture\n---\nRead the guide."),
+        )
+        .unwrap();
+    }
+    let settings = |enabled: bool| {
+        json!({
+            "skills.mounts": json!([{"id":"example","path":requested,"enabled":enabled}]).to_string()
+        })
+    };
+    let (entries, _) = skill_catalog_entries(&settings(true), &[]).unwrap();
+    let target = requested.join("SKILL.md").canonicalize().unwrap();
+    let selected = entries
+        .iter()
+        .find_map(|entry| match entry {
+            PluginCatalogEntry::Skill(skill) if skill.path == target => Some(skill),
+            _ => None,
+        })
+        .expect("mounted Skill must use the requested directory");
+    assert_eq!(skill_plugin(selected).unwrap().public.display_name, name);
+    fs::write(&target, "---\nname: |\n  构建\ndescription: x\n---\n").unwrap();
+    assert_eq!(skill_plugin(selected).unwrap().public.display_name, "构建");
+    fs::write(
+        &target,
+        "---\nname: |\n  构建\n  测试\ndescription: x\n---\n",
+    )
+    .unwrap();
+    assert!(skill_plugin(selected).is_err());
+    let (_, claims) = skill_catalog_entries(&settings(false), &[]).unwrap();
+    assert!(claims.disabled(&target));
+    assert!(!claims.disabled(&other.join("SKILL.md").canonicalize().unwrap()));
+}
+
+#[test]
+fn plugin_selection_counts_unicode_characters() {
+    let mut inputs = vec![PluginSelectionInput {
+        selection_id: "selection:computer".into(),
+        previous_mcp_registration: None,
+        uri: "plugin://computer-use@builtin".into(),
+        label: "🛠".repeat(160),
+    }];
+    resolve_plugin_selection(&json!({}), &[], &mut inputs, false, &[]).unwrap();
+    inputs[0].label.push('A');
+    assert!(
+        resolve_plugin_selection(&json!({}), &[], &mut inputs, false, &[])
+            .unwrap_err()
+            .starts_with("plugin_selection_invalid:")
+    );
+}

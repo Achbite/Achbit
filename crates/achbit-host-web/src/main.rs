@@ -645,14 +645,18 @@ mod tests {
         ));
     }
 
+    fn assert_exact_route(method: &str, other: &str, path: &str) {
+        assert!(host_proxy_path_allowed(method, path), "{method} {path}");
+        assert!(!host_proxy_path_allowed(other, path), "{other} {path}");
+        assert!(
+            !host_proxy_path_allowed(method, &format!("{path}/extra")),
+            "{path}"
+        );
+    }
+
     #[test]
     fn plugin_installation_has_one_explicit_host_proxy_route() {
-        assert!(host_proxy_path_allowed("POST", "/api/host/plugins/install"));
-        assert!(!host_proxy_path_allowed("GET", "/api/host/plugins/install"));
-        assert!(!host_proxy_path_allowed(
-            "POST",
-            "/api/host/plugins/install/extra"
-        ));
+        assert_exact_route("POST", "GET", "/api/host/plugins/install");
     }
 
     #[tokio::test]
@@ -713,33 +717,18 @@ mod tests {
 
     #[test]
     fn host_proxy_exposes_only_the_exact_plugin_catalog_get_route() {
-        assert!(host_proxy_path_allowed("GET", "/api/conversation/plugins"));
-        assert!(!host_proxy_path_allowed(
-            "POST",
-            "/api/conversation/plugins"
-        ));
-        assert!(!host_proxy_path_allowed(
-            "GET",
-            "/api/conversation/plugins/extra"
-        ));
+        assert_exact_route("GET", "POST", "/api/conversation/plugins");
     }
 
     #[test]
     fn host_proxy_exposes_service_status_to_the_plugins_page() {
-        assert!(host_proxy_path_allowed("GET", "/api/plugin-services"));
-        assert!(!host_proxy_path_allowed("POST", "/api/plugin-services"));
-        assert!(!host_proxy_path_allowed(
-            "GET",
-            "/api/plugin-services/extra"
-        ));
+        assert_exact_route("GET", "POST", "/api/plugin-services");
     }
 
     #[test]
     fn host_proxy_exposes_live_notifications_only_as_get() {
         for path in ["/api/conversation/events", "/api/plugin-services/events"] {
-            assert!(host_proxy_path_allowed("GET", path), "{path}");
-            assert!(!host_proxy_path_allowed("POST", path), "{path}");
-            assert!(!host_proxy_path_allowed("GET", &format!("{path}/extra")));
+            assert_exact_route("GET", "POST", path);
         }
     }
 

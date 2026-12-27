@@ -3,8 +3,9 @@ import { runProjectWorker } from './local-agent/projectWorker.js';
 import { SessionNotifications } from './sessionNotifications.js';
 import type { SessionObservationSink } from './local-agent/observation.js';
 import { LoopFailure } from './local-agent/loopFailure.js';
-import { validLogicalPath } from './local-agent/workspaceBindings.js';
-import { decodeAgentContext, decodeAgentSettings, isLlmReasoningEffort } from '@achbit/protocol';
+import { validReasoningOverride, validateFilesystemReferences, validWorkspaceBinding } from './local-agent/actor/validation.js';
+import { hasExactKeys, isRecord, validDisplayName } from './local-agent/ports/validation.js';
+import { decodeAgentContext, decodeAgentSettings } from '@achbit/protocol';
 import { isShellAuthorizationScope } from '@achbit/protocol';
 import { corePromptInstructions } from './local-agent/coreInstructions.js';
 import { achbitProductComponents } from './local-agent/productInstructions.js';
@@ -319,7 +320,7 @@ function decodeCommand(value: unknown): ConversationCommand {
         !hasExactKeys(value, [
           'schemaVersion', 'type', 'commandId', 'sessionId', 'workspaceBinding',
         ])
-        || !isWorkspaceBinding(value.workspaceBinding)
+        || !validWorkspaceBinding(value.workspaceBinding)
       ) {
         throw new Error('conversation_command_invalid');
       }
@@ -344,8 +345,7 @@ function decodeCommand(value: unknown): ConversationCommand {
         || (value.runId !== undefined && !validId(value.runId))
         || (value.planMode !== undefined && value.planMode !== 'manual')
         || typeof value.text !== 'string'
-        || (value.filesystemReferences !== undefined
-          && !isFilesystemReferenceArray(value.filesystemReferences))
+        || validateFilesystemReferences(value.filesystemReferences)
         || (value.profileId !== undefined && !validModelProfileId(value.profileId))
         || (value.reasoningEffortOverride !== undefined && !validReasoningOverride(value.reasoningEffortOverride))
         || !validPluginSelections(value.pluginSelections)
@@ -364,8 +364,7 @@ function decodeCommand(value: unknown): ConversationCommand {
         )
         || typeof value.task !== 'string'
         || !value.task.trim()
-        || (value.filesystemReferences !== undefined
-          && !isFilesystemReferenceArray(value.filesystemReferences))
+        || validateFilesystemReferences(value.filesystemReferences)
         || (value.profileId !== undefined && !validModelProfileId(value.profileId))
         || (value.reasoningEffortOverride !== undefined && !validReasoningOverride(value.reasoningEffortOverride))
         || !validPluginSelections(value.pluginSelections)
@@ -448,76 +447,6 @@ function decodeCommand(value: unknown): ConversationCommand {
   }
 }
 
-function validReasoningOverride(value: unknown): boolean {
-  return value === null || isLlmReasoningEffort(value);
-}
-
-function hasExactKeys(
-  value: Record<string, unknown>,
-  required: readonly string[],
-  optional: readonly string[] = [],
-): boolean {
-  const allowed = new Set([...required, ...optional]);
-  return required.every((key) => Object.hasOwn(value, key))
-    && Object.keys(value).every((key) => allowed.has(key));
-}
-
-function isWorkspaceBinding(value: unknown): value is {
-  workspaceId: string;
-  displayName: string;
-} {
-  return isRecord(value)
-    && Object.keys(value).every((key) => ['workspaceId', 'displayName'].includes(key))
-    && validId(value.workspaceId)
-    && typeof value.displayName === 'string'
-    && Boolean(value.displayName.trim())
-    && value.displayName.length <= 160
-    && !/[\u0000-\u001f\u007f]/u.test(value.displayName);
-}
-
-function isFilesystemReferenceArray(value: unknown): boolean {
-  if (!Array.isArray(value) || value.length > 8) return false;
-  const referenceIds = new Set<string>();
-  const targets = new Set<string>();
-  return value.every((reference) => {
-    if (!isRecord(reference)) return false;
-    const commonKeys = ['referenceId', 'workspaceId', 'logicalPath', 'displayName', 'kind'];
-    const allowedKeys = reference.kind === 'file'
-      ? [...commonKeys, 'mediaType', 'byteLength']
-      : commonKeys;
-    if (
-      !hasExactKeys(reference, allowedKeys, reference.kind === 'file' ? ['source'] : [])
-      || (reference.source !== undefined && reference.source !== 'pastedText')
-      || !validId(reference.referenceId)
-      || referenceIds.has(reference.referenceId)
-      || !isWorkspaceBinding({
-        workspaceId: reference.workspaceId,
-        displayName: reference.displayName,
-      })
-      || typeof reference.logicalPath !== 'string'
-      || !validLogicalPath(reference.logicalPath)
-    ) return false;
-    const target = `${reference.workspaceId}\0${reference.logicalPath}`;
-    if (targets.has(target)) return false;
-    if (reference.kind === 'file') {
-      if (
-        reference.logicalPath === '.'
-        || typeof reference.mediaType !== 'string'
-        || !reference.mediaType.trim()
-        || reference.mediaType.length > 128
-        || typeof reference.byteLength !== 'number'
-        || !Number.isSafeInteger(reference.byteLength)
-        || reference.byteLength < 0
-      ) return false;
-    } else if (reference.kind !== 'directory' || reference.logicalPath !== '.') {
-      return false;
-    }
-    referenceIds.add(reference.referenceId);
-    targets.add(target);
-    return true;
-  });
-}
-
 function validHostBinding(value:unknown):boolean {
   return value===undefined || isRecord(value) && hasExactKeys(value,['hostInstanceId','windowLabel'])
     && validId(value.hostInstanceId) && validId(value.windowLabel);
@@ -542,9 +471,7 @@ function validPluginSelections(value: unknown): boolean {
       || !validId(selection.selectionId)
       || typeof selection.uri !== 'string'
       || !/^plugin:\/\/[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(selection.uri)
-      || typeof selection.label !== 'string'
-      || !selection.label.trim()
-      || selection.label.length > 160
+      || !validDisplayName(selection.label, 160)
       || selectionIds.has(selection.selectionId)
       || uris.has(selection.uri)
     ) return false;
@@ -687,11 +614,7 @@ function decodeWorkspaceBindings(value: unknown): Array<{
   const seen = new Set<string>();
   return value.map((candidate) => {
     if (
-      !isRecord(candidate)
-      || Object.keys(candidate).some((key) => !['workspaceId', 'displayName'].includes(key))
-      || !validId(candidate.workspaceId)
-      || typeof candidate.displayName !== 'string'
-      || !candidate.displayName.trim()
+      !validWorkspaceBinding(candidate)
       || seen.has(candidate.workspaceId)
     ) throw new Error('session_service_field_invalid:workspaceBindings');
     seen.add(candidate.workspaceId);
@@ -714,10 +637,6 @@ function decodePlanResponse(value: unknown): boolean {
 
 function positiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 export function reportBridgeFailure(error: unknown): void {

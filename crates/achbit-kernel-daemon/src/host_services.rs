@@ -127,7 +127,7 @@ struct ResolvedWorkspaceRoot {
 }
 
 fn resolve_workspace_root(path: &str) -> Result<ResolvedWorkspaceRoot, KernelErrorEnvelope> {
-    let source = PathBuf::from(path.trim());
+    let source = PathBuf::from(path);
     if source.is_dir() {
         let root = source.canonicalize().map_err(|error| {
             host_service_error(
@@ -410,4 +410,24 @@ fn host_service_error(code: &str, message: impl Into<String>) -> KernelErrorEnve
         message_key: None,
         args: None,
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn host_workspace_opens_only_the_requested_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let requested = temp.path().join("demo ");
+    fs::create_dir(temp.path().join("demo")).unwrap();
+    fs::create_dir(&requested).unwrap();
+    let service = HostWorkspaceService::default();
+    let path = requested.to_str().unwrap();
+    let HostWorkspaceOutput::Opened(result) = service.open(path.into()).unwrap().output else {
+        panic!("Expected an opened workspace");
+    };
+    assert_eq!(
+        Path::new(&result.workspace.root_path),
+        requested.canonicalize().unwrap()
+    );
+    fs::remove_dir(&requested).unwrap();
+    assert!(service.open(path.into()).is_err());
 }

@@ -247,9 +247,11 @@ fn scan(
             let (Some(name), Some(description)) = (meta.name, meta.description) else {
                 continue;
             };
-            let name = name.trim();
+            let Some(name) = skill_name(&name) else {
+                continue;
+            };
             let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
-            if name.is_empty() || name.chars().any(char::is_control) || description.is_empty() {
+            if description.is_empty() {
                 continue;
             }
             let slug = project_skill_slug(name);
