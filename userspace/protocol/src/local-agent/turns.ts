@@ -52,7 +52,7 @@ export interface ProviderNativeReplay {
   content: JsonObject[];
 }
 
-export function decodeProviderNativeReplay(value: unknown): ProviderNativeReplay {
+export function assertProviderNativeReplay(value: unknown): asserts value is ProviderNativeReplay {
   const object = (item: unknown): item is JsonObject => !!item && typeof item === 'object' && !Array.isArray(item);
   if (!object(value) || Object.keys(value).some(key => key !== 'apiSurface' && key !== 'content')
     || value.apiSurface !== 'anthropicMessages' || !Array.isArray(value.content) || !value.content.length) {
@@ -67,7 +67,11 @@ export function decodeProviderNativeReplay(value: unknown): ProviderNativeReplay
         && typeof block.name === 'string' && block.name.length > 0 && object(block.input);
     if (!valid) throw new Error('provider_native_replay_invalid');
   }
-  return { apiSurface: 'anthropicMessages', content: structuredClone(value.content) as JsonObject[] };
+}
+
+export function decodeProviderNativeReplay(value: unknown): ProviderNativeReplay {
+  assertProviderNativeReplay(value);
+  return structuredClone(value);
 }
 
 export type ProcessDeliveryRef = Pick<ManagedProcessSnapshot, 'sessionId' | 'runId' | 'callId' | 'attemptId' | 'jobId' | 'revision'>;

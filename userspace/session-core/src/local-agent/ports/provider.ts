@@ -1,7 +1,7 @@
 import { LocalAgentHttpPort, transportErrorMessage } from './transport.js';
 import {
   type ProviderPort, type ProviderRequest, type ProviderEvent, type JsonObject,
-  decodeProviderNativeReplay, isLocalAgentErrorValue,
+  assertProviderNativeReplay, isLocalAgentErrorValue,
 } from '@achbit/protocol';
 import { LoopFailure, errorFact } from '../loopFailure.js';
 import { isExactRecord, isNonEmptyText, isRecord } from './validation.js';
@@ -161,7 +161,7 @@ function decodeProviderFrame(frame: string): ProviderEvent {
         if (Object.hasOwn(value.data, 'reasoningSignature')) fields.push('reasoningSignature');
         if (Object.hasOwn(value.data, 'providerReplay')) {
           fields.push('providerReplay');
-          decodeProviderNativeReplay(value.data.providerReplay);
+          assertProviderNativeReplay(value.data.providerReplay);
         }
       if (
         !isExactRecord(value.data, fields)

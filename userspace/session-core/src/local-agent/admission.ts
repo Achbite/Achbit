@@ -2,8 +2,9 @@ import { decodeAgentCapabilities, decodeAgentSettings, decodeContextManagementSe
 import { isSessionAuthorizationScope } from '@achbit/protocol';
 import { isLocalAgentErrorValue, SESSION_CONTROL_PLUGIN_ACTIVATE, SESSION_EVENT_VERSION } from '@achbit/protocol';
 import type { CommandReply, ConversationCommand, NewSessionEvent, SessionEvent } from '@achbit/protocol';
-import { loopSnapshot, pendingToolRequests, type LoopSnapshot } from './loop.js';
-import { reduceSession } from './reducer.js';
+import { pendingToolRequests, type LoopSnapshot } from './loop.js';
+import { activeSessionEvents } from './conversationHistory.js';
+import { recoverSession, reduceSession } from './reducer.js';
 import { admitModelView } from './modelView.js';
 import { deliveredByRequest, deliveryKey } from './processDelivery.js';
 import { capacityTicket, type CapacityCall } from './agentCapacity.js';
@@ -20,18 +21,28 @@ export function admitSessionEvents(
   command?: { input: ConversationCommand; reply: Omit<CommandReply, 'revision'> },
 ): void {
   if (command) admitCommandBatch(current, command.input, events, command.reply);
-  let snapshot = current;
+  // Only subsequent events need the tentative history. Never append to the caller's snapshot.
+  let state = current.state;
+  let journal: SessionEvent[] | undefined;
+  let active: SessionEvent[] | undefined;
   for (const [index, event] of events.entries()) {
-    admitEvent(snapshot, event, events, index);
+    admitEvent({ state, journalEvents: journal ?? current.journalEvents, events: active ?? current.events }, event, events, index);
     const candidate = {
       ...event, schemaVersion: SESSION_EVENT_VERSION,
-      eventId: 'admission', sequence: snapshot.state.revision + 1,
+      eventId: 'admission', sequence: state.revision + 1,
       occurredAt: '1970-01-01T00:00:00.000Z',
     } as SessionEvent;
-    const journalEvents = [...snapshot.journalEvents, candidate];
-    snapshot = event.type === 'conversation.revised'
-      ? loopSnapshot(current.state.sessionId, journalEvents)
-      : { journalEvents, events: [...snapshot.events, candidate], state: reduceSession(snapshot.state, candidate) };
+    if (event.type === 'conversation.revised') {
+      (journal ??= [...current.journalEvents]).push(candidate);
+      active = activeSessionEvents(journal);
+      state = recoverSession(state.sessionId, journal);
+    } else {
+      state = reduceSession(state, candidate);
+      if (index + 1 < events.length) {
+        (journal ??= [...current.journalEvents]).push(candidate);
+        (active ??= [...current.events]).push(candidate);
+      }
+    }
   }
 }
 
@@ -179,7 +190,7 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
   const { state, events } = snapshot;
   if (event.sessionId !== state.sessionId) throw new Error('session_event_identity_mismatch');
   const runId = 'runId' in event ? event.runId : undefined;
-  const pendingProvider = state.contextCompositions.some((receipt) => receipt.runId === runId
+  const hasPendingProvider = () => state.contextCompositions.some((receipt) => receipt.runId === runId
     && !state.providerTurns[receipt.providerRequestId]);
   const userInput = event.type === 'input.accepted' || event.type === 'message.committed' && event.payload.role !== 'assistant';
   const revokedGrant = event.type === 'approval.revoked'
@@ -251,7 +262,7 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
         throw new Error('agent_assignment_input_invalid');
       }
       if (event.payload.role === 'user' && event.runId && event.payload.filesystemReferences?.length) {
-        if (pendingProvider || pendingToolRequests(events, event.runId).length) throw new Error('input_resources_turn_active');
+        if (hasPendingProvider() || pendingToolRequests(events, event.runId).length) throw new Error('input_resources_turn_active');
       }
     case 'narrative.committed':
       if ('providerRequestId' in event.payload) {
@@ -284,7 +295,7 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
         }
       }
     case 'artifacts.presented':
-      if (!pendingProvider) throw new Error('provider_turn_composition_missing');
+      if (!hasPendingProvider()) throw new Error('provider_turn_composition_missing');
       break;
     case 'session.plugins.requested':
       admitActivationRequest(snapshot, event, batch, index);
@@ -295,7 +306,7 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
       if (!slot || slot.runId !== event.runId || slot.callId !== event.callId
         || !state.providerTurns[slot.providerRequestId]?.orderedCallIds?.includes(slot.callId)) throw new Error('plugin_activation_request_missing');
       if (event.type === 'session.plugins.preparing') {
-        if (pendingProvider || pendingToolRequests(events, event.runId).length) throw new Error('plugin_activation_siblings_pending');
+        if (hasPendingProvider() || pendingToolRequests(events, event.runId).length) throw new Error('plugin_activation_siblings_pending');
       } else if (!isLocalAgentErrorValue(event.payload.error)
         || !state.runRuntimeReleases[event.runId] && !['running', 'waiting'].includes(state.run!.status)) throw new Error('plugin_activation_failure_invalid');
       break;
@@ -304,11 +315,11 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
       const legacy = !state.pendingPluginActivation;
       if (legacy) {
         // Legacy writers put provider settlement between the success and its prepared view.
-        if (!pendingProvider) throw new Error('provider_turn_composition_missing');
+        if (!hasPendingProvider()) throw new Error('provider_turn_composition_missing');
         admitActivationRequest(snapshot, event, batch, index);
       }
       const publication = legacy ? batch.find((fact, i) => i > index && fact.type === 'run.tools.prepared' && fact.runId === event.runId) : batch[index + 1];
-      if (!legacy && pendingProvider || state.run?.status !== 'running' || publication?.type !== 'run.tools.prepared'
+      if (!legacy && hasPendingProvider() || state.run?.status !== 'running' || publication?.type !== 'run.tools.prepared'
         || publication.runId !== event.runId || publication.payload.toolView.kernelCatalogSnapshotRef !== event.payload.kernelCatalogSnapshotRef
         || event.payload.pluginUris.some(uri => !publication.payload.toolView.selectedPlugins.plugins.some(plugin => plugin.uri === uri))) {
         throw new Error('plugin_activation_publication_mismatch');
@@ -317,7 +328,7 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
     }
     case 'todo.updated': {
       if (event.callId) {
-        if (!pendingProvider) throw new Error('provider_turn_composition_missing');
+        if (!hasPendingProvider()) throw new Error('provider_turn_composition_missing');
       } else {
         const confirmed = events.at(-1);
         const plan = confirmed?.type === 'plan.confirmed' && state.plans.find(plan =>
@@ -460,11 +471,11 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
     }
     case 'run.tools.prepared':
       if (state.pendingPluginActivation) throw new Error('plugin_activation_pending');
-      if (pendingProvider) throw new Error('provider_turn_still_active');
+      if (hasPendingProvider()) throw new Error('provider_turn_still_active');
       break;
     case 'context.composed': {
       if (state.pendingPluginActivation && event.payload.purpose !== 'approvalReview') throw new Error('plugin_activation_pending');
-      if (pendingProvider) throw new Error('provider_turn_still_active');
+      if (hasPendingProvider()) throw new Error('provider_turn_still_active');
       admitModelView(event.payload, events);
       if (state.contextHandoff?.status === 'reading' && event.payload.purpose !== 'approvalReview'
         && (event.payload.purpose !== 'agent' || event.payload.tools.length !== 1
@@ -520,7 +531,7 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
         && state.runRuntimeSnapshots[event.runId].webSearch.owner !== 'providerHosted') throw new Error('provider_hosted_search_owner_mismatch');
       break;
     case 'run.finishing': {
-      if (pendingProvider || state.pendingPluginActivation && event.payload.outcome === 'completed') throw new Error('run_finishing_state_invalid');
+      if (hasPendingProvider() || state.pendingPluginActivation && event.payload.outcome === 'completed') throw new Error('run_finishing_state_invalid');
       const finalMessageId = 'finalMessageId' in event.payload ? event.payload.finalMessageId : undefined;
       if (finalMessageId
         && !state.messages.some((message) => message.role === 'assistant' && message.runId === runId

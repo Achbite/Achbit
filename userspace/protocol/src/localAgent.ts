@@ -32,7 +32,7 @@ export type {
 export type { SessionEvent, NewSessionEvent } from './local-agent/events.js';
 export {
   type RunSettlement, type ProviderOutputBlock, type ProviderToolCallInput, type ProviderNativeReplay,
-  decodeProviderNativeReplay, type ProcessDeliveryRef, type ProviderTurnSettlement,
+  assertProviderNativeReplay, decodeProviderNativeReplay, type ProcessDeliveryRef, type ProviderTurnSettlement,
   type RunRuntimeReleaseReceipt, type InteractionOption, type ModelInteractionRequest,
   type ProviderTokenUsage, type ContextUsageProjection, type TokenUsageProjection,
   type TokenUsageRoundProjection,

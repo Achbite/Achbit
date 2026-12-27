@@ -12,15 +12,7 @@ for (const scenario of ['allow', 'deny', 'ask', 'invalid', 'manual']) test(`suba
   const fixture = await serviceFixture(t, ownerId, async function* ({sessionId, request}) {
     if (sessionId !== ownerId) { childInputs.push(sessionId); yield answer(request, 'Verified the subtask.'); }
     else if (request.purpose === 'approvalReview') {
-      requests.push(request);
-      assert.equal(childInputs.length, 1, 'only the original child exists while reviewing');
-      assert.deepEqual(request.tools, []); assert.deepEqual(request.hostedTools, []);
-      assert.equal(request.responseFormat.name, 'subagent_capacity_decision');
-      const evidence = JSON.parse(request.messages.at(-1).content);
-      assert.equal(evidence.grant, 'thisDispatchOnly');
-      assert.equal(evidence.operation.requestCapacity, 'A second independent check is needed.');
-      assert.ok(evidence.userMessages.some(item=>item.content.includes('Check both stations')));
-      assert.deepEqual(evidence.capacity.needs.map(item=>item.resource).sort(), ['callsThisRun','openMembers']);
+      requests.push({ request, childCount: childInputs.length });
       yield answer(request, scenario === 'invalid' ? '{"decision":"allow"}' : JSON.stringify({decision:scenario,reason:'Independent review of both checks.'}));
     } else if (++round.main === 1) {
       yield call(request, 'one', 'agent', {action:'spawn',name:'First',task:'Read station A',delivery:'wait'});
@@ -49,11 +41,29 @@ for (const scenario of ['allow', 'deny', 'ask', 'invalid', 'manual']) test(`suba
   const state=await completed(fixture.service,ownerId);
   const events=await readEvents(fixture.journal,ownerId);
   assert.equal(requests.length,scenario==='manual'?0:1);
+  for (const { request, childCount } of requests) {
+    assert.equal(childCount, 1, 'only the original child exists while reviewing');
+    assert.deepEqual(request.tools, []); assert.deepEqual(request.hostedTools, []);
+    assert.equal(request.responseFormat.name, 'subagent_capacity_decision');
+    const evidence = JSON.parse(request.messages.at(-1).content);
+    assert.equal(evidence.grant, 'thisDispatchOnly');
+    assert.equal(evidence.operation.requestCapacity, 'A second independent check is needed.');
+    assert.ok(evidence.userMessages.some(item=>item.content.includes('Check both stations')));
+    assert.deepEqual(evidence.capacity.needs.map(item=>item.resource).sort(), ['callsThisRun','openMembers']);
+  }
+  const reviews = events.filter(event => event.type === 'approval.reviewed');
+  assert.equal(reviews.length, requests.length);
+  if (reviews.length) {
+    assert.equal(reviews[0].payload.error?.code, scenario === 'invalid' ? 'approval_review_invalid' : undefined);
+    assert.equal(reviews[0].payload.decision, scenario === 'invalid' ? 'ask' : scenario);
+  }
   assert.equal(state.agentTasks.length,scenario==='deny'?1:2);
   assert.equal(events.filter(e=>e.type==='approval.requested').length,1);
   const decision=events.find(e=>e.type==='approval.resolved');
   assert.equal(decision.payload.source,['allow','deny'].includes(scenario)?'agent':'user');
-  assert.ok(events.filter(e=>e.type==='agent.task.created' && e.callId===decision.callId).every(e=>e.sequence>decision.sequence));
+  const dispatched = events.filter(e=>e.type==='agent.task.created' && e.callId===decision.callId);
+  assert.equal(dispatched.length, scenario === 'deny' ? 0 : 1);
+  assert.ok(dispatched.every(e=>e.sequence>decision.sequence));
   assert.equal(state.shellAuthorizations?.length ?? 0,0);
 });
 
