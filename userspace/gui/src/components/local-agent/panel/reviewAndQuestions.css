@@ -44,7 +44,8 @@
   font-size: var(--ac-font-label);
   line-height: var(--ac-line-body);
 }
-.local-agent__host-rebind span { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.local-agent__host-rebind > strong { display: flex; align-items: center; gap: 8px; flex-basis: 100%; }
+.local-agent__host-rebind > span { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
 .local-agent__host-rebind button { flex: 0 1 auto; max-width: 100%; margin-left: auto; white-space: normal; }
 
 /* Questions stay at their original transcript position while the Loop continues. */
@@ -72,12 +73,12 @@
 .local-agent__question-summary-text > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .local-agent__question-summary-text br { display: none; }
 .local-agent__question-summary > :last-child { flex-shrink: 0; }
-.local-agent .local-agent__question-skip { min-height: 24px; padding: 2px 6px; border: 0; border-radius: var(--ac-radius-control); background: transparent; color: var(--ac-muted); font: inherit; cursor: pointer; }
-.local-agent .local-agent__question-skip:hover:not(:disabled) { background: var(--ac-surface-hover); color: var(--ac-foreground); }
-.local-agent .local-agent__question-skip:active:not(:disabled) { background: var(--ac-surface-active); }
+:is(.local-agent, .local-agent__question-card) .local-agent__question-skip { min-height: 24px; padding: 2px 6px; border: 0; border-radius: var(--ac-radius-control); background: transparent; color: var(--ac-muted); font: inherit; cursor: pointer; }
+:is(.local-agent, .local-agent__question-card) .local-agent__question-skip:hover:not(:disabled) { background: var(--ac-surface-hover); color: var(--ac-foreground); }
+:is(.local-agent, .local-agent__question-card) .local-agent__question-skip:active:not(:disabled) { background: var(--ac-surface-active); }
 /* Choices in a regular message, in the composer, and in a forwarded request. */
 .local-agent__question-options { grid-column: 1 / -1; display: grid; gap: 2px; }
-.local-agent :is(.local-agent__question-options > .local-agent__question-choice, .local-agent__interaction-options > li > button) {
+:is(.local-agent, .team-decision-card, .local-agent__question-card) :is(.local-agent__question-options > .local-agent__question-choice, .local-agent__interaction-options > li > button) {
   display: grid;
   grid-template-columns: 26px minmax(0, 1fr);
   align-items: center;
@@ -96,7 +97,7 @@
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.local-agent :is(.local-agent__question-option-copy strong, .local-agent__interaction-option-copy b) {
+:is(.local-agent, .team-decision-card, .local-agent__question-card) :is(.local-agent__question-option-copy strong, .local-agent__interaction-option-copy b) {
   font: 450 var(--ac-font-body)/1.45 var(--ac-font-ui); color: var(--ac-foreground-strong);
 }
 .local-agent__question-option-marker, .local-agent__interaction-option-marker {
@@ -107,34 +108,34 @@
 }
 .local-agent__question-option-copy { display: grid; min-width: 0; gap: 2px; }
 .local-agent__question-description { color: var(--ac-muted); font-size: var(--ac-font-caption); line-height: var(--ac-line-compact); }
-.local-agent :is(.local-agent__question-options, .local-agent__interaction-options) button:enabled:is(:hover, :focus-visible) {
+:is(.local-agent, .team-decision-card, .local-agent__question-card) :is(.local-agent__question-options, .local-agent__interaction-options) button:enabled:is(:hover, :focus-visible) {
   background: var(--ac-surface-hover); outline: none; box-shadow: none;
 }
-.local-agent :is(.local-agent__question-options, .local-agent__interaction-options) button:enabled:active { background: var(--ac-surface-active); }
+:is(.local-agent, .team-decision-card, .local-agent__question-card) :is(.local-agent__question-options, .local-agent__interaction-options) button:enabled:active { background: var(--ac-surface-active); }
 /* Inside a scroll clip, the marker can keep its full focus ring. */
-.local-agent button:focus-visible > :is(.local-agent__question-option-marker, .local-agent__interaction-option-marker) {
+:is(.local-agent, .team-decision-card, .local-agent__question-card) button:focus-visible > :is(.local-agent__question-option-marker, .local-agent__interaction-option-marker) {
   outline: 2px solid var(--ac-focus-ring); color: var(--ac-accent); background: var(--ac-surface-raised);
 }
-.local-agent__question-form, .local-agent .agent-tasks__revision {
+.local-agent__question-form {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 6px 8px; min-width: 0;
 }
-.local-agent :is(.local-agent__question-form, .local-agent__composer--plan, .local-agent__composer--interaction, .agent-tasks__revision) > textarea {
+:is(.local-agent, .local-agent__question-card) :is(.local-agent__question-form, .local-agent__composer--interaction) > textarea {
   box-sizing: border-box; display: block; width: 100%; min-width: 0; min-height: 34px; max-height: 100px;
   margin: 0; padding: 7px 14px; overflow: auto; resize: none; border: 0; border-radius: 17px;
   background: color-mix(in srgb, var(--ac-foreground) 1%, var(--ac-surface-raised));
   box-shadow: inset 0 0 0 1px var(--decision-edge);
   color: var(--ac-foreground); caret-color: var(--ac-foreground-strong); font: 400 var(--ac-font-body)/20px var(--ac-font-ui);
 }
-.local-agent :is(.local-agent__question-form, .local-agent__composer--plan, .local-agent__composer--interaction, .agent-tasks__revision) > textarea:focus {
+:is(.local-agent, .local-agent__question-card) :is(.local-agent__question-form, .local-agent__composer--interaction) > textarea:focus {
   outline: none;
   background: var(--ac-surface-raised);
 }
 .local-agent__question-form textarea::placeholder { color: var(--ac-faint); }
-:is(.local-agent__question-form, .agent-tasks__revision) .local-agent__send { align-self: end; margin-block-end: 1.5px; }
+.local-agent__question-form .local-agent__send { align-self: end; margin-block-end: 1.5px; }
 .local-agent .local-agent__question button:disabled:not(.local-agent__send) { background: transparent; color: var(--ac-faint); cursor: default; }
 @media (forced-colors: active) {
-  .local-agent :is(.local-agent__question-form, .local-agent__composer--plan, .local-agent__composer--interaction, .agent-tasks__revision) > textarea { border: 1px solid ButtonText; }
-  .local-agent :is(.local-agent__question-form, .local-agent__composer--plan, .local-agent__composer--interaction, .agent-tasks__revision) > textarea:focus { outline: 2px solid Highlight; }
+  :is(.local-agent, .local-agent__question-card) :is(.local-agent__question-form, .local-agent__composer--interaction) > textarea { border: 1px solid ButtonText; }
+  :is(.local-agent, .local-agent__question-card) :is(.local-agent__question-form, .local-agent__composer--interaction) > textarea:focus { outline: 2px solid Highlight; }
 }
 .local-agent__question-choice:disabled span { color: inherit; }
 .local-agent__question-answer, .local-agent__question > [role='alert'] { margin: 0; }
@@ -206,3 +207,31 @@
 .conversation-pending-neighbor { display: flex; flex-direction: column; align-items: center; overflow: clip; pointer-events: none; color: var(--ac-muted); font-size: var(--ac-font-label); }
 .conversation-pending-neighbor[data-pending-neighbor='before'] { justify-content: flex-end; }
 .conversation-pending-neighbor > span { padding-block: 2px; }
+
+/* One focus surface for Plan feedback in the composer, child review and team review. */
+.local-agent__feedback-input {
+  box-sizing: border-box; display: flex; grid-column: 1 / -1; align-items: end; gap: 8px;
+  min-width: 0; width: 100%; padding: 6px 7px 6px 17px;
+  background: var(--ac-surface-raised); border: 1px solid var(--decision-edge); border-radius: 23px;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ac-shadow-color) 4%, transparent),
+    0 5px 14px -6px color-mix(in srgb, var(--ac-shadow-color) 16%, transparent);
+}
+.local-agent__feedback-input:not(:has(button)) { padding-right: 17px; }
+.local-agent__feedback-input:focus-within {
+  border-color: color-mix(in srgb, var(--ac-foreground) 42%, var(--ac-surface-raised));
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--ac-shadow-color) 6%, transparent),
+    0 6px 17px -6px color-mix(in srgb, var(--ac-shadow-color) 20%, transparent);
+}
+.local-agent__feedback-input > textarea {
+  box-sizing: border-box; display: block; min-width: 0; flex: 1; min-height: 31px; max-height: min(112px, 18dvh);
+  margin: 0; padding: 5px 0; overflow-y: auto; resize: none; field-sizing: content;
+  border: 0; border-radius: 0; background: transparent; box-shadow: none;
+  color: var(--ac-foreground); font: 400 var(--ac-font-body)/21px var(--ac-font-ui);
+}
+.local-agent__feedback-input > textarea:focus-visible { outline: none; }
+.local-agent__feedback-input > textarea::placeholder { color: var(--ac-faint); opacity: 1; }
+.local-agent__composer--plan .local-agent__feedback-input > textarea { field-sizing: fixed; }
+@media (forced-colors: active) {
+  .local-agent__feedback-input:not(:has(button)) { padding-right: 17px; }
+.local-agent__feedback-input:focus-within { outline: 2px solid Highlight; }
+}

@@ -282,6 +282,61 @@ export function ConversationComposer({
 
   useLayoutEffect(() => observeComposerTextareaWidth(textareaRef.current), [inputMode, textareaRef, childInline]);
 
+  const submitButton = (
+    <button
+      {...identity.action('submit', 'click')}
+      type="button"
+      className={`local-agent__send${composer.editingMessage ? ' local-agent__send--decision' : ''}`}
+      aria-label={submitting
+          ? t(language, 'agent.composer.sending')
+          : pendingPlan ? t(language, 'conversation.conversationComposer.requestChanges')
+            : t(language, composer.editingMessage ? 'agent.message.regenerate' : 'agent.composer.send')}
+      title={t(language, composer.draftOnly ? 'agent.approval.draftOnly' : 'agent.composer.sendEnter')}
+      disabled={!canSend}
+      onClick={event => void submitDraft(event?.nativeEvent)}
+    >
+      {composer.editingMessage ? t(language, 'agent.message.regenerate') : <AchbitShellIcon name="arrowUp" />}
+    </button>
+  );
+  const draftInput = (
+    <textarea
+      {...identity.action('input', 'type')}
+      id={inputId}
+      ref={textareaRef}
+      value={draft}
+      aria-controls={pluginPickerOpen ? pickerId : commandSuggestions.length ? commandMenuId : undefined}
+      aria-activedescendant={pluginPickerOpen && filteredPlugins[pluginActiveIndex] ? `${pickerId}-${pluginActiveIndex}`
+        : commandSuggestions.length && commandActiveIndex >= 0 ? `${commandMenuId}-${commandActiveIndex}` : undefined}
+      rows={compactInput || readerInputCollapsed ? 1 : 3}
+      wrap={readerInputCollapsed ? 'off' : 'soft'}
+      placeholder={t(language, composer.draftOnly ? 'agent.approval.draftOnly' : pendingPlan ? 'agent.composer.placeholder.plan'
+        : stacked && !showApproval ? 'agent.decision.queueDuringQuestion' : stacked || showMessage ? 'agent.decision.queueMessage' : 'agent.composer.placeholder.task')}
+      disabled={Boolean(composer.editingMessage && submitting)}
+      onChange={(event) => {
+        // Typing after a send re-engages the surface even when focus was retained.
+        editedDraft.current = event.target.value;
+        setPressFeedback(current => current ?? 'a');
+        updateDraft(event.target.value, event.target.selectionStart ?? event.target.value.length);
+      }}
+      onFocus={(event) => {
+        setPressFeedback(current => current ?? 'a');
+        recordComposerElementState(event.currentTarget, true);
+      }}
+      onBlur={(event) => {
+        setPressFeedback(null);
+        recordComposerElementState(event.currentTarget, false);
+      }}
+      onSelect={(event) => recordComposerElementState(
+        event.currentTarget,
+        document.activeElement === event.currentTarget,
+      )}
+      onCompositionStart={beginComposition}
+      onCompositionEnd={endComposition}
+      onKeyDown={submitOnComposerEnter}
+      onPaste={composer.pasteText}
+    />
+  );
+
   return (
     <UiRegion slot="composer.layout" data={regionData} actions={regionActions} debugActions={debugActions}><footer ref={setComposerShell} data-message-editor={inputMode === 'message' && !readerInputCollapsed ? (hasAccessory ? 'stacked' : 'single') : undefined}
       className={`local-agent__composer-shell${stacked || pendingPlan || pendingInteraction || pendingApproval || childInline
@@ -388,7 +443,8 @@ export function ConversationComposer({
       {stacked && showApproval && <div className="local-agent__interaction-panel local-agent__decision-card">
         <ComposerDecisionPanels language={language} composer={decisionComposer} />
       </div>}
-      <ComposerQuestionPrompt language={language} composer={decisionComposer} drafts={stacked ? composer : undefined} />
+      <ComposerQuestionPrompt language={language} composer={decisionComposer} drafts={stacked ? composer : undefined}
+        planCancelAction={pendingPlan ? identity.action('skip', 'click') : undefined} />
       {projection && foregroundShells && foregroundShells.length > 0 && <BlockingShellPrompt key={`${projection.sessionId}:${projection.run?.runId}`} sessionId={projection.sessionId} shells={foregroundShells} language={language} />}
       {inputMode === 'message' && !readerInputCollapsed && !hasAccessory && !composer.editingMessage &&
         <ComposerPet key={composer.conversationKey} editor={editorSurface} language={language} baseline={baselineForRun(projection?.run?.status)} />}
@@ -588,42 +644,13 @@ export function ConversationComposer({
                 () => setPendingFilesystemPaths(current => current.filter(item => item.path !== ref.path || item.kind !== ref.kind))))}
           </div>
         )}
-        <textarea
-          {...identity.action('input', 'type')}
-          id={inputId}
-          ref={textareaRef}
-          value={draft}
-          aria-controls={pluginPickerOpen ? pickerId : commandSuggestions.length ? commandMenuId : undefined}
-          aria-activedescendant={pluginPickerOpen && filteredPlugins[pluginActiveIndex] ? `${pickerId}-${pluginActiveIndex}`
-            : commandSuggestions.length && commandActiveIndex >= 0 ? `${commandMenuId}-${commandActiveIndex}` : undefined}
-          rows={compactInput || readerInputCollapsed ? 1 : 3}
-          wrap={readerInputCollapsed ? 'off' : 'soft'}
-          placeholder={t(language, composer.draftOnly ? 'agent.approval.draftOnly' : pendingPlan ? 'agent.composer.placeholder.plan'
-            : stacked && !showApproval ? 'agent.decision.queueDuringQuestion' : stacked || showMessage ? 'agent.decision.queueMessage' : 'agent.composer.placeholder.task')}
-          disabled={Boolean(composer.editingMessage && submitting)}
-          onChange={(event) => {
-            // Typing after a send re-engages the surface even when focus was retained.
-            editedDraft.current = event.target.value;
-            setPressFeedback(current => current ?? 'a');
-            updateDraft(event.target.value, event.target.selectionStart ?? event.target.value.length);
-          }}
-          onFocus={(event) => {
-            setPressFeedback(current => current ?? 'a');
-            recordComposerElementState(event.currentTarget, true);
-          }}
-          onBlur={(event) => {
-            setPressFeedback(null);
-            recordComposerElementState(event.currentTarget, false);
-          }}
-          onSelect={(event) => recordComposerElementState(
-            event.currentTarget,
-            document.activeElement === event.currentTarget,
-          )}
-          onCompositionStart={beginComposition}
-          onCompositionEnd={endComposition}
-          onKeyDown={submitOnComposerEnter}
-          onPaste={composer.pasteText}
-        />
+        {pendingPlan ? <div className="local-agent__feedback-input">
+          {draftInput}
+          <UiRegion slot="composer.actions" data={regionData} actions={regionActions} debugActions={debugActions}>
+            {submitButton}
+          </UiRegion>
+        </div> : <>
+        {draftInput}
         <div className="local-agent__composer-footer">
           {!composer.textDecision && !composer.editingMessage && <UiRegion slot="composer.attachments" data={regionData} actions={regionActions} debugActions={debugActions}><div className="local-agent__composer-tools">
             <div ref={attachmentControlRef} className="local-agent__attachment-control">
@@ -717,16 +744,6 @@ export function ConversationComposer({
               onSelect={selectModel}
             />}
             <div className="local-agent__composer-primary-actions">
-              {pendingPlan && <button
-                {...identity.action('skip', 'click')}
-                type="button"
-                className="local-agent__interaction-secondary"
-                disabled={submitting}
-                aria-keyshortcuts="Escape"
-                onClick={() => composer.submitPlanDecision({ kind: 'cancel' })}
-              >
-                <span>{t(language, 'agent.plan.ignoreAndStop')}</span>
-              </button>}
               {showStopAction && <button
                 {...identity.action('stop', 'click')}
                 type="button"
@@ -735,23 +752,11 @@ export function ConversationComposer({
                 title={t(language, 'agent.composer.stop')}
                 onClick={() => void cancelRun().catch(() => { /* The store owns the stop or revalidation error. */ })}
               ><AchbitShellIcon name="stop" /></button>}
-              {(!showStopAction || composer.textDecision) && <button
-                {...identity.action('submit', 'click')}
-                type="button"
-                className={`local-agent__send${composer.editingMessage ? ' local-agent__send--decision' : ''}`}
-                aria-label={submitting
-                    ? t(language, 'agent.composer.sending')
-                    : pendingPlan ? t(language, 'conversation.conversationComposer.requestChanges')
-                      : t(language, composer.editingMessage ? 'agent.message.regenerate' : 'agent.composer.send')}
-                title={t(language, composer.draftOnly ? 'agent.approval.draftOnly' : 'agent.composer.sendEnter')}
-                disabled={!canSend}
-                onClick={event => void submitDraft(event?.nativeEvent)}
-              >
-                {composer.editingMessage ? t(language, 'agent.message.regenerate') : <AchbitShellIcon name="arrowUp" />}
-              </button>}
+              {(!showStopAction || composer.textDecision) && submitButton}
             </div>
           </div></UiRegion>
         </div>
+        </>}
         </>}
       </div>
       </div>}

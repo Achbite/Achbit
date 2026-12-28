@@ -4,6 +4,7 @@ import { nativeHostBinding } from '../../services/nativeBrowser';
 import { useLocalAgentStore } from '../../state/localAgentStore';
 import { useUiLanguage } from '../../useUiLanguage';
 import { t } from '../../i18n';
+import { Button, UiIcon } from '../../ui-components';
 
 /** Offers a user decision; displaying a new GUI never changes the task's target. */
 export function HostRebind({ run }: { run: RunProjection | null }) {
@@ -27,10 +28,11 @@ export function HostRebind({ run }: { run: RunProjection | null }) {
   if (!sessionId || !current || !binding || run?.status !== 'waiting'
     || current.hostInstanceId === binding.hostInstanceId && current.windowLabel === binding.windowLabel) return null;
   return <div className="local-agent__host-rebind">
+    <strong><UiIcon name="showWindow" size={16} />{t(language, 'agent.hostRebind.title')}</strong>
     <span>{t(language, 'agent.hostRebind.description')}</span>
-    <button type="button" disabled={busy} onClick={() => {
+    <Button size="compact" variant="primary" disabled={busy} onClick={() => {
       setBusy(true);
       void rebind(current, { sessionId, runId: run.runId, binding }).catch(reason => setError(String(reason))).finally(() => setBusy(false));
-    }}>{t(language, 'agent.hostRebind.action')}</button>
+    }}>{t(language, 'agent.hostRebind.action')}</Button>
   </div>;
 }

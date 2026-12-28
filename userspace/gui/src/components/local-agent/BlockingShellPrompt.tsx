@@ -47,7 +47,10 @@ function ShellWaitBody({ activity, sessionId, language, identity }: {
   const { process } = activity.tool;
   const { stopping, stop, error } = useShellStop(sessionId, activity);
   return <>
-    <code className="local-agent__shell-wait-command" title={process.command}>{process.command}</code>
+    <code className="local-agent__shell-wait-command">{process.command}</code>
+    <div id={outputId} hidden={!open} className="local-agent__shell-wait-output">
+      {open && <ShellLiveOutput output={activity.liveOutput ?? process.output} language={language}/>}
+    </div>
     <div className="local-agent__shell-wait-actions">
       <Button {...identity.action('toggle-output', 'click')} size="compact" variant="secondary" aria-expanded={open} aria-controls={outputId} onClick={() => setOpen(!open)}>
         <UiIcon name="terminal" size={14}/>{t(language, open ? 'agent.tool.shell.hideOutput' : 'agent.tool.shell.showOutput')}</Button>
@@ -55,11 +58,5 @@ function ShellWaitBody({ activity, sessionId, language, identity }: {
         <UiIcon name={stopping ? 'spinner' : 'stop'} size={14}/>{t(language, stopping ? 'agent.tool.shell.stopping' : 'agent.tool.shell.stop')}</Button>
     </div>
     {error && <small role="alert" className="local-agent__tool-error">{error}</small>}
-    <div id={outputId} hidden={!open} className="local-agent__shell-wait-output">{open && <>
-      <dl className="local-agent__shell-wait-meta">
-        <dt>{t(language, 'agent.tool.shell.command')}</dt><dd><code>{process.command}</code></dd>
-        <dt>{t(language, 'agent.tool.shell.job')}</dt><dd><code>{process.jobId}</code></dd>
-      </dl><ShellLiveOutput output={activity.liveOutput ?? process.output} language={language}/>
-    </>}</div>
   </>;
 }

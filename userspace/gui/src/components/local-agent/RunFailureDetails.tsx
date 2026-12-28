@@ -109,7 +109,6 @@ export function RunFailureDetails({ projection, language, onError }: {
   projection: TranscriptRun; language: UiLanguage; onError: (message: string | null) => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const [expanded, setExpanded] = useState(false);
   const run = projection.run;
   const snapshot = terminalSnapshot(projection);
   const error = projection.terminalError ?? snapshot?.error;
@@ -134,7 +133,12 @@ export function RunFailureDetails({ projection, language, onError }: {
     : run.status === 'indeterminate' ? (t(language, 'conversation.runFailureDetails.outcomeNeedsVerification'))
     : run.status === 'cancelled' ? (t(language, 'conversation.runFailureDetails.stopped'))
     : failureLabel(error, language);
-  const summary = error && localizedError(language, error.message, error.code);
+  // Only the user-facing reason belongs in the transcript. Keep the diagnostic snapshot separate.
+  const message = error?.message.trim().split('\n', 1)[0];
+  const reason = message && !message.startsWith('{') && !message.startsWith('[') ? message : undefined;
+  const summary = run.status === 'indeterminate' ? t(language, 'conversation.runFailureDetails.verifyBeforeRetry')
+    : switching ? t(language, 'conversation.runFailureDetails.resumeHere')
+    : reason && localizedError(language, reason, error?.code);
   const providerContinuation = run.status === 'failed' && providerNeedsContinuation(error)
     && !snapshot?.pendingCallIds.length && projection.providerAttempts?.some(attempt => attempt.purpose !== 'approvalReview'
       && attempt.providerRequestId === snapshot?.providerRequestId && snapshot?.providerAttemptIds.includes(attempt.providerAttemptId));
@@ -167,17 +171,18 @@ export function RunFailureDetails({ projection, language, onError }: {
   return <article className="local-agent__terminal-error local-agent__run-note" data-outcome={run.status}>
     <div className="local-agent__continuity-line">
       <UiIcon name={switching || run.status === 'releasing' ? 'network' : run.status === 'cancelled' ? 'stop' : 'warning'} size={15} />
-      <span className="local-agent__failure-reason" role="status" data-expanded={expanded || undefined}
-        title={error?.message}>
+      <span className="local-agent__failure-reason" role="status" title={reason}>
         <span>{label}</span>
         {summary && summary !== label && <span>{summary}</span>}
       </span>
       <div className="local-agent__continuity-actions">
-        {(error || snapshot) && <Button size="compact" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-          {t(language, 'conversation.runFailureDetails.details')}<UiIcon name="chevronDown" size={12} />
-        </Button>}
-        {canContinue && <Button size="compact" variant="outline" className="local-agent__recovery" disabled={busy}
-          onClick={() => void continueTask(false)}>{actionLabel}</Button>}
+        {canContinue && <>
+          <Button size="compact" variant="outline" disabled={busy} onClick={() => void continueTask(true)}>
+            {t(language, 'conversation.runFailureDetails.continueInANewSession')}
+          </Button>
+          <Button size="compact" variant="primary" className="local-agent__recovery" disabled={busy}
+            onClick={() => void continueTask(false)}>{actionLabel}</Button>
+        </>}
         {(switching || finishing) && <Button size="compact" variant="outline" className="local-agent__recovery" disabled={busy} onClick={async () => {
           setBusy(true);
           try {
@@ -188,10 +193,6 @@ export function RunFailureDetails({ projection, language, onError }: {
         }}>{t(language, finishing ? 'conversation.runFailureDetails.retryCleanup' : 'conversation.runFailureDetails.stop')}</Button>}
       </div>
     </div>
-    {expanded && <div className="local-agent__continuity-details">
-      <RunFailureDiagnostics projection={projection} language={language} />
-      {canContinue && <Button size="compact" disabled={busy} onClick={() => void continueTask(true)}>{t(language, 'conversation.runFailureDetails.continueInANewSession')}</Button>}
-    </div>}
   </article>;
 }
 

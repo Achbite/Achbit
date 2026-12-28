@@ -80,7 +80,8 @@ export function observeConversationComposerBoundary(shell: HTMLElement, viewport
       // Size restored drafts in the attached portal before revealing the reading target.
       // Waiting for textarea ResizeObserver would expose a different viewport for one frame.
       connected = true;
-      const input = surface.querySelector?.<HTMLTextAreaElement>(hasAccessory ? '.local-agent__composer > textarea' : ':scope > textarea');
+      const input = surface.querySelector?.<HTMLTextAreaElement>(hasAccessory ? '.local-agent__composer > textarea' : ':scope > textarea')
+        ?? surface.querySelector?.<HTMLTextAreaElement>('.local-agent__feedback-input > textarea[data-ui-action="composer.controls.input"]');
       if (input) resizeComposerTextarea(input);
     }
     let overlap = 0;

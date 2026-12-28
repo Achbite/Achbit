@@ -16,12 +16,13 @@ import { useConversationSessionId } from './ConversationSessionScope';
 
 /** Answers identify the journal question, even while another Provider turn runs. */
 export function InteractionCard({ interaction, language, onRespond, disabled = false,
-  answerInComposer = false, onFocusComposer, scrollablePrompt = false, draft, onDraftChange, renderError }: {
+  answerInComposer = false, onFocusComposer, scrollablePrompt = false, promptSource, draft, onDraftChange, renderError }: {
   interaction: InteractionProjection; language: UiLanguage;
   onRespond?: (response: string, interactionId: string) => Promise<unknown>;
   disabled?: boolean;
   answerInComposer?: boolean;
   scrollablePrompt?: boolean;
+  promptSource?: string;
   renderError?(error: string): ReactNode;
   onFocusComposer?: () => void;
   draft?: string;
@@ -52,7 +53,9 @@ export function InteractionCard({ interaction, language, onRespond, disabled = f
     catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { sendingRef.current = false; setSending(false); }
   };
-  return <article className={`local-agent__question${foreground ? ' local-agent__question--foreground' : ''}`} aria-label={t(language, 'agent.question.title')} aria-busy={sending}>
+  const compact = scrollablePrompt && pending && !foreground;
+  const panel = compact ? ' local-agent__interaction-panel local-agent__question-card' : '';
+  return <article className={`local-agent__question${panel}${foreground ? ' local-agent__question--foreground' : ''}`} aria-label={t(language, 'agent.question.title')} aria-busy={sending}>
     {foreground ? <header className="local-agent__question-summary">
       <span className="local-agent__question-summary-text">
         <AchbitShellIcon name="question" size={16} />
@@ -61,14 +64,15 @@ export function InteractionCard({ interaction, language, onRespond, disabled = f
       <Button {...identity.action('focus-answer', 'click')} size="compact" onClick={onFocusComposer}>
         {t(language, 'agent.question.answerInComposer')}
       </Button>
-    </header> : <header>
-      <span>{t(language, pending ? interaction.kind === 'confirmation' ? 'agent.interaction.confirmation' : 'agent.interaction.question' : `agent.question.${interaction.status}`)}</span>
+    </header> : <header className={compact ? 'local-agent__interaction-panel-heading' : undefined}>
+      <span className={compact ? 'local-agent__interaction-caption' : undefined}>{t(language, pending ? interaction.kind === 'confirmation' ? 'agent.interaction.confirmation' : 'agent.interaction.question' : `agent.question.${interaction.status}`)}</span>
       {pending && interaction.allowFreeform && <Button size="compact" {...identity.action('skip', 'click')} className="local-agent__question-skip" type="button" disabled={sending || disabled}
         onClick={() => { void answer(t(language, 'agent.interaction.skip')); }}>{t(language, 'agent.interaction.skip')}</Button>}
     </header>}
-    {!foreground && <div className="local-agent__question-details"
+    {!foreground && <div className={compact ? 'local-agent__question-details local-agent__interaction-document-scroll local-agent__interaction-prompt' : 'local-agent__question-details'}
       tabIndex={scrollablePrompt ? 0 : undefined} role={scrollablePrompt ? 'region' : undefined}
       aria-label={scrollablePrompt ? t(language, 'agent.interaction.details') : undefined}>
+      {promptSource && <span className="local-agent__question-source">{promptSource} · </span>}
       <MarkdownContent decisionProse>{interaction.prompt}</MarkdownContent>
     </div>}
     {pending && !foreground && <>
