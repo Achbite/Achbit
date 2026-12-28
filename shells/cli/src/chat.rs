@@ -181,7 +181,7 @@ pub(super) async fn run_chat(
                     }
                     prompt_needed |= previous_preview != output.preview().len();
                     prompt_needed |= chat_style::activity(&updated) != chat_style::activity(&projection);
-                    prompt_needed |= editor.tick().await;
+                    prompt_needed |= editor.tick(&mut plugin_catalog).await;
                     if !prompt_needed {
                         screen.pulse().map_err(|e| e.to_string())?;
                     }
@@ -473,11 +473,18 @@ pub(super) async fn run_chat(
                     })) =>
             {
                 let query = input.trim_start_matches('@').trim();
+                plugin_catalog = match client.conversation_plugin_catalog().await {
+                    Ok(catalog) => catalog,
+                    Err(error) => {
+                        eprintln!(
+                            "{}",
+                            crate::language()
+                                .format("tui.pluginRefreshFailed", &[error.to_string()])
+                        );
+                        continue;
+                    }
+                };
                 if query.is_empty() {
-                    plugin_catalog = client
-                        .conversation_plugin_catalog()
-                        .await
-                        .map_err(|error| error.to_string())?;
                     print_plugin_catalog(&plugin_catalog, &editor.editor.draft.extra_plugins, "");
                     editor.editor.reset_text();
                     continue;

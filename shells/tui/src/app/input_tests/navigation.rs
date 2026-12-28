@@ -451,6 +451,160 @@ fn plugin_picker_app() -> TuiApp {
 }
 
 #[tokio::test]
+async fn client_repair_mentions_refresh_once_and_keep_the_selected_plugin() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::time::{timeout, Duration};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut app = test_app();
+    app.client = HttpKernelClient::new(
+        achbit_kernel_client::KernelClientConfig::new(format!(
+            "http://{}",
+            listener.local_addr().unwrap()
+        ))
+        .with_host_shell_token(format!("achost_{}", "01".repeat(32))),
+    )
+    .unwrap();
+    let item = |id: &str, enabled: bool| {
+        json!({
+            "uri": format!("plugin://{id}@builtin"), "displayName":format!("Plugin {id}"),
+            "shortDescription":"Test tool","activationMediaTypes":[],"source":"builtin",
+            "category":"functional","contributionKind":"tool","discovery":"default",
+            "enabled":enabled,"available":enabled
+        })
+    };
+    app.plugin_catalog = Some(
+        serde_json::from_value(json!({
+            "revision":"old", "plugins":[item("first", true), item("second", false)]
+        }))
+        .unwrap(),
+    );
+    let listener = &listener;
+    let respond = |payload: serde_json::Value| async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut lines = BufReader::new(&mut socket).lines();
+        assert!(lines
+            .next_line()
+            .await
+            .unwrap()
+            .unwrap()
+            .starts_with("GET /api/conversation/plugins?"));
+        while lines
+            .next_line()
+            .await
+            .unwrap()
+            .is_some_and(|line| !line.is_empty())
+        {}
+        let body = payload.to_string();
+        socket.write_all(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()
+        ).as_bytes()).await.unwrap();
+    };
+    app.push_input_text("草稿 @Pl");
+    app.background_poll().await;
+    app.push_input('u');
+    app.plugin_picker_move(1);
+    let changed = json!({"ok":true,"data":{"revision":"new","plugins":[
+        item("added",true),item("first",false),item("second",true)
+    ]}});
+    timeout(Duration::from_secs(3), async {
+        respond(changed).await;
+        loop {
+            app.background_poll().await;
+            if app.plugin_picker_entries(5).len() == 3 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("opening @ should refresh the plugin catalog");
+    let rows = app.plugin_picker_entries(5);
+    assert!(rows[2].highlighted && rows[2].uri == "plugin://second@builtin");
+    assert!(rows[1].short_description.contains("Plugin first"));
+    app.push_input('g');
+    app.background_poll().await;
+    assert!(timeout(Duration::from_millis(100), listener.accept())
+        .await
+        .is_err());
+    app.plugin_picker_move(2);
+    assert!(app.plugin_picker_select());
+    assert_eq!(app.input(), "草稿 @Plugin second ");
+    app.push_input_text("@Plug");
+    assert!(app.plugin_picker_select());
+    assert_eq!(app.input(), "草稿 @Plugin second @Plug");
+    app.background_poll().await;
+    timeout(Duration::from_secs(3), async {
+        respond(json!({"ok":true,"data":{"revision":"","plugins":[]}})).await;
+        loop {
+            app.background_poll().await;
+            if app.status().contains("plugin catalog revision is invalid") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a new @ should refresh and expose the original error");
+    assert!(app.plugin_picker_select());
+    assert_eq!(app.input(), "草稿 @Plugin second @Plug");
+    app.clear_input();
+    app.push_input_text("@Pl");
+    assert!(app.plugin_picker_select());
+    assert_eq!(app.input(), "@Pl");
+    app.background_poll().await;
+    timeout(Duration::from_secs(3), async {
+        respond(json!({"ok":true,"data":{"revision":"removed","plugins":[item("first",true)]}}))
+            .await;
+        while app.plugin_picker_entries(5).len() != 1 {
+            app.background_poll().await;
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the old selected plugin was removed");
+    assert!(!app.plugin_picker_entries(5)[0].highlighted);
+    assert!(app.plugin_picker_select());
+    assert_eq!(app.input(), "@Pl");
+    app.plugin_picker_move(1);
+    assert!(app.plugin_picker_select());
+    assert_eq!(app.input(), "@Plugin first ");
+    app.clear_input();
+    timeout(Duration::from_secs(3), async {
+        let fresh = json!({"ok":true,"data":{"revision":"plain","plugins":[item("plain",true)]}});
+        tokio::join!(respond(fresh), app.submit_line("@Plugin plain"));
+    })
+    .await
+    .expect("plain @ selection should see the new catalog");
+    assert!(app.selected_plugin_labels().contains(&"Plugin plain"));
+    app.clear_input();
+    app.push_input_text("@Pl");
+    assert!(app.plugin_picker_select());
+    assert_eq!(app.input(), "@Pl");
+    timeout(Duration::from_secs(3), async {
+        respond(json!({"ok":true,"data":{"revision":"early","plugins":[item("first",true),item("plain",true)]}})).await;
+        while app.plugin_picker_open() {
+            app.background_poll().await;
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("a fast confirmation should bind the same URI after reordering");
+    assert_eq!(app.input(), "@Plugin plain ");
+    app.clear_input();
+    app.push_input_text("@Pl");
+    assert!(app.plugin_picker_select());
+    app.push_input('u');
+    timeout(Duration::from_secs(3), async {
+        respond(json!({"ok":true,"data":{"revision":"edit","plugins":[item("first",true)]}})).await;
+        while app.plugin_picker_entries(5).len() != 1 {
+            app.background_poll().await;
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("editing a query should withdraw the pending choice");
+    assert_eq!(app.input(), "@Plu");
+}
+
+#[tokio::test]
 async fn pet_picker_hides_plugin_choices_until_the_editor_regains_focus() {
     use crossterm::event::{KeyEvent, KeyModifiers};
     let mut app = plugin_picker_app();

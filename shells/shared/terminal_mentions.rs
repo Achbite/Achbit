@@ -67,15 +67,21 @@ struct Scope {
 #[derive(Default)]
 pub struct Mentions {
     active: Option<Trigger>,
-    index: usize,
+    index: Option<usize>,
     scope: Option<Scope>,
     job: Option<tokio::task::JoinHandle<Result<Vec<Candidate>, String>>>,
+    catalog_job: Option<tokio::task::JoinHandle<Result<PluginCatalogProjection, String>>>,
+    catalog_error: Option<String>,
+    pending_plugin: Option<(String, String)>,
     files: Vec<Candidate>,
     pub error: Option<String>,
 }
 impl Drop for Mentions {
     fn drop(&mut self) {
         if let Some(j) = self.job.take() {
+            j.abort()
+        }
+        if let Some(j) = self.catalog_job.take() {
             j.abort()
         }
     }
@@ -90,7 +96,7 @@ impl Mentions {
     pub fn query(&self) -> Option<&str> {
         self.active.as_ref().map(|t| t.query.as_str())
     }
-    pub fn selected(&self) -> usize {
+    pub fn selected(&self) -> Option<usize> {
         self.index
     }
     pub fn refresh(
@@ -104,8 +110,22 @@ impl Mentions {
             self.close();
             return;
         };
+        // Catalog changes need not change the session revision. Start one lookup
+        // as soon as a picker opens, independently of file navigation and filter keys.
+        if !self.open() {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let client = client.clone();
+                self.catalog_job = Some(runtime.spawn(async move {
+                    client
+                        .conversation_plugin_catalog()
+                        .await
+                        .map_err(|e| e.to_string())
+                }));
+            }
+        }
         if self.active.as_ref() != Some(&t) {
-            self.index = 0
+            self.pending_plugin = None;
+            self.index = Some(0)
         }
         let dir = t.query.rsplit_once('/').map_or("", |(s, _)| s);
         let scope = Scope {
@@ -148,17 +168,53 @@ impl Mentions {
             fetch(&c, &scope).await
         }));
     }
-    pub async fn collect(&mut self) -> bool {
+    pub async fn collect(
+        &mut self,
+        editor: &mut Editor,
+        catalog: &mut PluginCatalogProjection,
+        lang: Language,
+    ) -> Result<bool, String> {
+        let mut changed = false;
         if self.job.as_ref().is_some_and(|j| j.is_finished()) {
             match self.job.take().unwrap().await {
                 Ok(Ok(f)) => self.files = f,
                 Ok(Err(e)) => self.error = Some(e),
                 Err(e) => self.error = Some(e.to_string()),
             }
-            true
-        } else {
-            false
+            changed = true;
         }
+        if self.catalog_job.as_ref().is_some_and(|j| j.is_finished()) {
+            let pending = self.pending_plugin.take();
+            let fresh = self
+                .catalog_job
+                .take()
+                .unwrap()
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+                .map_err(|e| {
+                    let message = lang.format("tui.pluginRefreshFailed", &[e]);
+                    self.catalog_error = Some(message.clone());
+                    message
+                })?;
+            let old = self.candidates(Some(catalog), lang);
+            *catalog = fresh;
+            if let Some(selected) = self.index.and_then(|i| old.get(i)) {
+                let rows = self.candidates(Some(catalog), lang);
+                // A disappeared selection must not silently target its new neighbour.
+                self.index = rows.iter().position(|row| {
+                    row.id == selected.id
+                        && std::mem::discriminant(&row.kind)
+                            == std::mem::discriminant(&selected.kind)
+                });
+                if let (Some(index), Some((uri, selection_id))) = (self.index, pending) {
+                    if rows[index].id == uri {
+                        self.accept(editor, rows[index].clone(), selection_id)?;
+                    }
+                }
+            }
+            changed = true;
+        }
+        Ok(changed)
     }
     pub fn candidates(
         &self,
@@ -218,8 +274,13 @@ impl Mentions {
         rows
     }
     pub fn move_by(&mut self, delta: isize, n: usize) {
+        self.pending_plugin = None;
         if n > 0 {
-            self.index = (self.index as isize + delta).rem_euclid(n as isize) as usize
+            self.index = Some(match self.index {
+                Some(i) => (i as isize + delta).rem_euclid(n as isize) as usize,
+                None if delta < 0 => n - 1,
+                None => 0,
+            });
         }
     }
     pub fn accept(
@@ -227,7 +288,6 @@ impl Mentions {
         e: &mut Editor,
         row: Candidate,
         selection_id: String,
-        extras: &[PluginSelectionInput],
     ) -> Result<(), String> {
         let Some(t) = self.active.clone() else {
             return Ok(());
@@ -250,9 +310,20 @@ impl Mentions {
                 self.close();
                 return Ok(());
             }
-            Kind::Plugin { error: Some(e), .. } => return Err(e),
-            Kind::Plugin { uri, .. } => {
-                if extras.iter().chain(e.draft.plugins()).any(|p| p.uri == uri) {
+            Kind::Plugin { uri, error } => {
+                // Keep typing responsive if Enter arrives before the catalog. Only
+                // complete the same selection, never submit a message on refresh.
+                if self.catalog_job.is_some() {
+                    self.pending_plugin = Some((uri, selection_id));
+                    return Ok(());
+                }
+                if let Some(error) = &self.catalog_error {
+                    return Err(error.clone());
+                }
+                if let Some(error) = error {
+                    return Err(error);
+                }
+                if e.draft.plugins().any(|p| p.uri == uri) {
                     e.replace(t.range, "", None);
                     self.close();
                     return Ok(());

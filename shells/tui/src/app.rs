@@ -383,7 +383,15 @@ impl TuiApp {
     }
 
     pub async fn background_poll(&mut self) {
-        self.mentions.collect().await;
+        if let Some(catalog) = &mut self.plugin_catalog {
+            if let Err(error) = self
+                .mentions
+                .collect(&mut self.input, catalog, self.host.language)
+                .await
+            {
+                self.status = error;
+            }
+        }
         let Some(current) = &self.projection else {
             return;
         };
@@ -628,11 +636,23 @@ impl TuiApp {
                     self.select_model(argument);
                 }
             }
-            _ if input.starts_with('@')
-                && self.input.draft.marks.is_empty()
-                && self.is_plugin_directive(input) =>
-            {
-                self.select_plugin_from_plain_input(input).await
+            _ if input.starts_with('@') && self.input.draft.marks.is_empty() => {
+                // Recheck before interpreting a plain @name as a message. Removing
+                // a previously known plugin must not send its name to the model.
+                let known = self.is_plugin_directive(input);
+                match self.refresh_plugin_catalog().await {
+                    Ok(()) if known || self.is_plugin_directive(input) => {
+                        self.select_plugin_from_plain_input(input)
+                    }
+                    Ok(()) => self.submit_contextual_input(line).await,
+                    Err(error) => {
+                        self.input_failed = true;
+                        self.status = self
+                            .host
+                            .language
+                            .format("tui.pluginRefreshFailed", &[error]);
+                    }
+                }
             }
             _ => self.submit_contextual_input(line).await,
         }

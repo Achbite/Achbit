@@ -43,7 +43,7 @@ impl ChatEditor {
             let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
             return self.approvals.rows(
                 language(),
-                usize::from(h.saturating_sub(5)).min(14),
+                usize::from(h.saturating_sub(5)).clamp(1, 14),
                 w.saturating_sub(1),
             );
         }
@@ -70,12 +70,12 @@ impl ChatEditor {
         }
         rows.into_iter()
             .enumerate()
-            .skip(sel.saturating_sub(4))
+            .skip(sel.unwrap_or_default().saturating_sub(4))
             .take(6)
             .map(|(i, r)| {
                 format!(
                     "{} {} · {} · {}",
-                    if i == sel { ">" } else { " " },
+                    if Some(i) == sel { ">" } else { " " },
                     r.name,
                     r.detail,
                     r.id
@@ -83,8 +83,18 @@ impl ChatEditor {
             })
             .collect()
     }
-    pub async fn tick(&mut self) -> bool {
-        self.mentions.collect().await
+    pub async fn tick(&mut self, catalog: &mut PluginCatalogProjection) -> bool {
+        match self
+            .mentions
+            .collect(&mut self.editor, catalog, language())
+            .await
+        {
+            Ok(changed) => changed,
+            Err(e) => {
+                self.notice = e;
+                true
+            }
+        }
     }
     pub async fn key(
         &mut self,
@@ -246,13 +256,15 @@ impl ChatEditor {
                     return Action::Redraw;
                 }
                 K::Tab | K::Enter if k.modifiers.is_empty() => {
-                    if let Some(r) = rows.into_iter().nth(self.mentions.selected()) {
-                        match self.mentions.accept(
-                            &mut self.editor,
-                            r,
-                            new_id("plugin-selection"),
-                            &[],
-                        ) {
+                    if let Some(r) = self
+                        .mentions
+                        .selected()
+                        .and_then(|i| rows.into_iter().nth(i))
+                    {
+                        match self
+                            .mentions
+                            .accept(&mut self.editor, r, new_id("plugin-selection"))
+                        {
                             Err(e) => self.notice = e,
                             Ok(()) => self.mentions.refresh(&self.editor.draft, c, Some(p), None),
                         }

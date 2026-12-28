@@ -160,12 +160,16 @@ impl TuiApp {
     }
 
     pub fn plugin_picker_select(&mut self) -> bool {
-        let Some(row) = self.candidates().get(self.mentions.selected()).cloned() else {
+        let Some(row) = self
+            .mentions
+            .selected()
+            .and_then(|i| self.candidates().into_iter().nth(i))
+        else {
             return self.mentions.open();
         };
         match self
             .mentions
-            .accept(&mut self.input, row, new_id("plugin-selection"), &[])
+            .accept(&mut self.input, row, new_id("plugin-selection"))
         {
             Ok(()) => self.sync_input_pickers(),
             Err(e) => self.status = e,
@@ -175,7 +179,9 @@ impl TuiApp {
 
     pub fn plugin_picker_entries(&self, visible_count: usize) -> Vec<PluginPickerEntry> {
         let selected = self.mentions.selected();
-        let start = selected.saturating_sub(visible_count.saturating_sub(1));
+        let start = selected
+            .unwrap_or_default()
+            .saturating_sub(visible_count.saturating_sub(1));
         self.candidates()
             .into_iter()
             .enumerate()
@@ -186,7 +192,7 @@ impl TuiApp {
                 display_name: c.name,
                 short_description: c.detail,
                 uri: c.id,
-                highlighted: i == selected,
+                highlighted: Some(i) == selected,
             })
             .collect()
     }
@@ -217,43 +223,32 @@ impl TuiApp {
                 .any(|p| p.uri == q || p.display_name.eq_ignore_ascii_case(q))
     }
 
-    pub(super) async fn select_plugin_from_plain_input(&mut self, value: &str) {
+    pub(super) fn select_plugin_from_plain_input(&mut self, value: &str) {
         let query = value.trim_start_matches('@').trim();
         if query.is_empty() {
-            match self.refresh_plugin_catalog().await {
-                Ok(()) => {
-                    let labels = self
-                        .plugin_catalog
-                        .as_ref()
-                        .map(|catalog| {
-                            catalog
-                                .plugins
-                                .iter()
-                                .map(|plugin| {
-                                    plugin_unavailable_reason(self.host.language, plugin)
-                                        .unwrap_or_else(|| {
-                                            format!("{} ({})", plugin.display_name, plugin.uri)
-                                        })
-                                })
-                                .collect::<Vec<_>>()
-                                .join(self.host.language.text("tui.pluginSeparator"))
+            let labels = self
+                .plugin_catalog
+                .as_ref()
+                .map(|catalog| {
+                    catalog
+                        .plugins
+                        .iter()
+                        .map(|plugin| {
+                            plugin_unavailable_reason(self.host.language, plugin).unwrap_or_else(
+                                || format!("{} ({})", plugin.display_name, plugin.uri),
+                            )
                         })
-                        .unwrap_or_default();
-                    self.status = if labels.is_empty() {
-                        self.host.language.text("tui.noPlugins").to_string()
-                    } else {
-                        self.host
-                            .language
-                            .format("tui.pluginCatalog", &[format!("{}", labels)])
-                    };
-                }
-                Err(error) => {
-                    self.status = self
-                        .host
-                        .language
-                        .format("tui.pluginRefreshFailed", &[format!("{}", error)])
-                }
-            }
+                        .collect::<Vec<_>>()
+                        .join(self.host.language.text("tui.pluginSeparator"))
+                })
+                .unwrap_or_default();
+            self.status = if labels.is_empty() {
+                self.host.language.text("tui.noPlugins").to_string()
+            } else {
+                self.host
+                    .language
+                    .format("tui.pluginCatalog", &[format!("{}", labels)])
+            };
             return;
         }
         let plugin = self.plugin_catalog.as_ref().and_then(|catalog| {
