@@ -53,22 +53,30 @@ function localSuffixes(text: string): Set<string> {
 }
 
 /** A frozen result is evidence about the previous observation, never a fresh read or an access grant. */
-function visibleReader(replay: JournalReplay, tools: readonly ContextCompositionTool[]): string | undefined {
-  const last = replay.retained.findLast(({ message }) => message.role === 'user' || message.role === 'tool');
-  if (!last || last.message.toolOutcome !== 'completed' || !last.message.content
+function visibleReader(replay: JournalReplay, tools: readonly ContextCompositionTool[]) {
+  // An obsolete tool name can survive text-only follow-ups. Never look back past another tool or workspace.
+  const latest = replay.retained.findLast(item => item.message.role === 'user' || item.message.role === 'tool'
+    || item.contributionKind === 'workspaceBindings');
+  const last = latest?.message.role === 'user' ? replay.retained.findLast(item => item.message.role === 'tool'
+    || item.contributionKind === 'workspaceBindings') : latest;
+  if (last?.message.role !== 'tool' || last.message.toolOutcome !== 'completed' || !last.message.content
     || last.contributionId !== `tool-result:${last.message.toolCallId}`) return;
   const event = replay.events.findLast(item => item.sequence === last.sourceSequence);
   if (event?.type !== 'tool.completed' || event.callId !== last.message.toolCallId) return;
   const { record } = event.payload;
   if (record.outcome !== 'completed' || record.preparedEffect.origin !== 'extension') return;
-  const reader = capabilities.find(c => c.reader?.operation === record.toolName);
-  if (!reader || !tools.some(t => t.origin === 'extension' && t.availability === 'callable'
-    && t.pluginUri === reader.uri && t.canonicalName === record.toolName)) return;
+  const capability = capabilities.find(c => c.reader?.operation === record.toolName);
+  if (!capability?.reader) return;
+  const { uri, reader } = capability;
+  const callable = tools.some(t => t.origin === 'extension' && t.availability === 'callable'
+    && t.pluginUri === uri && t.canonicalName === record.toolName);
+  if (callable && last !== latest) return;
   const source = replay.events.findLast(item => item.type === 'context.composed' && item.runId === event.runId
     && item.payload.purpose === 'agent' && item.sequence < event.sequence
     && item.payload.kernelCatalogSnapshotRef === record.kernelCatalogSnapshotRef);
-  return source?.type === 'context.composed' && source.payload.tools.some(t => t.origin === 'extension'
-    && t.pluginUri === reader.uri && t.canonicalName === record.toolName && t.availability === 'callable') ? reader.uri : undefined;
+  if (source?.type !== 'context.composed' || !source.payload.tools.some(t => t.origin === 'extension'
+    && t.pluginUri === uri && t.canonicalName === record.toolName && t.availability === 'callable')) return;
+  return { uri, format: reader.format, query: reader.query, callable };
 }
 
 /** Attach a route to the originating input, so later tool views cannot rewrite it. */
@@ -82,12 +90,16 @@ export function readerGuidance(text: string, media: readonly string[], runtime: 
   const suffixes = !hasReferences && text.includes('.') ? localSuffixes(text) : undefined;
   const previous = history && !hasReferences && !media.length ? visibleReader(history, tools) : undefined;
   const reuse = 'Reuse visible reader evidence only for the same source and version. Read missing ranges only. Refresh on recheck, changed source or uncertain freshness. Never infer omitted content.';
-  if (!media.length && !links.length && !suffixes?.size) {
-    return previous && !text.includes('://') ? reuse : '';
-  }
+  const implicit = !media.length && !links.length && !suffixes?.size;
+  if (implicit && (!previous || text.includes('://'))) return '';
+  if (implicit && previous?.callable) return reuse;
   const available = tools.filter(t => t.availability === 'callable');
   const search = available.find(t => t.origin === 'coreBuiltin' && t.canonicalName === 'plugin.search');
   const activate = available.some(t => t.origin === 'sessionControl' && t.canonicalName === 'plugin.activate');
+  if (implicit && previous) {
+    if (!search || !activate) return '';
+    return `${reuse} The earlier ${previous.format} reader is no longer callable. Ignore its old tool instructions. Only if a fresh read or more evidence from the earlier source is needed, use a matching callable reader or call ${search.wireName} once with query "${previous.query}". Do not probe via shell, scan files or write a substitute.`;
+  }
   const setup = available.some(t => t.origin === 'coreBuiltin' && isPluginSetup(t.canonicalName));
   const notes: string[] = [];
   let discover = false;
@@ -101,7 +113,7 @@ export function readerGuidance(text: string, media: readonly string[], runtime: 
     const task = mentioned ? `If reading an existing file in ${format} format` : `For ${format} reading`;
     const active = available.find(t => t.origin === 'extension' && t.pluginUri === uri && t.canonicalName === operation);
     if (active) {
-      if (previous === uri) notes.push(reuse, `${task}, use ${active.wireName} only if more evidence is needed.`);
+      if (previous?.uri === uri) notes.push(reuse, `${task}, use ${active.wireName} only if more evidence is needed.`);
       else notes.push(`${task}, use ${active.wireName} directly.`);
       continue;
     }

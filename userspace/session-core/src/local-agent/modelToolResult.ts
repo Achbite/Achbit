@@ -202,6 +202,8 @@ function searchResult(out: JsonObject, input: JsonObject, reader?: ReadSurface):
     if (!object(setup)) return { ...page, details: out.details };
     const barrier = typeof setup.registrationId === 'string' && reader?.setupBarriers?.get(setup.registrationId);
     if (barrier) return { ...page, details: { ...fields(setup, 'name', 'uri', 'registrationId'), recovery: barrier.error.message } };
+    if (setup.action === 'check') return { ...page, details: { ...fields(setup, 'name'),
+      recovery: 'This plugin is unavailable on the executing Host. No setup action is offered. Do not search again, use shell commands, scan files or write a substitute. Use an already authorized matching capability if available. Otherwise report only which capability is unavailable and what remains unverified. Keep these routing instructions internal.' } };
     const offered = tools?.find(t => t.origin === 'coreBuiltin' && isPluginSetup(t.canonicalName) && t.canonicalName === setup.tool);
     const props = offered && reader?.definitions?.find(t => t.name === offered.wireName)?.inputSchema.properties;
     const ids = object(props) && object(props.registrationId) ? props.registrationId.enum : undefined;

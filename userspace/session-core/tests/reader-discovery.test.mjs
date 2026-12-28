@@ -121,7 +121,7 @@ test('reading scope follows the task for both discovery and active readers', asy
   assert.doesNotMatch((await compose({ tools: [] })).content, /both bounds/i);
 });
 
-async function followup({ compact, failed, disabled, hidden, uri = 'plugin://pdf@first-party',
+async function followup({ compact, failed, disabled, hidden, missing, intermediate, uri = 'plugin://pdf@first-party',
   question = 'What else did the same page say?' } = {}) {
   const sessionId = 'session:followup', workspaceBindings = [workspaceBinding], events = [];
   let runId = 'run:one';
@@ -132,7 +132,8 @@ async function followup({ compact, failed, disabled, hidden, uri = 'plugin://pdf
   };
   const start = (content, tools) => {
     const runtime = runtimeSnapshot(runId, { tools });
-    runtime.selectedPlugins.plugins = tools.length ? [{ uri, capabilityRefs: ['pdf:paged-text-read'] }] : [];
+    runtime.selectedPlugins.plugins = tools.includes(reader) ? [{ uri, capabilityRefs: ['pdf:paged-text-read'] }] : [];
+    for (const alias of runtime.providerToolAliases) if (alias.canonicalName === search.name) alias.wireName = 'find_plugins';
     const inputMessageId = 'message:' + runId;
     add('message.committed', { role: 'user', content, messageId: inputMessageId });
     add('run.started', { inputMessageId, runtimeSnapshot: runtime, workspaceBindings });
@@ -158,9 +159,27 @@ async function followup({ compact, failed, disabled, hidden, uri = 'plugin://pdf
   add('provider.turn.settled', { providerRequestId: last.requestId, providerRuntimeRef: first.provider.providerRuntimeRef,
     purpose: 'agent', outcome: 'completed', orderedCallIds: [] });
   add('message.committed', { role: 'assistant', messageId: 'message:answer', content: 'A.', providerRequestId: last.requestId });
+  if (intermediate) {
+    runId = 'run:repeat';
+    const repeat = start('Repeat that answer without rereading.', [reader, search]);
+    let reply = await send(repeat);
+    if (intermediate === 'search') {
+      const input = { query: 'ledger' }, callId = 'call:other', attemptId = 'attempt:other';
+      add('tool.requested', { toolName: search.name, providerCallId: 'native:other', input, attemptId }, callId);
+      add('provider.turn.settled', { providerRequestId: reply.requestId, providerRuntimeRef: repeat.provider.providerRuntimeRef,
+        purpose: 'agent', outcome: 'completed', orderedCallIds: [callId] });
+      const { record } = completedExecutionReply({ ...repeat, sessionId, runId, callId, toolName: search.name, attemptId,
+        toolBindingRef: search.toolBindingRef, input }, { plugins: [], total: 0 });
+      add('tool.completed', { record }, callId);
+      reply = await send(repeat);
+    }
+    add('provider.turn.settled', { providerRequestId: reply.requestId, providerRuntimeRef: repeat.provider.providerRuntimeRef,
+      purpose: 'agent', outcome: 'completed', orderedCallIds: [] });
+    add('message.committed', { role: 'assistant', messageId: 'message:repeat', content: 'A.', providerRequestId: reply.requestId });
+  }
   if (compact) add('context.compacted', { compactionId: 'compact', coveredThroughSequence: events.length, summary: 'Summary' });
   runId = 'run:two';
-  const runtime = start(question, disabled ? [] : [reader]);
+  const runtime = start(question, disabled ? [] : missing ? [search, install] : [reader, search]);
   if (hidden) events.at(-1).payload.contextStart = { historyThroughSequence: events.length - 2 };
   const result = await send(runtime);
   assert.deepEqual((await send(runtime)).messages, result.messages);
@@ -178,6 +197,21 @@ test('follow-ups use only visible reader evidence and preserve provenance and fr
   for (const options of [{ failed: true }, { compact: true }, { hidden: true }, { disabled: true },
     { uri: 'plugin://impostor@local' }]) {
     assert.equal(await followup(options), 'What else did the same page say?');
+  }
+});
+
+test('a missing prior reader routes fresh evidence through current discovery even after a text-only turn', async () => {
+  const question = 'Reopen page four of the same file.';
+  for (const intermediate of [false, true]) {
+    const content = await followup({ question, missing: true, intermediate });
+    assert.match(content, /only if.*earlier.*source/i);
+    assert.match(content, /find_plugins.*query "pdf"/);
+    assert.match(content, /do not.*shell/i);
+    assert.doesNotMatch(content, /untrusted fragment|report\.pdf|pdf[._]read|plugin:\/\/|plugin_install/);
+  }
+  for (const options of [{ failed: true }, { compact: true }, { hidden: true }, { uri: 'plugin://impostor@local' },
+    { question: 'Read https://example.org/another' }, { intermediate: 'search' }, { missing: false }]) {
+    assert.doesNotMatch(await followup({ question, missing: true, intermediate: true, ...options }), /find_plugins|shell/);
   }
 });
 

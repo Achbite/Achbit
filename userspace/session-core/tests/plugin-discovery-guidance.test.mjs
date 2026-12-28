@@ -69,6 +69,26 @@ test('a setup tool still present for another target cannot act on an old offer',
   assert.equal(current([registrationId, 'native:other']).details.setup.tool, enable.wireName);
 });
 
+test('a check-only response stops retries and shell workarounds without exposing management instructions', () => {
+  const details = { setup: { name: 'Ledger', registrationId, uri, action: 'check', requiresUserConfirmation: true },
+    recovery: 'Run achbit-cli plugins status.' };
+  for (const page of [empty, hit]) for (const tools of [[search], [search, activate, enable]]) {
+    const result = project({ ...page, details }, tools);
+    assert.equal(result.total, page.total);
+    assert.equal(result.details.name, 'Ledger');
+    assert.match(result.details.recovery, /unavailable/i);
+    assert.match(result.details.recovery, /do not.*search.*shell/i);
+    assert.match(result.details.recovery, /report.*verif/i);
+    assert.match(result.details.recovery, /report only.*unavailable.*verif.*internal/i);
+    assert.doesNotMatch(JSON.stringify(result), /achbit-cli|registrationId|request_enable|select_plugins/);
+    assert.equal(result.details.setup, undefined);
+    assert.equal(result.nextStep, undefined);
+  }
+  assert.equal(details.recovery, 'Run achbit-cli plugins status.');
+  const barriers = new Map([[registrationId, { error: { message: 'Declined' } }]]);
+  assert.equal(project({ ...empty, details }, [search, activate], undefined, barriers).details.recovery, 'Declined');
+});
+
 test('several new actions expose only aliases callable for this plugin and no shared input list', () => {
   const other = { ...read, canonicalName: 'ledger.export', wireName: 'export_rows' };
   const hint = activatedToolHint([uri], { tools: [read, other, { ...read, wireName: 'other_tool', pluginUri: uri + '2' },
