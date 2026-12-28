@@ -308,6 +308,39 @@ fn signing_in_again_replaces_the_binding_even_when_the_reference_and_label_match
         .is_none());
 }
 
+#[test]
+fn committed_login_rejects_stale_logout_even_when_profile_install_fails() {
+    let (_root, mut gui, bound, previous) = fixture();
+    let storage = credential_vault::Storage::for_login(&gui.paths).unwrap();
+    let before = subscription_binding(&gui, &bound).unwrap();
+    let replacement = Credential {
+        account_id: "second".into(),
+        refresh_token: "test-new-login".into(),
+        ..previous.clone()
+    };
+    let path = gui.paths.llm_profiles_path.clone();
+    let saved = path.with_extension("saved");
+    std::fs::rename(&path, &saved).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let failure = save_login(&mut gui, &bound.id, &replacement, storage).unwrap_err();
+    assert!(!failure.is_empty());
+    assert_eq!(current_grant(&gui, &bound).unwrap().account_id, "second");
+    let after = subscription_binding(&gui, &bound).unwrap();
+
+    // Replaying the pending profile blocks this next attempt before it can commit.
+    assert!(save_login(&mut gui, &bound.id, &previous, storage).is_err());
+    assert_eq!(subscription_binding(&gui, &bound).unwrap(), after);
+    assert_eq!(current_grant(&gui, &bound).unwrap().account_id, "second");
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(saved, &path).unwrap();
+
+    let target = |expected_binding| Some(LogoutTarget { expected_binding });
+    let stale = clear_login(&mut gui, &bound.id, target(before));
+    assert_eq!(stale.error.as_deref(), Some("subscription_binding_changed"));
+    assert_eq!(current_grant(&gui, &bound).unwrap().account_id, "second");
+    assert!(clear_login(&mut gui, &bound.id, target(after)).ok);
+}
+
 fn device_flow(id: &str, connection: &str) -> AuthFlow {
     AuthFlow {
         id: id.into(),

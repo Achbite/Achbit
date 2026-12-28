@@ -314,7 +314,13 @@ fn sync_directory(path: &Path) -> Result<(), String> {
 }
 
 fn persist(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    let parent = path.parent().ok_or("Configuration directory missing.")?;
+    persist_commit(path, value).map_err(String::from)
+}
+
+fn persist_commit(path: &Path, value: &impl Serialize) -> Result<(), UpdateError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Configuration directory missing.".to_owned())?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     serde_json::to_writer_pretty(&mut file, value).map_err(|e| e.to_string())?;
@@ -322,7 +328,7 @@ fn persist(path: &Path, value: &impl Serialize) -> Result<(), String> {
         .and_then(|()| file.as_file().sync_all())
         .map_err(|e| e.to_string())?;
     file.persist(path).map_err(|e| e.to_string())?;
-    sync_directory(parent)
+    sync_directory(parent).map_err(UpdateError::AfterCommit)
 }
 
 fn remove_file(path: &Path) -> Result<(), String> {
@@ -661,12 +667,32 @@ fn prepare_inner(paths: &HostPaths, selected: Option<&str>) -> Result<(), Migrat
     Ok(())
 }
 
+#[derive(Debug)]
+pub(crate) enum UpdateError {
+    BeforeCommit(String),
+    AfterCommit(String),
+}
+
+impl From<String> for UpdateError {
+    fn from(message: String) -> Self {
+        Self::BeforeCommit(message)
+    }
+}
+
+impl From<UpdateError> for String {
+    fn from(error: UpdateError) -> Self {
+        match error {
+            UpdateError::BeforeCommit(message) | UpdateError::AfterCommit(message) => message,
+        }
+    }
+}
+
 pub(crate) fn update(
     paths: &HostPaths,
     profiles: &Value,
     changes: Changes,
     destination: Option<Storage>,
-) -> Result<(), String> {
+) -> Result<(), UpdateError> {
     if !changes.is_empty() {
         let legacy = &paths.llm_secrets_path;
         if legacy.try_exists().map_err(|e| e.to_string())? {
@@ -677,22 +703,22 @@ pub(crate) fn update(
             .and_then(|index| index.pending_imports)
             .is_some_and(|pending| changes.keys().any(|key| pending.contains_key(key)))
         {
-            return Err(
+            return Err(UpdateError::BeforeCommit(
                 "Restore the missing legacy credential file before retrying migration.".into(),
-            );
+            ));
         }
     }
     let mut index = load(&paths.llm_secrets_path)?.unwrap_or_default();
     finish(paths, &mut index)?;
     if changes.is_empty() {
-        return persist(&paths.llm_profiles_path, profiles);
+        return persist_commit(&paths.llm_profiles_path, profiles);
     }
     let storage = match destination {
         Some(storage) => storage,
         None if changes.values().any(Option::is_some) => Storage::selected(paths)?,
         None => native::STORAGE,
     };
-    change(paths, index, Some(profiles), changes, storage).map_err(String::from)
+    change(paths, index, Some(profiles), changes, storage)
 }
 
 fn write_verified(paths: &HostPaths, item: &Item, value: &str) -> Result<(), MigrationError> {
@@ -731,14 +757,14 @@ fn change(
     profiles: Option<&Value>,
     changes: Changes,
     storage: Storage,
-) -> Result<(), MigrationError> {
+) -> Result<(), UpdateError> {
     let legacy = &paths.llm_secrets_path;
     let dest = index_path(legacy);
     let mut staged = Vec::new();
     for (key, value) in &changes {
         if let Some(value) = value {
             if value.is_empty() {
-                return Err(MigrationError::Configuration(
+                return Err(UpdateError::BeforeCommit(
                     "Credentials cannot be empty.".into(),
                 ));
             }
@@ -754,7 +780,7 @@ fn change(
         .extend(staged.iter().map(|(_, _, item)| item.clone()));
     persist(&dest, &index)?;
     for (_, value, item) in &staged {
-        write_verified(paths, item, value)?;
+        write_verified(paths, item, value).map_err(String::from)?;
     }
     index.garbage.truncate(previous_garbage);
     index
@@ -767,9 +793,10 @@ fn change(
         index.profiles_to_install = Some(profiles.clone());
     }
     index.legacy_retired = index.pending_imports.is_none();
-    persist(&dest, &index)?;
-    finish(paths, &mut index)?;
-    Ok(())
+    // The second index replacement publishes the new credentials and profile
+    // together. Installation and cleanup can be retried from that index.
+    persist_commit(&dest, &index)?;
+    finish(paths, &mut index).map_err(UpdateError::AfterCommit)
 }
 
 #[cfg(test)]
@@ -790,9 +817,10 @@ mod tests {
         native::lock(&scope, true);
         prepare(&paths).unwrap();
         let updates = [("first".into(), Some("new sample".into()))].into();
-        assert!(update(&paths, &json!({}), updates, None)
-            .unwrap_err()
-            .contains("locked"));
+        assert!(matches!(
+            update(&paths, &json!({}), updates, None),
+            Err(UpdateError::BeforeCommit(message)) if message.contains("locked")
+        ));
         assert!(!legacy.exists());
         prepare(&paths).unwrap();
         let original = json!({"inherited":"old sample"});

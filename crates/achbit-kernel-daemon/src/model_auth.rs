@@ -290,9 +290,7 @@ fn save_login(
     destination: credential_vault::Storage,
 ) -> Result<(), String> {
     let binding = new_runtime_ref("subscription")?;
-    let key = write_credential(gui, id, credential, destination)?;
-    gui.subscription_logins.insert(key, binding);
-    Ok(())
+    write_credential(gui, id, credential, destination, Some(binding))
 }
 
 fn write_credential(
@@ -300,7 +298,8 @@ fn write_credential(
     id: &str,
     credential: &Credential,
     destination: credential_vault::Storage,
-) -> Result<String, String> {
+    new_login: Option<String>,
+) -> Result<(), String> {
     let mut next = model_connections::document(gui)?;
     let item = next["connections"]
         .as_array_mut()
@@ -319,13 +318,21 @@ fn write_credential(
     item["credentialRef"] = json!(format!("local-secret:{key}"));
     let value = serde_json::to_string(credential)
         .map_err(|_| "Could not save the authorization credentials.")?;
-    model_connections::store_in(
+    let result = model_connections::store_in(
         gui,
         next,
         [(key.clone(), Some(value))].into(),
         Some(destination),
-    )?;
-    Ok(key)
+    );
+    // A committed sign-in invalidates old logout requests even if profile
+    // installation failed. Refreshing a token keeps the same sign-in.
+    if let Err(credential_vault::UpdateError::BeforeCommit(message)) = result {
+        return Err(message);
+    }
+    if let Some(binding) = new_login {
+        gui.subscription_logins.insert(key, binding);
+    }
+    result.map_err(String::from)
 }
 
 fn current_grant(gui: &GuiState, bound: &ModelConnection) -> Result<Credential, String> {
@@ -388,7 +395,7 @@ fn finish_refresh(
         .and_then(local_secret_ref_key)
         .ok_or("Missing connection credential reference.")?;
     let destination = credential_vault::Storage::for_refresh(&gui.paths, key)?;
-    write_credential(gui, &bound.id, &refreshed, destination)?;
+    write_credential(gui, &bound.id, &refreshed, destination, None)?;
     Ok(refreshed)
 }
 

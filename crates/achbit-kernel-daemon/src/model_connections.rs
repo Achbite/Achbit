@@ -200,7 +200,7 @@ pub(crate) fn store(
     next: Value,
     changes: Option<credential_vault::Changes>,
 ) -> Result<(), String> {
-    store_in(gui, next, changes.unwrap_or_default(), None)
+    store_in(gui, next, changes.unwrap_or_default(), None).map_err(String::from)
 }
 
 pub(crate) fn store_in(
@@ -208,14 +208,19 @@ pub(crate) fn store_in(
     next: Value,
     changes: credential_vault::Changes,
     destination: Option<credential_vault::Storage>,
-) -> Result<(), String> {
+) -> Result<(), credential_vault::UpdateError> {
     validate_llm_profile_store(&next)?;
     validate_window_edits(stored_document(gui)?, &next)?;
     let replaced: Vec<_> = changes
         .iter()
         .map(|(key, value)| (key.clone(), value.is_none()))
         .collect();
-    credential_vault::update(&gui.paths, &next, changes, destination)?;
+    // A committed index already owns the new references, even when installing
+    // its profile failed. Further edits must compare against that same profile.
+    let result = credential_vault::update(&gui.paths, &next, changes, destination);
+    if matches!(result, Err(credential_vault::UpdateError::BeforeCommit(_))) {
+        return result;
+    }
     for (key, removed) in replaced {
         gui.rejected_subscriptions.remove(&key);
         if removed {
@@ -223,7 +228,7 @@ pub(crate) fn store_in(
         }
     }
     gui.llm_profiles = LlmProfileStore::Ready(next);
-    Ok(())
+    result
 }
 
 const DEEPSEEK_MODELS: [(&str, &str, &str); 2] = [
@@ -1387,6 +1392,67 @@ mod tests {
             assert_eq!(preset["contextWindowTokens"], 512_000, "{id}");
             assert_eq!(preset["reasoningEffort"], "max", "{id}");
         }
+    }
+
+    #[test]
+    fn committed_key_survives_a_failed_profile_install_and_a_later_rename() {
+        let root = tempfile::tempdir().unwrap();
+        let mut gui = GuiState::open_at(root.path()).unwrap();
+        let edit = |body| serde_json::from_value(body).unwrap();
+        let mut item = json!({"id":"a","name":"Local","adapterId":"custom","billingMode":"metered",
+            "baseUrl":"http://127.0.0.1:1/v1","credentialKind":"apiKey"});
+        apply_edit(&mut gui, edit(json!({"connection":item,"apiKey":"first"}))).unwrap();
+        let initial = connection(&gui, "a").unwrap();
+
+        // Only block profile installation. The credential index remains writable.
+        let path = gui.paths.llm_profiles_path.clone();
+        let saved = path.with_extension("saved");
+        std::fs::rename(&path, &saved).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let failure = apply_edit(
+            &mut gui,
+            edit(json!({"connection":item,"expectedConnection":initial,"apiKey":"second"})),
+        )
+        .unwrap_err();
+        assert_eq!(failure.error.as_deref(), Some("connection_save_failed"));
+        assert!(failure.message.as_deref().is_some_and(|s| !s.is_empty()));
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(saved, &path).unwrap();
+
+        item["name"] = json!("Renamed");
+        let stale = edit(json!({"connection":item,"expectedConnection":initial}));
+        assert_eq!(
+            apply_edit(&mut gui, stale).unwrap_err().error.as_deref(),
+            Some("connection_changed")
+        );
+        let current = connection(&gui, "a").unwrap();
+        assert_ne!(current.credential_ref, initial.credential_ref);
+        assert_eq!(
+            read_secret(&gui, &current).unwrap().as_deref(),
+            Some("second")
+        );
+        apply_edit(
+            &mut gui,
+            edit(json!({"connection":item,"expectedConnection":current})),
+        )
+        .unwrap();
+        drop(gui);
+        let mut gui = GuiState::open_at(root.path()).unwrap();
+        let reopened = connection(&gui, "a").unwrap();
+        assert_eq!(reopened.name, "Renamed");
+        assert_eq!(reopened.credential_ref, current.credential_ref);
+        assert_eq!(
+            read_secret(&gui, &reopened).unwrap().as_deref(),
+            Some("second")
+        );
+        apply_edit(
+            &mut gui,
+            edit(json!({"removeConnectionId":"a","expectedConnection":reopened})),
+        )
+        .unwrap();
+        assert!(credential_vault::keys(&gui.paths.llm_secrets_path)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
