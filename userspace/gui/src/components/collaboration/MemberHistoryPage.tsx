@@ -1,7 +1,5 @@
 import './memberHistoryPage.css';
-import { collaboration } from '../../services/collaboration';
-import { InteractionCard } from '../local-agent/InteractionCard';
-import { ConversationSessionScope } from '../local-agent/ConversationSessionScope';
+import { VendorInputCard } from './VendorInputCard';
 import { MemberRequests } from './MemberRequests';
 import { AgentReaderBody } from '../local-agent/AgentReaderBody';
 import { ReaderProcessRows } from '../local-agent/ConversationProcess';
@@ -23,6 +21,7 @@ import { effectiveAttemptModel, projectText, useProject } from './projectView';
 
 import { CollaborationErrorNotice } from './CollaborationErrorNotice';
 import { AttemptFailure } from './AttemptFailure';
+import { canRetryTask } from './attemptPresentation';
 
 import type { ProjectAttemptTarget as FocusAttempt } from '../local-agent/readerState';
 import { useAttemptAnchor } from './useAttemptAnchor';
@@ -135,7 +134,7 @@ function ScopedMemberHistory({ projectId, scopeSessionId, memberId, language, ac
                   return next;
                 })}/>;
               if(row.kind==='reply') return <AttemptMessage key={row.key} row={row} language={language} active={active}/>;
-              return <MemberAttempt key={row.key} target={{projectId,scopeSessionId,memberId}} task={row.task} attempt={row.attempt}
+              return <MemberAttempt key={row.key} target={{projectId,scopeSessionId,memberId}} task={row.task} attempt={row.attempt} memberName={data.member.name}
                 delivery={row.delivery} showDetails={showDetails} detail={details.get(row.attempt.id)} publish={publish}
                 changePage={changePage}
                 focusRequest={focusedTask?.id===row.task.id && focusAttempt?.attemptId===row.attempt.id ? focusAttempt : undefined}
@@ -170,7 +169,8 @@ export function MemberHistoryHeading({ data, language, conversation, scopedTasks
     </span>}</>;
 }
 
-function MemberAttempt({target,task,attempt,delivery,showDetails,detail,publish,changePage,active,language,focusRequest,renderAttemptControls}: {
+function MemberAttempt({target,task,attempt,delivery,showDetails,detail,publish,changePage,active,language,focusRequest,renderAttemptControls,memberName}: {
+  memberName:string;
   target: MemberHistoryTarget; task: CollaborationTask; attempt: CollaborationAttempt; delivery:ReturnType<typeof resolveAttemptDelivery>; showDetails:boolean;
   changePage: PageChange;
   detail?: AttemptReading; publish(reply:AttemptDetail):void; active:boolean; language:UiLanguage;
@@ -235,7 +235,7 @@ function MemberAttempt({target,task,attempt,delivery,showDetails,detail,publish,
   const fileRows=detail?.fileApprovals ?? [];
   const firstLevelFile=(row:typeof fileRows[number])=>row.state==='human' || row.state==='failed' || focusAnchor==='file:'+row.approvalId;
   const fileCard=(row:typeof fileRows[number])=><MemberFileApproval key={row.approvalId} record={row} language={language}
-    projectId={projectId} scopeSessionId={scopeSessionId} refresh={retryRead}/>;
+    projectId={projectId} scopeSessionId={scopeSessionId} memberName={memberName} refresh={retryRead}/>;
   const expanded=showDetails || !!focusRequest;
   return <div data-task-id={taskId} data-attempt-id={attempt.id} ref={anchor} tabIndex={-1} className="member-flow-attempt">
     {before!=null && <Button size="compact" disabled={readingOlder} onClick={()=>void loadEarlier('activity')}>{tr('memberReading.earlierActivity')}</Button>}
@@ -252,12 +252,11 @@ function MemberAttempt({target,task,attempt,delivery,showDetails,detail,publish,
       visible && <MemberAttemptHistoryNotice detail={detail} attempt={current} retrying={retrying} follow={follow}
         language={language} onRetry={retryRead}/>}
     {detail?.vendorInputs?.filter(question=>expanded || question.status==='pending').map(question=>
-      <ConversationSessionScope.Provider key={question.interactionId} value={question.vendorSessionId}>
-        <InteractionCard language={language} interaction={question} onRespond={response=>collaboration.answerVendorInput(projectId,question,response)}
-          renderError={cause=><CollaborationErrorNotice language={language} error={cause}/>}/>
-      </ConversationSessionScope.Provider>)}
+      <VendorInputCard key={question.interactionId} projectId={projectId} question={question} language={language}
+        kind={current.registration?.kind} member={memberName}/>)}
     {fileRows.filter(firstLevelFile).map(fileCard)}
-    {current.status==='failed' && <AttemptFailure attempt={current} language={language}/>}
+    {current.status==='failed' && !(expanded && renderAttemptControls && canRetryTask(task,current)) &&
+      <AttemptFailure attempt={current} language={language}/>}
     {expanded && fileRows.filter(row=>!firstLevelFile(row)).map(fileCard)}
     {expanded && <div className="member-attempt-meta">
       {current.status !== 'succeeded' && current.status !== 'failed' &&

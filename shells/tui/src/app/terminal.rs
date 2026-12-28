@@ -13,6 +13,7 @@ impl TuiApp {
         self.mentions.error.as_deref()
     }
     pub fn pasted(&mut self, s: &str) {
+        self.renderer.blur_tools();
         self.interrupt_key.disarm();
         if self.turn_selection.get().is_some()
             || self.approval_menu.open()
@@ -238,6 +239,39 @@ impl TuiApp {
                 _ => {}
             }
         }
+        if key.code == K::End && key.modifiers == M::CONTROL {
+            self.renderer.blur_tools();
+            self.turn_key(K::F(6));
+            return true;
+        }
+        if self.renderer.has_tools() {
+            match key.code {
+                K::Char('o') if key.modifiers == M::CONTROL => {
+                    self.renderer.blur_tools();
+                    self.toggle_tool(None);
+                    return true;
+                }
+                K::Tab | K::BackTab
+                    if !key.modifiers.intersects(M::CONTROL | M::ALT)
+                        && self.renderer.select_tool(
+                            key.code == K::BackTab || key.modifiers.contains(M::SHIFT),
+                        ) =>
+                {
+                    return true
+                }
+                K::Enter if key.modifiers.is_empty() => {
+                    if let Some(id) = self.renderer.tool_focus() {
+                        self.toggle_tool(Some(id));
+                        return true;
+                    }
+                }
+                K::Esc if self.renderer.tool_focus().is_some() => {
+                    self.renderer.blur_tools();
+                    return true;
+                }
+                _ => self.renderer.blur_tools(),
+            }
+        }
         if matches!(key.code, K::F(3) | K::F(6)) && key.modifiers.is_empty() {
             self.turn_key(key.code);
             return true;
@@ -288,10 +322,15 @@ impl TuiApp {
 impl TuiApp {
     pub fn turn_click(&mut self, column: u16, row: u16) {
         let view = self.renderer.turn_navigation.get();
-        if let Some(key) = view.click(column, row) {
+        self.renderer.blur_tools();
+        if view.tool_toggle_at(column, row) {
+            self.toggle_tool(None);
+        } else if let Some(key) = view.click(column, row) {
             self.turn_key(key);
         } else if let Some(index) = view.item(column, row) {
             self.jump_to_turn(index);
+        } else if let Some(id) = self.renderer.tool_at(column, row) {
+            self.toggle_tool(Some(id));
         } else {
             self.turn_selection.set(None);
         }

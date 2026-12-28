@@ -12,6 +12,7 @@ pub(crate) struct TurnNavigation {
     first: usize,
     toggle: Rect,
     latest: Rect,
+    tools: Rect,
 }
 
 impl TurnNavigation {
@@ -27,68 +28,87 @@ impl TurnNavigation {
         }
     }
 
+    pub fn tool_toggle_at(&self, column: u16, row: u16) -> bool {
+        self.tools.contains(Position::new(column, row))
+    }
+
     pub fn item(&self, column: u16, row: u16) -> Option<usize> {
         self.menu
             .contains(Position::new(column, row))
             .then(|| self.first + usize::from(row - self.menu.y))
     }
 
-    fn draw_controls(&mut self, frame: &mut Frame<'_>, area: Rect, lang: Language, open: bool) {
+    fn draw_controls(
+        &mut self,
+        frame: &mut Frame<'_>,
+        mut area: Rect,
+        lang: Language,
+        palette: crate::mascot::Palette,
+        open: bool,
+        unread: usize,
+        tools_expanded: Option<bool>,
+    ) {
         if area.is_empty() {
             return;
         }
-        let direction = if open { "▴" } else { "▾" };
-        let label = format!("F3 {direction} {}", lang.text("tui.turnNavigation"));
-        let short = format!("F3 {direction}");
-        let latest = format!("↓ {} F6", lang.text("tui.latestTurn"));
-        let count = format!("{} / {}  ", self.current + 1, self.count);
-        let width = |s: &str| Span::raw(s).width() as u16;
-        let mut right = area.right();
-        // Prefer complete key names to clipped hints. The run label always owns the left side.
-        if self.detached {
-            let text = if width(&latest) + 5 <= area.width {
-                &latest
-            } else if area.width >= 10 {
-                "↓ F6"
-            } else {
-                "F6"
-            };
-            if area.width < width(text) {
-                return;
-            }
-            right -= width(text);
-            self.latest = Rect::new(right, area.y, width(text), 1);
-            frame.render_widget(
-                Paragraph::new(text).style(Style::default().fg(Color::Cyan)),
-                self.latest,
-            );
-            right = right.saturating_sub(2);
-        }
-        if self.count == 0 {
-            return;
-        }
-        let room = right.saturating_sub(area.x);
-        let text = if room >= width(&label) {
-            &label
-        } else if room >= width(&short) {
-            &short
+        let reserve = if self.count > 0 && area.width >= 6 {
+            4
         } else {
-            "F3"
+            0
         };
-        if room < width(text) {
-            return;
+        // Each action owns exactly its visible cells. Keep full shortcut names
+        // when the status on the left leaves only a few columns.
+        let mut place = |choices: &[&str], style: Style, reserve: u16| {
+            let available = area.width.saturating_sub(reserve);
+            for &text in choices {
+                let width = Span::raw(text).width() as u16;
+                if width <= available {
+                    let target = Rect::new(area.right() - width, area.y, width, 1);
+                    frame.render_widget(Paragraph::new(text).style(style), target);
+                    area.width = area.width.saturating_sub(width + 2);
+                    return target;
+                }
+            }
+            Rect::default()
+        };
+        if self.detached {
+            let label = if unread == 0 {
+                lang.text("tui.latestTurn").to_owned()
+            } else {
+                lang.format("tui.newMessages", &[unread.to_string()])
+            };
+            let latest = format!("↓ {label} F6");
+            let compact = if unread == 0 {
+                "↓ F6".to_owned()
+            } else {
+                format!("+{unread} F6")
+            };
+            let style = Style::default()
+                .fg(palette.accent())
+                .add_modifier(Modifier::BOLD);
+            let style = if unread > 0 {
+                style.add_modifier(Modifier::REVERSED)
+            } else {
+                style
+            };
+            self.latest = place(&[&latest, &compact, "↓ F6", "F6"], style, reserve);
         }
-        right -= width(text);
-        self.toggle = Rect::new(right, area.y, width(text), 1);
-        frame.render_widget(
-            Paragraph::new(text).style(Style::default().fg(Color::Cyan)),
-            self.toggle,
-        );
-        if right - area.x >= width(&count) {
-            frame.render_widget(
-                Paragraph::new(count.as_str()).style(Style::default().fg(Color::DarkGray)),
-                Rect::new(right - width(&count), area.y, width(&count), 1),
-            );
+        let shortcut = Style::default().fg(palette.color([192, 201, 213]));
+        if self.count > 0 {
+            let direction = if open { "▴" } else { "▾" };
+            let label = format!("F3 {direction} {}", lang.text("tui.turnNavigation"));
+            let short = format!("F3 {direction}");
+            self.toggle = place(&[&label, &short, "F3"], shortcut, 0);
+            let count = format!("{} / {}", self.current + 1, self.count);
+            place(&[&count], Style::default().fg(palette.secondary()), 0);
+        }
+        if let Some(expanded) = tools_expanded.filter(|_| !open) {
+            let label = lang.text(if expanded {
+                "tui.collapseTools"
+            } else {
+                "tui.expandTools"
+            });
+            self.tools = place(&[&format!("Ctrl+O {label}"), "Ctrl+O"], shortcut, 0);
         }
     }
 
@@ -164,18 +184,20 @@ impl Renderer {
         area: Rect,
         controls: Rect,
         app: &TuiApp,
+        unread: usize,
+        tools_expanded: Option<bool>,
     ) {
         let cache = self.transcript.borrow();
         let Some(doc) = cache.as_ref().map(|cache| &cache.document) else {
             return;
         };
         let maximum = doc.maximum(area.height);
-        if maximum == 0 {
+        if maximum == 0 && tools_expanded.is_none() {
             return;
         }
         let offset = app.transcript_offset(maximum);
         let detached = offset < maximum;
-        let count = doc.turns.len();
+        let count = if maximum > 0 { doc.turns.len() } else { 0 };
         let current = if detached {
             doc.turns
                 .partition_point(|(row, _)| *row <= offset)
@@ -195,10 +217,79 @@ impl Renderer {
             .zip(count.checked_sub(1))
             .map(|(index, last)| index.min(last));
         app.turn_selection.set(selected);
-        view.draw_controls(frame, controls, app.language(), selected.is_some());
+        view.draw_controls(
+            frame,
+            controls,
+            app.language(),
+            app.appearance.palette,
+            selected.is_some(),
+            unread,
+            tools_expanded,
+        );
         if let Some(index) = selected {
             view.draw_menu(frame, area, app.language(), index, &doc.turns);
         }
         self.turn_navigation.set(view);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::KeyCode;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    #[test]
+    fn unread_and_fold_controls_keep_distinct_hits_as_space_shrinks() {
+        for lang in [Language::ZhCn, Language::EnUs] {
+            for width in [2, 6, 9, 11, 24, 48, 80] {
+                let mut view = TurnNavigation {
+                    count: 7,
+                    detached: true,
+                    ..Default::default()
+                };
+                let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+                terminal
+                    .draw(|frame| {
+                        view.draw_controls(
+                            frame,
+                            frame.area(),
+                            lang,
+                            crate::mascot::Palette::Rgb,
+                            false,
+                            2,
+                            Some(false),
+                        )
+                    })
+                    .unwrap();
+                let cells = terminal.backend().buffer();
+                let dock = (0..width)
+                    .map(|x| cells[(x, 0)].symbol())
+                    .collect::<String>();
+                assert!(dock.ends_with("F6"), "{dock}");
+                for x in view.latest.left()..view.latest.right() {
+                    assert_eq!(view.click(x, 0), Some(KeyCode::F(6)));
+                    assert!(!view.tool_toggle_at(x, 0));
+                }
+                if width >= 6 {
+                    assert_eq!(view.click(view.toggle.x, 0), Some(KeyCode::F(3)));
+                }
+                if width == 9 {
+                    assert!(dock.ends_with("+2 F6"), "{dock}");
+                }
+                if width == 80 {
+                    assert!(dock.contains("Ctrl+O"), "{dock}");
+                    assert_eq!(cells[(view.tools.x, 0)].fg, cells[(view.toggle.x, 0)].fg);
+                    assert_ne!(cells[(view.tools.x, 0)].fg, cells[(view.latest.x, 0)].fg);
+                    let label = lang.format("tui.newMessages", &["2".into()]);
+                    assert!(dock
+                        .split_whitespace()
+                        .collect::<String>()
+                        .contains(&label.split_whitespace().collect::<String>()));
+                    assert!(view.tool_toggle_at(view.tools.x, 0));
+                    assert_eq!(view.click(view.tools.x, 0), None);
+                }
+            }
+        }
     }
 }

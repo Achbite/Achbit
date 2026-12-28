@@ -1,13 +1,13 @@
 use crate::{
     app::TuiApp,
-    mascot::{CHOICES, PREVIEW_COLS, PREVIEW_ROWS},
+    mascot::{CHOICES, PREVIEW_COLS, PREVIEW_ROWS, STAMP_COLS, STAMP_ROWS},
 };
 use ratatui::{
     layout::Rect,
     prelude::Frame,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::Paragraph,
 };
 
 /// Highlighting previews the candidate here, without changing the conversation underneath.
@@ -16,33 +16,22 @@ pub(super) fn draw(frame: &mut Frame<'_>, anchor: Rect, app: &TuiApp, index: usi
         return;
     }
     let lang = app.language();
-    let w = anchor.width.min(52);
-    let h = anchor.height.min(CHOICES.len() as u16 + 3);
-    let area = Rect::new(anchor.x, anchor.bottom() - h, w, h);
-    frame.render_widget(Clear, area);
-    let block = Block::default()
-        .borders(Borders::TOP)
-        .title(lang.text("tui.pet.title"))
-        .border_style(Style::default().fg(Color::Cyan));
-    let inner = if h > 1 {
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        inner
-    } else {
-        area
-    };
-    let hint = u16::from(inner.height > 2);
-    let count = usize::from(inner.height - hint).min(CHOICES.len());
+    let inner =
+        super::pickers::choice_area(frame, anchor, lang.text("tui.pet.title"), CHOICES.len());
+    let count = usize::from(inner.height);
     let start = (index + 1).saturating_sub(count);
-    let preview = (inner.width >= 29 && inner.height - hint >= PREVIEW_ROWS)
-        .then(|| app.appearance.art(index, true))
+    let body_height = inner.height;
+    let body_width = inner.width.min(52);
+    let large = body_width >= PREVIEW_COLS + 16 && body_height >= PREVIEW_ROWS;
+    let (cols, rows) = if large {
+        (PREVIEW_COLS, PREVIEW_ROWS)
+    } else {
+        (STAMP_COLS, STAMP_ROWS)
+    };
+    let preview = (body_width >= cols + 16 && body_height >= rows)
+        .then(|| app.appearance.art(index, large))
         .flatten();
-    let list_width = inner.width
-        - if preview.is_some() {
-            PREVIEW_COLS + 2
-        } else {
-            0
-        };
+    let list_width = body_width - if preview.is_some() { cols + 2 } else { 0 };
     for (i, pet) in CHOICES.iter().enumerate().skip(start).take(count) {
         let hot = i == index;
         let style = if hot {
@@ -63,23 +52,29 @@ pub(super) fn draw(frame: &mut Frame<'_>, anchor: Rect, app: &TuiApp, index: usi
         );
     }
     if let Some(raster) = preview {
-        for row in 0..PREVIEW_ROWS {
+        for row in 0..rows {
             frame.render_widget(
                 Paragraph::new(raster.row(usize::from(row), app.appearance.palette)),
                 Rect::new(
-                    inner.right() - PREVIEW_COLS - 1,
-                    inner.y + row,
-                    PREVIEW_COLS,
+                    inner.x + body_width - cols - 1,
+                    inner.y + (body_height - rows) / 2 + row,
+                    cols,
                     1,
                 ),
             );
         }
-    }
-    if hint != 0 {
+    } else if body_width >= 32 && CHOICES[index].id == "text" {
+        let style = Style::default()
+            .fg(app.appearance.palette.color([217, 182, 159]))
+            .add_modifier(Modifier::BOLD);
         frame.render_widget(
-            Paragraph::new(super::clipped(lang.text("tui.pet.keys"), inner.width))
-                .style(Style::default().fg(Color::DarkGray)),
-            Rect::new(inner.x, inner.bottom() - 1, inner.width, 1),
+            Paragraph::new(lang.text("tui.replyRole")).style(style),
+            Rect::new(
+                inner.x + body_width - 12,
+                inner.y + (body_height - 1) / 2,
+                10,
+                1,
+            ),
         );
     }
 }

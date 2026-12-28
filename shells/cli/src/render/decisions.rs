@@ -4,6 +4,7 @@ use std::io::{self, Write};
 pub(super) enum ApprovalAction<'a> {
     Reviewing,
     Reply(&'a str),
+    Chat(&'a str),
     History,
 }
 
@@ -15,7 +16,7 @@ pub(super) fn render_approval(
     let language = crate::language();
     let label = match action {
         ApprovalAction::Reviewing => "cli.permissionReview",
-        ApprovalAction::Reply(_) => "cli.permissionRequired",
+        ApprovalAction::Reply(_) | ApprovalAction::Chat(_) => "cli.permissionRequired",
         ApprovalAction::History => "agent.approval.detailsTitle",
     };
     writeln!(
@@ -57,14 +58,12 @@ pub(super) fn render_approval(
                 crate::language().format("cli.executionScope", &[scope.to_string()])
             )?;
         }
-        writeln!(
-            out,
-            "{}",
-            crate::language().format(
-                "cli.arguments",
-                &[(serde_json::to_string_pretty(&operation.arguments)?).to_string()]
-            )
-        )?;
+        let args = if matches!(action, ApprovalAction::Chat(_)) {
+            serde_json::to_string(&operation.arguments)?
+        } else {
+            serde_json::to_string_pretty(&operation.arguments)?
+        };
+        writeln!(out, "{}", language.format("cli.arguments", &[args]))?;
     }
     if !matches!(action, ApprovalAction::History)
         && approval.preview.authorization_scope.as_deref() == Some("sessionBrowser")
@@ -80,14 +79,15 @@ pub(super) fn render_approval(
             )?;
         }
     }
-    if !matches!(action, ApprovalAction::Reviewing) {
+    let chat = matches!(action, ApprovalAction::Chat(_));
+    if matches!(action, ApprovalAction::Reply(_) | ApprovalAction::History) {
         writeln!(
             out,
             "{} · {} · {}",
             approval.run_id, approval.call_id, approval.approval_id
         )?;
     }
-    if let ApprovalAction::Reply(prefix) = action {
+    if let ApprovalAction::Reply(prefix) | ApprovalAction::Chat(prefix) = action {
         writeln!(
             out,
             "{}",
@@ -107,6 +107,17 @@ pub(super) fn render_approval(
                 )?;
             }
         }
+    }
+    if chat {
+        for line in crate::terminal_approval::file_scope(&approval.preview, None) {
+            writeln!(out, "  {line}")?;
+        }
+        writeln!(
+            out,
+            "F2 {} · /decision\n",
+            language.text("terminal.decisions")
+        )?;
+        return Ok(());
     }
     if let Some(files) = &approval.preview.file_access {
         for access in ["read", "write"] {

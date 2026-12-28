@@ -5,11 +5,13 @@ import type { UiLanguage } from '../../i18n';
 import { decideFileApproval } from '../../services/collaboration';
 import { Button, DisclosureSummary } from '../../ui-components';
 import { projectText } from './projectView';
+import { TeamDecision, TeamDecisionRow } from './TeamDecision';
 
 import type { ProjectAttemptTarget as Target } from '../local-agent/readerState';
 
-export function FileApprovalNotices({rows, name, open, language}:{
+export function FileApprovalNotices({rows, name, open, language, subject}:{
   rows: CollaborationFileApprovalSummary[]; name(id:string):string; open(target:Target):void; language:UiLanguage;
+  subject?(taskId:string):string | undefined;
 }) {
   const tr=projectText(language);
   const attempts=new Map<string,{row:CollaborationFileApprovalSummary; count:number}>();
@@ -20,15 +22,17 @@ export function FileApprovalNotices({rows, name, open, language}:{
     if (group) group.count+=1;
     else attempts.set(key,{row,count:1});
   }
-  return <>{Array.from(attempts,([key,{row,count}])=><div role="alert" key={key}>
-    <Button size="compact" onClick={()=>open({taskId:row.taskId,attemptId:row.attemptId,anchor:`file:${row.approvalId}`})}>
-      {tr('file.notice',{name:name(row.memberId),n:count})}
-    </Button>
-  </div>)}</>;
+  return <>{Array.from(attempts,([key,{row,count}])=>
+    <TeamDecisionRow key={key} icon="shield" source={[name(row.memberId),subject?.(row.taskId)].filter(Boolean).join(' · ')}
+      aria-label={tr('file.notice',{name:name(row.memberId),n:count})}
+      onClick={()=>open({taskId:row.taskId,attemptId:row.attemptId,anchor:`file:${row.approvalId}`})}>
+      <span role="alert">{tr('file.pending')}{count>1 && ` · ${count}`}</span>
+    </TeamDecisionRow>)}</>;
 }
 
-export function MemberFileApproval({record,language,projectId,scopeSessionId,refresh}:{
+export function MemberFileApproval({record,language,projectId,scopeSessionId,refresh,memberName}:{
   record:CollaborationFileApproval; language:UiLanguage; projectId:string; scopeSessionId:string; refresh():void;
+  memberName?:string;
 }) {
   const tr=projectText(language);
   const [result,setResult]=useState<CollaborationFileApproval|null>(null);
@@ -52,28 +56,26 @@ export function MemberFileApproval({record,language,projectId,scopeSessionId,ref
       refresh();
     }
   }
-  return <article className="project-tool-record" data-file-approval={record.approvalId} data-attempt-anchor={`file:${record.approvalId}`} tabIndex={-1}>
-    <strong>{tr('file.write')} · <bdi>{current.target.split(/[\\/]/).filter(Boolean).at(-1) || current.target}</bdi></strong>
-    {current.state==='human' && <p><code dir="ltr">{current.target}</code></p>}
-    <p role={current.state==='failed'?'alert':'status'}>{tr('file.state.'+current.state)} · {tr('file.bytes',{n:current.bytes})}</p>
-    {current.reason && <p>{current.reason}</p>}
-    {current.note && current.note!=='written' && <details><DisclosureSummary>{tr('problem.reviewNote')}</DisclosureSummary><p>{current.note}</p></details>}
-    {typeof current.preview==='string' && <details><DisclosureSummary>{tr('file.preview')}</DisclosureSummary>
-      <pre>{current.preview}</pre></details>}
-    {current.state==='human' && <div className="project-actions">
-      <Button size="compact" disabled={busy} onClick={()=>void decide('allow')}>{tr('file.allow')}</Button>
+  const filename=current.target.split(/[\\/]/).filter(Boolean).at(-1) || current.target;
+  const pending=current.state==='human';
+  const path=<code dir="ltr">{current.target}</code>;
+  return <TeamDecision icon="shield" source={memberName} title={pending ? tr('file.prompt',{filename}) : tr('file.write')}
+    data-file-approval={record.approvalId} data-attempt-anchor={`file:${record.approvalId}`} tabIndex={-1}
+    actions={pending && <>
       <Button size="compact" disabled={busy} onClick={()=>void decide('deny')}>{tr('file.deny')}</Button>
-    </div>}
+      <Button size="compact" variant="primary" className="local-agent__decision-allow" disabled={busy} onClick={()=>void decide('allow')}>{tr('file.allow')}</Button>
+    </>}>
+    {current.reason && <p>{current.reason}</p>}
+    {pending && current.authority==='model' && current.note && current.note!==current.reason &&
+      <p>{current.note.startsWith('review_unavailable:') ? tr('file.reviewUnavailable') : tr('file.reviewReason',{reason:current.note})}</p>}
+    {pending && typeof current.preview==='string'
+      ? <details className="local-agent__decision-command team-write-path">
+          <DisclosureSummary title={tr('file.preview')}>{path}</DisclosureSummary>
+          <pre>{current.preview}</pre>
+        </details>
+      : <pre className="local-agent__decision-command">{path}</pre>}
+    {!pending && <p role={current.state==='failed'?'alert':'status'}>{tr('file.state.'+current.state)}</p>}
+    {!pending && current.note && current.note!=='written' && <p>{current.note}</p>}
     {error && <CollaborationErrorNotice language={language} error={error}/>}
-    <details><DisclosureSummary>{tr('file.details')}</DisclosureSummary>
-      <dl className="project-fields">
-        <dt>{tr('problem.filePath')}</dt><dd><code dir="ltr">{current.target}</code></dd>
-        {current.authority && <><dt>{tr('problem.authority')}</dt><dd>{current.authority==='user' ? tr('problem.deciderUser') : current.authority==='model' ? tr('problem.deciderModel') : current.authority==='policy' ? tr('problem.deciderPolicy') : current.authority}</dd></>}
-        <dt>{tr('problem.approvalId')}</dt><dd><code>{current.approvalId}</code></dd>
-        <dt>{tr('problem.requestId')}</dt><dd><code>{current.requestId}</code></dd>
-        <dt>SHA-256</dt><dd><code>{current.sha256}</code></dd>
-        {current.originalSha256 && <><dt>{tr('file.original')}</dt><dd><code>{current.originalSha256}</code></dd></>}
-      </dl>
-    </details>
-  </article>;
+  </TeamDecision>;
 }

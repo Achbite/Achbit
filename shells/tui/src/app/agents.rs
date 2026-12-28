@@ -124,6 +124,7 @@ impl TuiApp {
                 input: std::mem::take(&mut self.input),
                 next_message_profile_id: self.next_message_profile_id.take(),
                 transcript_scroll: self.transcript_scroll.get(),
+                tool_folds: std::mem::take(&mut self.tool_folds),
             });
         }
         self.replace_projection(Some(child));
@@ -156,6 +157,7 @@ impl TuiApp {
             self.interrupt_key = Interrupt::default();
             self.command_picker = None;
             self.transcript_scroll.set(parent.transcript_scroll);
+            self.tool_folds = parent.tool_folds;
             self.detail_preview = None;
             self.resource_preview = None;
             self.context_open = false;

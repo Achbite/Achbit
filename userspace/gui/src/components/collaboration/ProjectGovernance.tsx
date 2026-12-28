@@ -5,6 +5,7 @@ import type { UiLanguage } from '../../i18n';
 import { Button, DisclosureSummary, NativeSelect, ToggleSwitch, UiIcon } from '../../ui-components';
 import { collaboration } from '../../services/collaboration';
 import { Editor } from './Editor';
+import { TeamDecision } from './TeamDecision';
 import { projectText } from './projectView';
 import { useRegistrations } from './useRegistrations';
 
@@ -90,24 +91,28 @@ function EvidenceRead({ request, projectId, scopeSessionId, language, member, re
     try { await collaboration.decideEvidence(projectId, request.id, decision, scopeSessionId); refresh(); }
     catch (cause) { setError(String(cause)); } finally { setBusy(false); }
   };
-  return <details className="project-governance-item" open={request.status === 'human' ? true : undefined}>
-    <DisclosureSummary>{member} · {tr('read.' + request.status)}</DisclosureSummary>
-    <p><strong>{request.method}</strong> <code dir="ltr">{request.url}</code></p>
+  const source=<Button size="compact" data-evidence-attempt title={tr('attempt')} onClick={open}>
+    {member}<UiIcon name="chevronRight" size={12}/>
+  </Button>;
+  if (request.status!=='human') return <div className="project-governance-row">
+    {source}<small>{tr('read.'+request.status)}</small>
+  </div>;
+  return <TeamDecision icon="shield" title={tr('read.prompt')} source={source} actions={<>
+    <Button size="compact" disabled={busy} onClick={() => void decide('deny')}>{tr('denyRead')}</Button>
+    <Button size="compact" variant="primary" className="local-agent__decision-allow"
+      disabled={busy} onClick={() => void decide('allow')}>{tr('allowOnce')}</Button>
+  </>}>
     {request.reason && <p>{request.reason}</p>}
-    {request.status === 'human' && <div className="project-actions">
-      <Button size="compact" variant="secondary" disabled={busy} onClick={() => void decide('allow')}>{tr('allowOnce')}</Button>
-      <Button size="compact" disabled={busy} onClick={() => void decide('deny')}>{tr('denyRead')}</Button></div>}
-    <Button size="compact" data-evidence-attempt onClick={open}>{tr('attempt')}<UiIcon name="chevronRight" size={12}/></Button>
+    <pre className="local-agent__decision-command"><code dir="ltr">{request.method} {request.url}</code></pre>
     {error && <CollaborationErrorNotice language={language} error={error}/>}
-  </details>;
+  </TeamDecision>;
 }
 
 export function EvidenceRequests({ snapshot, language, refresh, openAttempt }: ProjectProps & {openAttempt(target:{taskId:string;attemptId:string}):void}) {
   const requests = snapshot.evidenceRequests ?? [];
   if (!requests.length) return null;
-  return <section className="project-panel project-network-reads">
-    <h3><UiIcon name="shield" size={15}/>{projectText(language)('networkReads')} <small className="project-count">{requests.length}</small></h3>
+  return <section className="project-network-reads" aria-label={projectText(language)('networkReads')}>
     {requests.map(r => <EvidenceRead key={r.id} projectId={snapshot.projectId} scopeSessionId={snapshot.scopeSessionId} request={r} language={language} refresh={refresh} open={()=>openAttempt({taskId:r.taskId,attemptId:r.attemptId})}
-      member={snapshot.members.find(m => m.id === r.memberId)?.name ?? r.memberId}/>)}
+      member={snapshot.members.find(m => m.id === r.memberId)?.name ?? projectText(language)('attempt')}/>)}
   </section>;
 }

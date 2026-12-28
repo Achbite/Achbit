@@ -28,7 +28,8 @@ type QuestionComposer = Pick<AgentComposer, 'conversationKey' | 'interactionNavi
 
 type QuestionDrafts = Pick<AgentComposer, 'readInteractionDraft' | 'updateInteractionDraft'>;
 
-export function ComposerQuestionPrompt({ language, composer, forwarded, drafts }: {
+export function ComposerQuestionPrompt({ language, composer, forwarded, drafts, planCancelAction }: {
+  planCancelAction?: ReturnType<ReturnType<typeof useUiOwner>['action']>;
   language: UiLanguage; composer: QuestionComposer; drafts?: QuestionDrafts; forwarded?: { onDefer?: () => void };
 }) {
   const { pendingPlan, pendingScopeAddition, pendingInteraction, interactionNavigation, submitting, submitPlanDecision, respondInteraction, projection } = composer;
@@ -62,13 +63,15 @@ export function ComposerQuestionPrompt({ language, composer, forwarded, drafts }
                   onClick={interactionNavigation.next} />
               </div>}
               {(forwarded ? forwarded.onDefer : pendingPlan || pendingInteraction?.allowFreeform) && <Button
-                {...identity.action('close', 'click')} type="button" variant="ghost" size="compact" disabled={submitting}
+                {...(planCancelAction ?? identity.action('close', 'click'))} type="button" variant="ghost" size="compact" disabled={submitting}
+                aria-keyshortcuts={planCancelAction ? 'Escape' : undefined}
                 title={t(language, forwarded ? 'agent.team.reviewLater' : pendingPlan ? 'agent.plan.ignoreAndStop' : 'agent.interaction.skip')}
                 aria-label={t(language, forwarded ? 'agent.team.reviewLater' : pendingPlan ? 'agent.plan.closeReview' : 'agent.interaction.skip')}
                 onClick={forwarded ? forwarded.onDefer : () => pendingPlan
                   ? void submitPlanDecision({ kind: 'cancel' })
                   : void sendDecision(t(language, 'agent.interaction.skip'))}>
-                {t(language, forwarded ? 'agent.team.reviewLater' : pendingPlan ? 'agent.plan.ignoreAndStop' : 'agent.interaction.skip')}
+                {pendingPlan && !forwarded ? <span>{t(language, 'agent.plan.ignoreAndStop')}</span>
+                  : t(language, forwarded ? 'agent.team.reviewLater' : 'agent.interaction.skip')}
               </Button>}
               </div>
             </PanelHeader>

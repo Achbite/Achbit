@@ -3,7 +3,6 @@ import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import { AttemptControls } from './AttemptControls';
 import { HumanBlockers } from './HumanBlockers';
 import { incidentAnchor, presentAssignment } from './attemptPresentation';
-import { FileApprovalNotices } from './MemberFileApproval';
 import { NativeDecisionNotices } from './NativeMemberDecision';
 import { useUiOwner } from '../../ui-ownership/useUiOwner';
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
@@ -335,7 +334,6 @@ function ProjectWorkOverview({ project, parentSessionId, language, active, onClo
       {error && <CollaborationErrorNotice language={language} error={error} onRetry={refresh}/>}
       {!snapshot && !error && <p role="status">{tr('loading')}</p>}
       {snapshot && <>
-        <FileApprovalNotices rows={snapshot.pendingFileApprovals ?? []} name={name} open={open} language={language}/>
         <HumanBlockers snapshot={snapshot} language={language} open={open}/>
         <NativeDecisionNotices snapshot={snapshot} scopeSessionId={parentSessionId} active={active} language={language} open={open}/>
         <EvidenceRequests key={projectId} snapshot={snapshot} language={language} refresh={refresh} openAttempt={open}/>

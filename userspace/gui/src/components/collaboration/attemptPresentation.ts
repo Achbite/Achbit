@@ -67,6 +67,10 @@ export function incidentAnchor(attempt:CollaborationAttempt):ProjectAttemptAncho
   return attempt.status==='failed' ? 'failure' : 'supervision';
 }
 
+export function canRetryTask(task:CollaborationTask, attempt:CollaborationAttempt) {
+  return task.attempts.at(-1)?.id===attempt.id && (task.status==='failed' || task.status==='cancelled');
+}
+
 type AttentionRow = {task:CollaborationTask; target:ProjectAttemptTarget; headline:string; subject?:string; reason?:string};
 
 export function attentionRows(snapshot: CollaborationSnapshot, language: UiLanguage) {

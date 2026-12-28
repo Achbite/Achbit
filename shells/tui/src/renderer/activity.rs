@@ -158,43 +158,7 @@ pub(super) fn push_activity_summary(
                 clipped(command.lines().next().unwrap_or(""), 120)
             )));
         }
-        let output = activity.live_output.as_ref().or_else(|| {
-            activity
-                .tool
-                .as_ref()
-                .and_then(|tool| tool.process.as_ref())
-                .map(|process| &process.output)
-        });
-        if let Some(output) = output {
-            for (label, text, color) in [
-                ("stdout", &output.stdout, Color::DarkGray),
-                ("stderr", &output.stderr, Color::Yellow),
-            ] {
-                let tail = text
-                    .split(['\r', '\n'])
-                    .filter(|line| !line.is_empty())
-                    .rev()
-                    .take(3)
-                    .collect::<Vec<_>>();
-                if !tail.is_empty() {
-                    lines.push(Line::from(format!("  {label}:")));
-                    for line in tail.into_iter().rev() {
-                        lines.push(Line::from(Span::styled(
-                            format!("    {}", clipped(line, 120)),
-                            Style::default().fg(color),
-                        )));
-                    }
-                }
-            }
-        }
-        if activity.status == "active"
-            && output.is_none_or(|output| output.stdout.is_empty() && output.stderr.is_empty())
-        {
-            lines.push(Line::from(format!(
-                "  {}",
-                language.text("agent.tool.shell.noOutputYet")
-            )));
-        }
+        push_live_preview(language, lines, activity);
     }
     lines.push(Line::from(Span::styled(
         language.format(
@@ -204,6 +168,47 @@ pub(super) fn push_activity_summary(
         Style::default().fg(Color::DarkGray),
     )));
     Role::Tool(marker, activity_color(&activity.status))
+}
+
+pub(super) fn push_live_preview(
+    language: Language,
+    lines: &mut Vec<Line<'_>>,
+    activity: &ActivityProjection,
+) {
+    let output = activity.live_output.as_ref().or_else(|| {
+        activity
+            .tool
+            .as_ref()
+            .and_then(|tool| tool.process.as_ref())
+            .map(|process| &process.output)
+    });
+    if let Some(output) = output {
+        for (label, text) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
+            let tail = text
+                .split(['\r', '\n'])
+                .filter(|line| !line.is_empty())
+                .rev()
+                .take(3)
+                .collect::<Vec<_>>();
+            if !tail.is_empty() {
+                lines.push(Line::styled(format!("  {label}:"), Modifier::BOLD));
+                for line in tail.into_iter().rev() {
+                    lines.push(Line::from(Span::styled(
+                        format!("    {}", clipped(line, 120)),
+                        Style::default().add_modifier(Modifier::DIM),
+                    )));
+                }
+            }
+        }
+    }
+    if activity.status == "active"
+        && output.is_none_or(|output| output.stdout.is_empty() && output.stderr.is_empty())
+    {
+        lines.push(Line::from(format!(
+            "  {}",
+            language.text("agent.tool.shell.noOutputYet")
+        )));
+    }
 }
 
 pub(crate) fn tool_details(

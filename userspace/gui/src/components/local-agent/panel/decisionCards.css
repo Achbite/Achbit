@@ -1,4 +1,4 @@
-.local-agent {
+.local-agent, .team-decision-card, .local-agent__question-card {
   --decision-edge: color-mix(in srgb, var(--ac-foreground) 14%, var(--ac-surface-raised));
   --decision-light: color-mix(in srgb, var(--ac-foreground) 4%, var(--ac-surface-raised));
 }
@@ -32,10 +32,6 @@
 }
 .local-agent__interaction-panel--plan .local-agent__interaction-panel-heading { padding: 0 0 3px; }
 .local-agent__interaction-panel--plan .local-agent__interaction-prompt { padding: 0; font-size: var(--ac-font-body); font-weight: 550; }
-/* The normal Plan footer already owns cancel and Escape. */
-.local-agent__composer-content:has(.local-agent__composer--plan .local-agent__interaction-secondary)
-  .local-agent__interaction-panel--plan .local-agent__interaction-controls { display: none; }
-
 .local-agent__interaction-panel.local-agent__question-card {
   grid-template-rows: auto minmax(2lh, auto);
   grid-template-columns: minmax(0, 1fr) auto;
@@ -56,7 +52,7 @@
   overscroll-behavior-y: contain;
 }
 .local-agent__question-card .local-agent__question-form { grid-column: 1 / -1; margin: 0; }
-.local-agent .local-agent__question-card .local-agent__question-form textarea { field-sizing: content; max-height: min(100px, 10dvh); }
+.local-agent__interaction-panel.local-agent__question-card .local-agent__question-form textarea { field-sizing: content; max-height: min(100px, 10dvh); }
 
 /* Keep a forwarded request inside one card, with a single deferral action. */
 .local-agent .agent-review-inline { max-height: min(490px, 54dvh); gap: 5px; margin-bottom: 5px; }
@@ -124,20 +120,14 @@
   grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 20px;
   margin: 0; padding: 2px 0 0; max-height: none; overflow: visible;
 }
-.local-agent__approval-operation.local-agent__decision-scope dl > div {
+.local-agent__approval-operation.local-agent__decision-scope dl > div,
+.local-agent__decision-scope .local-agent__approval-arguments > div {
   grid-template-columns: min(38%, 9em) minmax(0, 1fr); gap: 8px; align-items: baseline; min-width: 0;
 }
-.local-agent__approval-body dd { color: var(--ac-foreground); margin: 0; }
-.local-agent__approval-body dd code { background: none; color: inherit; padding: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.local-agent__approval-arguments { min-width: 0; }
-.local-agent__approval-arguments summary {
-  min-height: 24px; width: fit-content; padding-inline: 0; color: var(--ac-muted); font-size: var(--ac-font-caption);
-}
-.local-agent__approval-arguments summary:hover { color: var(--ac-foreground); }
-.local-agent__approval-arguments pre {
-  background: var(--decision-light); border-radius: 8px; padding: 6px 10px; max-height: none;
-  margin: 4px 0 0; font: var(--ac-font-caption)/1.55 var(--ac-font-code);
-}
+.local-agent__approval-body dd { color: var(--ac-foreground); }
+.local-agent__decision-scope dt { overflow-wrap: anywhere; }
+.local-agent__decision-scope dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.local-agent__approval-wide { grid-column: 1 / -1; }
 .local-agent__approval-rule { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; }
 .local-agent__approval-rule h4 { font-size: var(--ac-font-label); font-weight: 550; color: var(--ac-foreground); margin: 0; }
 .local-agent__approval-rule > p { grid-column: 1 / -1; margin: 0; font-size: var(--ac-font-caption); }

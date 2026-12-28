@@ -1,4 +1,4 @@
-//! Window-local presentation. The GUI's original rest frames are the only artwork input.
+//! Window-local portraits use the original rest-frame palettes at two terminal resolutions.
 //! Cell renditions: Achbit Team, CC BY-NC 4.0. See docs/product/composer-pet-art-license.md.
 use crate::i18n::Language;
 use image::{imageops, ImageFormat, RgbaImage};
@@ -8,21 +8,24 @@ use ratatui::{
 };
 use std::{env, sync::OnceLock};
 
-pub const STAMP_COLS: u16 = 4;
+mod portraits;
+
+pub const STAMP_COLS: u16 = 6;
 pub const STAMP_ROWS: u16 = 2;
-pub const PREVIEW_COLS: u16 = 12;
-pub const PREVIEW_ROWS: u16 = 5;
+pub const PREVIEW_COLS: u16 = 16;
+pub const PREVIEW_ROWS: u16 = 6;
 
 pub struct Choice {
     pub id: &'static str,
     name_key: &'static str,
     atlas: &'static [u8],
     atlas_rows: u32,
+    portrait: Option<&'static portraits::Portrait>,
     art: OnceLock<Option<(Raster, Raster)>>,
 }
 
 macro_rules! pet {
-    ($id:literal, $rows:literal) => {
+    ($id:literal, $rows:literal, $art:ident) => {
         Choice {
             id: $id,
             name_key: concat!("tui.pet.", $id),
@@ -32,24 +35,26 @@ macro_rules! pet {
                 ".png"
             )),
             atlas_rows: $rows,
+            portrait: Some(&portraits::$art),
             art: OnceLock::new(),
         }
     };
 }
 
 pub static CHOICES: [Choice; 6] = [
-    pet!("feiwan", 5),
-    pet!("jiangyuan", 5),
-    pet!("ahuang", 3),
-    pet!("sixi", 3),
-    pet!("huajuan", 3),
     Choice {
         id: "text",
         name_key: "tui.pet.text",
         atlas: &[],
         atlas_rows: 0,
+        portrait: None,
         art: OnceLock::new(),
     },
+    pet!("feiwan", 5, FEIWAN),
+    pet!("jiangyuan", 5, JIANGYUAN),
+    pet!("ahuang", 3, AHUANG),
+    pet!("sixi", 3, SIXI),
+    pet!("huajuan", 3, HUAJUAN),
 ];
 
 impl Choice {
@@ -59,10 +64,19 @@ impl Choice {
     pub fn raster(&self, preview: bool) -> Option<&Raster> {
         self.art
             .get_or_init(|| {
+                let portrait = self.portrait?;
                 let source = rest_frame(self.atlas, self.atlas_rows)?;
+                let mut colors = portrait.colors;
+                for color in &mut colors {
+                    *color = source
+                        .pixels()
+                        .filter(|p| p[3] >= 224)
+                        .map(|p| [p[0], p[1], p[2]])
+                        .min_by_key(|rgb| distance(*rgb, *color))?;
+                }
                 Some((
-                    Raster::new(&source, STAMP_COLS, STAMP_ROWS),
-                    Raster::new(&source, PREVIEW_COLS, PREVIEW_ROWS),
+                    Raster::new(&portrait.stamp, colors),
+                    Raster::new(&portrait.preview, colors),
                 ))
             })
             .as_ref()
@@ -70,7 +84,7 @@ impl Choice {
     }
 }
 
-// Crop before scaling. Missing/invalid/fully transparent art becomes the text role, not a broken mark.
+// Sample only the cropped rest frame. Missing/invalid/fully transparent art becomes the text role, not a broken mark.
 fn rest_frame(atlas: &[u8], rows: u32) -> Option<RgbaImage> {
     if rows == 0 {
         return None;
@@ -105,6 +119,18 @@ pub enum Palette {
     Rgb,
 }
 impl Palette {
+    pub fn accent(self) -> Color {
+        self.color([151, 183, 217])
+    }
+
+    pub fn secondary(self) -> Color {
+        self.color([155, 165, 180])
+    }
+
+    pub fn diagnostic(self) -> Color {
+        self.color([239, 149, 129])
+    }
+
     pub fn terminal() -> Self {
         let term = env::var("TERM").unwrap_or_default();
         let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
@@ -154,91 +180,42 @@ fn distance(a: [u8; 3], b: [u8; 3]) -> i32 {
         .map(|i| (i32::from(a[i]) - i32::from(b[i])).pow(2))
         .sum()
 }
-fn mean(pixels: &[[u8; 3]]) -> [u8; 3] {
-    std::array::from_fn(|c| {
-        (pixels.iter().map(|p| u32::from(p[c])).sum::<u32>() / pixels.len() as u32) as u8
-    })
-}
-
 struct Tile {
     glyph: char,
     fg: Option<[u8; 3]>,
     bg: Option<[u8; 3]>,
 }
-// Two by four Braille dots per character. Background stays transparent at the silhouette;
-// inside it two local colours keep details such as eyes and the octopuses' tentacles.
-fn tile(samples: [Option<[u8; 3]>; 8]) -> Tile {
-    const BITS: [u8; 8] = [1, 8, 2, 16, 4, 32, 64, 128];
-    let colors: Vec<_> = samples.iter().flatten().copied().collect();
-    if colors.is_empty() {
-        return Tile {
-            glyph: ' ',
-            fg: None,
-            bg: None,
-        };
-    }
-    let mut fg = mean(&colors);
-    let mut bg = None;
-    if colors.len() == 8 {
-        let a = *colors.iter().max_by_key(|&&c| distance(c, fg)).unwrap();
-        let b = *colors.iter().max_by_key(|&&c| distance(c, a)).unwrap();
-        let (lights, darks): (Vec<_>, Vec<_>) = colors
-            .iter()
-            .copied()
-            .partition(|&c| distance(c, a) <= distance(c, b));
-        if !darks.is_empty() {
-            fg = mean(&lights);
-            bg = Some(mean(&darks));
-        } else {
-            bg = Some(fg);
-        }
-    }
-    let bits = samples
-        .iter()
-        .zip(BITS)
-        .filter_map(|(p, bit)| {
-            p.filter(|&c| bg.is_none_or(|b| distance(c, fg) <= distance(c, b)))
-                .map(|_| bit)
-        })
-        .fold(0, |mask, b| mask | b);
-    let glyph = match bits {
-        0 => ' ',
-        255 => '█',
-        _ => char::from_u32(0x2800 + u32::from(bits)).unwrap(),
-    };
-    Tile {
-        glyph,
-        fg: Some(fg),
-        bg,
-    }
-}
 
 pub struct Raster(Vec<Vec<Tile>>);
 impl Raster {
-    fn new(source: &RgbaImage, cols: u16, rows: u16) -> Self {
-        let (w, h) = (u32::from(cols) * 2, u32::from(rows) * 4);
-        let scale = (w as f64 / source.width() as f64).min(h as f64 / source.height() as f64);
-        let sw = ((source.width() as f64 * scale).round() as u32).clamp(1, w);
-        let sh = ((source.height() as f64 * scale).round() as u32).clamp(1, h);
-        let small = imageops::resize(source, sw, sh, imageops::FilterType::Triangle);
-        let mut canvas = RgbaImage::new(w, h);
-        imageops::replace(
-            &mut canvas,
-            &small,
-            i64::from((w - sw) / 2),
-            i64::from((h - sh) / 2),
-        );
+    // Each half block occupies a square pixel in a typical 1:2 terminal cell.
+    // Keep empty halves transparent, including the edges of ears and tentacles.
+    fn new<const W: usize>(pixels: &[&[u8; W]], [body, shade, highlight]: [[u8; 3]; 3]) -> Self {
+        let color = |pixel| match pixel {
+            b'o' => Some(body),
+            b's' => Some(shade),
+            b'h' => Some(highlight),
+            b'X' => Some([49, 29, 38]),
+            b'p' => Some([255, 159, 146]),
+            b'.' => None,
+            _ => unreachable!("invalid portrait swatch"),
+        };
         Self(
-            (0..u32::from(rows))
-                .map(|y| {
-                    (0..u32::from(cols))
+            pixels
+                .chunks_exact(2)
+                .map(|pair| {
+                    (0..W)
                         .map(|x| {
-                            tile(std::array::from_fn(|i| {
-                                let [r, g, b, a] = canvas
-                                    .get_pixel(x * 2 + (i % 2) as u32, y * 4 + (i / 2) as u32)
-                                    .0;
-                                (a >= 96).then_some([r, g, b])
-                            }))
+                            let top = color(pair[0][x]);
+                            let bottom = color(pair[1][x]);
+                            let (glyph, fg, bg) = match (top, bottom) {
+                                (None, None) => (' ', None, None),
+                                (None, _) => ('▄', bottom, None),
+                                (_, None) => ('▀', top, None),
+                                _ if top == bottom => ('█', top, None),
+                                _ => ('▀', top, bottom),
+                            };
+                            Tile { glyph, fg, bg }
                         })
                         .collect()
                 })
@@ -303,7 +280,7 @@ mod tests {
     fn five_rest_frames_make_distinct_stamps_and_previews_in_both_palettes() {
         for palette in [Palette::Indexed, Palette::Rgb] {
             for large in [false, true] {
-                let stamps: Vec<_> = CHOICES[..5]
+                let stamps: Vec<_> = CHOICES[1..]
                     .iter()
                     .map(|p| {
                         let raster = p.raster(large).unwrap();
@@ -320,7 +297,34 @@ mod tests {
                 }
             }
         }
-        assert!(CHOICES.last().unwrap().raster(false).is_none());
+        assert!(CHOICES.first().unwrap().raster(false).is_none());
         assert!(rest_frame(b"broken", 3).is_none());
+    }
+}
+
+#[cfg(test)]
+mod terminal_art_tests {
+    use super::*;
+
+    #[test]
+    fn default_is_wordmark_and_both_sizes_use_solid_pixels() {
+        assert_eq!(CHOICES[Appearance::default().pet].id, "text");
+        for palette in [Palette::Indexed, Palette::Rgb] {
+            for choice in CHOICES.iter().filter(|choice| choice.id != "text") {
+                for large in [false, true] {
+                    let image = choice.raster(large).unwrap();
+                    let (cols, rows) = if large { (16, 6) } else { (6, 2) };
+                    assert_eq!(image.0.len(), rows);
+                    for y in 0..rows {
+                        let line = image.row(y, palette);
+                        assert_eq!(line.width(), cols);
+                        assert!(line.spans.iter().all(|s| s
+                            .content
+                            .chars()
+                            .all(|c| matches!(c, ' ' | '▀' | '▄' | '█'))));
+                    }
+                }
+            }
+        }
     }
 }

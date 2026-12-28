@@ -262,7 +262,7 @@ label.local-agent__permission-row:is(:hover, :focus-within) { background: var(--
 }
 
 /* Message, Plan and child replies share the same send button. */
-.local-agent .local-agent__send {
+:is(.local-agent, .local-agent__question-card) .local-agent__send {
   --ac-focus-offset: 2px;
   display: grid;
   box-sizing: border-box;
@@ -277,12 +277,12 @@ label.local-agent__permission-row:is(:hover, :focus-within) { background: var(--
   background: var(--ac-action-strong);
   color: var(--ac-action-on-strong);
 }
-.local-agent .local-agent__send:hover:enabled {
+:is(.local-agent, .local-agent__question-card) .local-agent__send:hover:enabled {
   background: var(--ac-action-strong-hover);
   color: var(--ac-action-on-strong);
 }
-.local-agent .local-agent__send:active:enabled { background: var(--ac-action-strong-active); }
-.local-agent .local-agent__send:disabled { opacity: .45; }
+:is(.local-agent, .local-agent__question-card) .local-agent__send:active:enabled { background: var(--ac-action-strong-active); }
+:is(.local-agent, .local-agent__question-card) .local-agent__send:disabled { opacity: .45; }
 .local-agent__send svg {
   width: 18px;
   height: 18px;

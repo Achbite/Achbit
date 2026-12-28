@@ -9,7 +9,7 @@ use ratatui::{
     layout::Rect,
     prelude::Frame,
     style::{Color, Modifier, Style},
-    text::{Line, Text},
+    text::{Line, Span, Text},
     widgets::{Block, Paragraph},
 };
 
@@ -24,9 +24,19 @@ pub fn gutter(width: u16) -> u16 {
 pub fn text_width(width: u16) -> u16 {
     width - gutter(width)
 }
-// One outer margin at either edge, one column reserved for the reading scrollbar.
+// The composer has a two-cell prompt, independent of the transcript's mascot.
+pub fn editor_gutter(available: u16) -> u16 {
+    if available >= 4 {
+        2
+    } else {
+        0
+    }
+}
+
+// One outer margin at either edge, one column of right padding.
 pub fn editor_width(terminal_width: u16) -> u16 {
-    text_width(terminal_width.saturating_sub(3))
+    let available = terminal_width.saturating_sub(3);
+    available - editor_gutter(available)
 }
 
 #[derive(Clone, Copy)]
@@ -34,6 +44,7 @@ pub enum Role {
     User,
     Assistant,
     Tool(&'static str, Color),
+    Output(u16),
     Body,
 }
 #[derive(Clone)]
@@ -71,7 +82,7 @@ impl Transcript {
         lines: &mut Vec<Line<'static>>,
         language: Language,
         input: &str,
-        style: Style,
+        style: crate::markdown::MarkdownStyle,
     ) {
         let base = lines.len();
         lines.extend(crate::markdown::render_blocks(
@@ -126,6 +137,19 @@ impl Transcript {
             *start + position.row_in_line * self.line_height(position.line) / position.line_height;
         self.anchor = Some((top, position));
         top
+    }
+    pub fn detail(&mut self, guide: Span<'static>, text: Span<'static>) {
+        // Wrapped continuations are still one logical line for resize anchoring.
+        let first = self.body.len();
+        self.line_starts.push(first);
+        let indent = guide.width().saturating_sub(2) as u16;
+        self.body
+            .append_prefixed(guide, Line::from(text), self.width);
+        self.marks.push(Mark {
+            first,
+            end: self.body.len(),
+            role: Role::Output(indent),
+        });
     }
     pub fn maximum(&self, height: u16) -> usize {
         self.body.maximum(height)
@@ -201,10 +225,21 @@ impl Transcript {
             let first = mark.first.max(offset);
             let y = area.y + (first - offset) as u16;
             let height = (mark.end.min(end) - first) as u16;
+            if let Role::Output(indent) = mark.role {
+                let inset = (lane + indent).min(area.width);
+                if look.palette != Palette::Mono && inset < area.width {
+                    frame.render_widget(
+                        Block::default()
+                            .style(Style::default().bg(look.palette.color([52, 59, 72]))),
+                        Rect::new(area.x + inset, y, area.width - inset, height),
+                    );
+                }
+                continue;
+            }
             if matches!(mark.role, Role::User) && look.palette != Palette::Mono {
                 let band = Style::default()
-                    .bg(look.palette.color([48, 46, 43]))
-                    .fg(look.palette.color([241, 235, 226]));
+                    .bg(look.palette.color([67, 71, 81]))
+                    .fg(look.palette.color([238, 240, 245]));
                 frame.render_widget(
                     Block::default().style(band),
                     Rect::new(area.x, y, area.width, height),
@@ -232,14 +267,12 @@ impl Transcript {
             if first != mark.first {
                 continue;
             }
+            let label_style = role_style.add_modifier(Modifier::BOLD);
             let (label, style) = match mark.role {
-                Role::User => (
-                    format!("{}{stop}", lang.text("tui.kind.user")),
-                    role_style.add_modifier(Modifier::BOLD),
-                ),
-                Role::Assistant => (format!("{}{stop}", lang.text("tui.replyRole")), role_style),
+                Role::User => (format!("{}{stop}", lang.text("tui.kind.user")), label_style),
+                Role::Assistant => (format!("{}{stop}", lang.text("tui.replyRole")), label_style),
                 Role::Tool(marker, color) => (format!("{marker} "), Style::default().fg(color)),
-                Role::Body => continue,
+                Role::Body | Role::Output(_) => continue,
             };
             frame.render_widget(
                 Paragraph::new(Line::from(label).right_aligned()).style(style),

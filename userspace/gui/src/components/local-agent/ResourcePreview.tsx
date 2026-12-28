@@ -617,7 +617,7 @@ export function ResourcePreview({
 
 /** Closing a side-by-side preview need not interrupt an active draft. */
 function keepDraftFocus(event: React.MouseEvent<HTMLButtonElement>) {
-  if (event.button === 0 && document.activeElement?.matches('.local-agent__composer > textarea')) event.preventDefault();
+  if (event.button === 0 && document.activeElement?.matches('.local-agent__composer > textarea, .local-agent__composer--plan .local-agent__feedback-input > textarea')) event.preventDefault();
 }
 
 /** Shared header controls stay mounted at the same position in split and expanded views. */

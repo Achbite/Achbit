@@ -17,6 +17,9 @@ mod session;
 mod settings;
 // CLI retains its existing Chinese messages; TUI also uses the shared locale loader.
 mod chat_editor;
+mod chat_footer;
+mod chat_markdown;
+mod chat_style;
 #[cfg(feature = "debug-control")]
 mod debug;
 mod gui_attach;
@@ -37,6 +40,8 @@ mod ssh;
 mod storage;
 #[path = "../../shared/terminal_approval.rs"]
 mod terminal_approval;
+#[path = "../../shared/terminal_brand.rs"]
+mod terminal_brand;
 #[path = "../../shared/terminal_editor.rs"]
 mod terminal_editor;
 #[path = "../../shared/terminal_mentions.rs"]

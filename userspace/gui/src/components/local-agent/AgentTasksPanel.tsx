@@ -350,10 +350,11 @@ export function ChildDecisions({ child, projection, language, only, inComposer =
       event.preventDefault();
       if (!disabled && revisionText.trim()) void respondPlan({ kind: 'requestRevision', text: revisionText.trim() }).catch(() => {});
     }}>
-      <textarea aria-label={t(language, 'agent.team.revise')} placeholder={t(language, 'agent.team.revisePlaceholder')}
-        value={revisionText} onChange={event => setRevisionText(event.target.value)} disabled={disabled} rows={1} />
-      <div>
-        <Button size="compact" disabled={disabled} onClick={() => void respondPlan({ kind: 'cancel' }).catch(() => {})}>{t(language, 'agent.plan.ignoreAndStop')}</Button>
+      <Button size="compact" disabled={disabled} onClick={() => void respondPlan({ kind: 'cancel' }).catch(() => {})}>{t(language, 'agent.plan.ignoreAndStop')}</Button>
+      <div className="local-agent__feedback-input">
+        <textarea aria-label={t(language, 'agent.team.revise')} placeholder={t(language, 'agent.team.revisePlaceholder')}
+          value={revisionText} onChange={event => setRevisionText(event.target.value)} disabled={disabled} rows={1}
+          onKeyDown={submitReplyOnEnter} />
         <InputSend disabled={disabled || !revisionText.trim()} aria-label={t(language, 'agent.team.revise')} />
       </div>
     </form>}
