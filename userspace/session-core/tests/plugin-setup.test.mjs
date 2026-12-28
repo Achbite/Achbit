@@ -322,6 +322,18 @@ for (const action of ['install', 'enable']) test('reassessment refreshes cancell
   const record = discovered.payload.record;
   record.kernelCatalogSnapshotRef = runtimeSnapshot(runId).kernelCatalogSnapshotRef;
   assert.doesNotMatch((await compose(pending, [discovered])).at(-1).content, /\/reassess/);
+  const offer = (await compose(pending, [discovered])).at(-1);
+  assert.match(offer.content, /unanswered.*setup.tool.*approval card/i);
+  assert.match(offer.content, /do not.*search.*shell/i);
+  assert.doesNotMatch(offer.content, /plugin_search/);
+  const empty = structuredClone(discovered);
+  empty.payload.record.output = { plugins: [], total: 0 };
+  assert.doesNotMatch((await compose(pending, [empty])).at(-1).content, /unanswered.*setup.tool/i);
+  assert.doesNotMatch((await compose(pending, [discovered, { ...denied, runId }])).at(-1).content, /unanswered.*setup.tool/i);
+  const unavailable = structuredClone(discovered);
+  unavailable.payload.record.output.details.setup = { action: 'check', registrationId };
+  assert.doesNotMatch((await compose(pending, [unavailable])).at(-1).content, /unanswered.*setup.tool/i);
+  assert.match((await compose(pending, [empty, discovered])).at(-1).content, /unanswered.*setup.tool/i);
   const sibling = structuredClone(discovered);
   sibling.payload.record.output.details.setup.registrationId = 'native:second';
   assert.match((await compose(pending, [sibling])).at(-1).content, /\/reassess/);

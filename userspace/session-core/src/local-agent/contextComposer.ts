@@ -15,7 +15,7 @@ import { modelContextStart } from './modelContext.js';
 import { LoopFailure } from './loopFailure.js';
 import { requestResourceBindings, inputReferenceMessages } from './workspaceBindings.js';
 import { sessionReadScope, sessionReadTool } from './sessionReading.js';
-import { hasCancelledSetup, setupBarriers, isPluginSetup } from './pluginSetup.js';
+import { setupRecoveryStep, setupBarriers, isPluginSetup } from './pluginSetup.js';
 import { activeSessionControls, RESPONSE_PHASE_INSTRUCTION } from './sessionControls.js';
 import { applyToolGuidance, hostedToolGuidance } from './toolPromptContributions.js';
 import { journalModelViews } from './modelView.js';
@@ -248,15 +248,22 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   });
   const start = history.findLast(event => event.type === 'run.started' && event.runId === input.runId);
   let reassessAction: ContextMessageContribution | undefined;
-  const refreshSetup = barriers && start?.type === 'run.started' && (start.payload.reassessedRunId || start.payload.continuation)
-    && hasCancelledSetup(history, input.runId, input.runtime.kernelCatalogSnapshotRef, barriers);
-  if (barriers && start?.type === 'run.started' && (start.payload.reassessedRunId || refreshSetup)) {
+  const setupStep = barriers && start?.type === 'run.started' && (start.payload.reassessedRunId || start.payload.continuation)
+    && setupRecoveryStep(history, input.runId, input.runtime.kernelCatalogSnapshotRef, barriers);
+  if (barriers && start?.type === 'run.started' && (start.payload.reassessedRunId || setupStep)) {
     const notes = ['The user requested a fresh assessment after a Host restart. Continue the original task from the recorded results. The pending operations were cancelled without execution. Recheck current targets and permissions. Do not repeat completed or uncertain actions.'];
-    if (refreshSetup) {
+    if (setupStep) {
       const search = toolCodec.receiptTools.find(t => t.origin === 'coreBuiltin'
         && t.canonicalName === 'plugin.search' && t.availability === 'callable');
       notes.push('The old plugin offer expired on restart. Its unanswered card was cancelled, not a user refusal or a failed attempt. Ignore pre-restart setup instructions.');
-      if (search) {
+      if (setupStep !== 'search') {
+        const setup = toolCodec.receiptTools.find(t => t.origin === 'coreBuiltin'
+          && t.canonicalName === setupStep && t.availability === 'callable');
+        if (setup) reassessAction = {
+          contributionId: 'session:reassess-offer', contributionKind: 'sessionControls', label: 'Fresh plugin offer',
+          message: { role: 'user', content: `[Session recovery] Previous unanswered cards expired on restart. No decision was made on them. The current offer is fresh. For the required capability, call setup.tool (${setup.wireName}) now with just the offered registrationId to request one approval card. Wait for the decision. Do not search again, inspect history or substitute shell commands. Continue the original task after automatic activation.` },
+        };
+      } else if (search) {
         notes.push(
           `Call ${search.wireName} once for the missing capability. Wait for the fresh result.`,
           'For a matching setup offer, call its setup.tool once with only registrationId. The new approval card is the only question. Success activates it automatically.',

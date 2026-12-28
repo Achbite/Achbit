@@ -67,8 +67,10 @@ export function setupBarriers(events: readonly SessionEvent[], runId: string): R
 
 // Only a pending setup cancelled by this restart needs fresh discovery.
 // Keep the recorded offer intact for replay, but never use it as a new grant.
-export function hasCancelledSetup(events: readonly SessionEvent[], currentRunId: string,
-  catalog: string, barriers: ReadonlyMap<string, SetupBarrier>): boolean {
+export function setupRecoveryStep(events: readonly SessionEvent[], currentRunId: string,
+  catalog: string, barriers: ReadonlyMap<string, SetupBarrier>): 'search' | 'plugin.install' | 'plugin.enable' | undefined {
+  const offers = new Map<string, 'plugin.install' | 'plugin.enable'>();
+  let searchedWithoutOffer = false;
   let runId = currentRunId;
   const settled = new Set(barriers.keys());
   const cancelled = new Map<string, string>();
@@ -87,13 +89,15 @@ export function hasCancelledSetup(events: readonly SessionEvent[], currentRunId:
         const { record } = event.payload;
         // A new run or tool view has its own Host offers. Decisions below
         // still apply across the whole task, even if discovery must restart.
-        if (runId === currentRunId && record.kernelCatalogSnapshotRef === catalog
+        if (!searchedWithoutOffer && runId === currentRunId && record.kernelCatalogSnapshotRef === catalog
           && record.toolName === 'plugin.search' && record.preparedEffect.origin === 'coreBuiltin') {
           const details = record.outcome === 'completed' && isRecord(record.output) ? record.output.details : undefined;
           const offer = isRecord(details) ? details.setup : undefined;
           // Follow the fresh result instead of repeatedly prompting an empty search.
-          if (!isRecord(offer) || typeof offer.registrationId !== 'string') return false;
-          settled.add(offer.registrationId);
+          if (!isRecord(offer) || typeof offer.registrationId !== 'string'
+            || (offer.tool !== 'plugin.install' && offer.tool !== 'plugin.enable')) {
+            searchedWithoutOffer = true;
+          } else if (!offers.has(offer.registrationId)) offers.set(offer.registrationId, offer.tool);
         }
         if (coreSetup(record) && typeof record.input.registrationId === 'string') settled.add(record.input.registrationId);
       }
@@ -109,10 +113,11 @@ export function hasCancelledSetup(events: readonly SessionEvent[], currentRunId:
     } else if (event.type === 'tool.requested' && pending.has(event.callId)
       && event.payload.attemptId === cancelled.get(event.callId) && isPluginSetup(event.payload.toolName)) {
       const { registrationId } = event.payload.input;
-      if (typeof registrationId === 'string' && !settled.has(registrationId)) return true;
+      if (typeof registrationId === 'string' && !settled.has(registrationId)) {
+        return offers.get(registrationId) ?? (searchedWithoutOffer ? undefined : 'search');
+      }
     }
   }
-  return false;
 }
 
 export function setupBarrier(events: readonly SessionEvent[], runId: string, registrationId?: string): LocalAgentError | undefined {
