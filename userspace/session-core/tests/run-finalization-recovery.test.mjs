@@ -61,7 +61,7 @@ async function recordReleaseFailure(journal, sessionId, runId, runtime) {
   return error;
 }
 
-async function interruptedProcessWait(t, { changeEvidence, changeStart, otherJob, lookupFailure } = {}) {
+async function interruptedProcessWait(t, { changeEvidence, changeStart, otherJob, changeLive, lookupFailure } = {}) {
   const journal = new InMemoryCommandJournal(), sessionId = 'session:process-wait', runId = 'run:process-wait';
   await createSession(journal, sessionId);
   const tool = { toolBindingRef: 'binding:process', name: 'process', description: 'Manage a command',
@@ -100,6 +100,7 @@ async function interruptedProcessWait(t, { changeEvidence, changeStart, otherJob
     await append('tool.completed', { record }, job.callId);
     revisions[job.jobId] = job.revision;
     live.push({ ...job, status: 'completed', revision: 2, result: final.result, completedAt: '180' });
+    changeLive?.(live[0]);
   }
   const wait = await request({ action: 'wait', jobId: active.jobId, waitSeconds: 8 },
     { job: final, wait: { jobId: active.jobId, timeoutSeconds: 8 } });
@@ -187,6 +188,18 @@ test('cold stop needs the matching host launch as well as the terminal wait', as
     assert.deepEqual(releases, [], String(change));
     assert.equal(events.at(-1).type, 'run.runtime.release_failed', String(change));
     assert.equal(events.filter(e => e.type === 'process.updated').length, 1, String(change));
+  }
+});
+
+test('cold stop refuses live terminals with conflicting execution identity', async t => {
+  for (const conflict of [{ sessionId: 'session:other' }, { runId: 'run:other' }, { startedAt: '101' }, { toolName: 'other' }]) {
+    const { events, releases, final } = await interruptedProcessWait(t, {
+      otherJob: true, changeLive: job => Object.assign(job, conflict),
+    });
+    const terminals = events.filter(e => e.type === 'process.updated' && e.payload.job.status !== 'active');
+    assert.deepEqual(terminals.map(e => e.payload.job), [final]);
+    assert.deepEqual(releases, []);
+    assert.equal(events.at(-1).type, 'run.runtime.release_failed');
   }
 });
 

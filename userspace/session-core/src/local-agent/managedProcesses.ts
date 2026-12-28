@@ -1,5 +1,10 @@
 import type { KernelPort, ManagedProcessSnapshot } from '@achbit/protocol';
 
+export function sameProcess(a: ManagedProcessSnapshot, b: ManagedProcessSnapshot) {
+  return a.jobId === b.jobId && a.sessionId === b.sessionId && a.runId === b.runId
+    && a.callId === b.callId && a.attemptId === b.attemptId && a.startedAt === b.startedAt && a.toolName === b.toolName;
+}
+
 /** One run-owned fact feed. It never schedules a model request. */
 export class ManagedProcesses {
   readonly #controller = new AbortController();

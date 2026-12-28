@@ -4,6 +4,7 @@ import { type LoopSnapshot, pendingToolRequests, terminalToolEvents } from '../l
 import { assertToolRecordIdentity, expectedToolRecordIdentity } from '../loopTools.js';
 import { isRecord } from '../loopFacts.js';
 import { managedJobFromRecord } from '../modelToolResult.js';
+import { sameProcess } from '../managedProcesses.js';
 import { errorFact } from '../loopFailure.js';
 import { terminalCapacityEvents } from '../agentCapacity.js';
 
@@ -18,7 +19,9 @@ interface FinalizationPort {
   loadSnapshot(): Promise<LoopSnapshot>;
 }
 
-function matchesProcessRecord(record: ToolExecutionRecord, expected: ReturnType<typeof expectedToolRecordIdentity>): boolean {
+function matchesProcessRecord(
+  record: ToolExecutionRecord, expected: ReturnType<typeof expectedToolRecordIdentity>,
+): record is Extract<ToolExecutionRecord, { outcome: 'completed' }> {
   const effect = record.preparedEffect;
   if (record.outcome !== 'completed' || effect.origin !== 'coreBuiltin' || effect.providerRef !== 'achbit:processes') return false;
   assertToolRecordIdentity(record, expected);
@@ -40,12 +43,11 @@ async function recoverWaitTerminals(
     if (!active?.attemptId || terminals.some(job => job.jobId === active.jobId)) continue;
     const wait = await kernel.readRecord(request.callId);
     if (!wait || !matchesProcessRecord(wait, expectedToolRecordIdentity(snapshot, request))
-      || wait.preparedEffect.operation !== 'process' || wait.outcome !== 'completed'
+      || wait.preparedEffect.operation !== 'process'
       || !isRecord(wait.output) || !isRecord(wait.output.wait) || wait.output.wait.jobId !== active.jobId) continue;
     const job = managedJobFromRecord(wait);
-    if (!job || job.status !== 'completed' || job.revision <= active.revision || job.jobId !== active.jobId
-      || job.sessionId !== snapshot.state.sessionId || job.runId !== runId || job.callId !== active.callId
-      || job.attemptId !== active.attemptId || job.startedAt !== active.startedAt || job.toolName !== active.toolName) continue;
+    if (!job || job.status !== 'completed' || job.revision <= active.revision || !sameProcess(job, active)
+      || job.sessionId !== snapshot.state.sessionId || job.runId !== runId) continue;
     const launch = snapshot.events.find(event => event.type === 'tool.requested' && event.runId === runId && event.callId === job.callId);
     const completed = snapshot.events.find(event => event.type === 'tool.completed' && event.runId === runId && event.callId === job.callId);
     if (launch?.type !== 'tool.requested' || completed?.type !== 'tool.completed'
@@ -55,10 +57,7 @@ async function recoverWaitTerminals(
     if (!matchesProcessRecord(start, expectedToolRecordIdentity(snapshot, launch))
       || start.preparedEffect.operation !== job.toolName || start.preparedEffect.processExecutionScope !== 'host') continue;
     const original = managedJobFromRecord(start);
-    if (!original || original.status !== 'active' || original.revision > active.revision
-      || original.jobId !== job.jobId || original.sessionId !== job.sessionId || original.runId !== job.runId
-      || original.callId !== job.callId || original.attemptId !== job.attemptId || original.startedAt !== job.startedAt
-      || original.toolName !== job.toolName) continue;
+    if (!original || original.status !== 'active' || original.revision > active.revision || !sameProcess(original, job)) continue;
     const receipt = readHostShellReceipt(job, job.result);
     if (receipt?.processReaped && receipt.outputArchived && receipt.tempCleanup === 'removed') {
       terminals.push(job);
@@ -94,8 +93,8 @@ export async function finalizeRun(
         if (owned.length) {
           const revisions = Object.fromEntries(owned.map(job => [job.jobId, job.revision]));
           const jobs = await port.kernel.readProcesses({ sessionId: port.sessionId, runId, revisions, cancel: true });
-          const changed = jobs.filter(job => owned.some(old => old.jobId === job.jobId && old.callId === job.callId
-            && old.attemptId === job.attemptId && job.revision > old.revision) && job.status !== 'active');
+          const changed = jobs.filter(job => job.status !== 'active'
+            && owned.some(old => sameProcess(job, old) && job.revision > old.revision));
           // Keep live receipts durable even if a separate archived wait cannot be read.
           await appendProcessTerminals(port, runId, changed);
           const missing = owned.filter(old => !jobs.some(job => job.jobId === old.jobId));

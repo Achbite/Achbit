@@ -12,9 +12,10 @@ const processTool = { toolBindingRef: 'binding:process', name: 'process', descri
   availability: 'callable', possibleEffects: ['process'],
   inputSchema: {type: 'object', required: ['action'], properties: {action: {type: 'string'}, input: {type: 'object'}}} };
 
-for (const ending of ['completed', 'cancelled', 'watch-failed']) test(`managed command: ${ending}`, async t => {
+for (const ending of ['completed', 'cancelled', 'watch-failed', 'conflicting-start', 'conflicting-tool']) test(`managed command: ${ending}`, async t => {
   const stop = ending !== 'completed';
   const watchFailure = ending === 'watch-failed';
+  const conflict = ending === 'conflicting-start' ? { startedAt: '1' } : ending === 'conflicting-tool' ? { toolName: 'powershell' } : undefined;
   const journal = new InMemoryCommandJournal();
   const sessionId = `session:managed-${ending}`;
   await createSession(journal, sessionId, [workspaceBinding]);
@@ -52,7 +53,11 @@ for (const ending of ['completed', 'cancelled', 'watch-failed']) test(`managed c
       return reply;
     },
     async readProcesses(request, signal) {
-      if (request.cancel) { closed = true; finish('cancelled'); }
+      if (request.cancel) {
+        closed = true;
+        finish('cancelled');
+        if (conflict) return [{ ...job, ...conflict }];
+      }
       const changed = () => job && job.runId === request.runId && request.revisions?.[job.jobId] !== job.revision;
       if (request.waitMs && !changed()) {
         await new Promise((resolve, reject) => {
@@ -79,6 +84,16 @@ for (const ending of ['completed', 'cancelled', 'watch-failed']) test(`managed c
   if (watchFailure) failWatch();
   else if (stop) await actor.submit({schemaVersion:'achbit.command.v3', type:'run.cancel', commandId:'command:stop', sessionId, runId:active.run.runId});
   else finish('completed');
+  if (conflict) {
+    await waitForProjection(actor, p => ['releaseFailed', 'cancelled'].includes(p.run?.status));
+    const events = await readEvents(journal, sessionId);
+    assert.equal(closed, true);
+    assert.equal(events.some(e => e.type === 'process.updated' && e.payload.job.status !== 'active'), false);
+    assert.deepEqual(preparation.released, []);
+    assert.equal(events.at(-1).type, 'run.runtime.release_failed');
+    assert.equal(events.at(-1).payload.error.message, 'managed_process_event_invalid');
+    return;
+  }
   const final = await waitForProjection(actor, p => ['completed','cancelled','failed'].includes(p.run?.status));
   assert.equal(final.run.status, watchFailure ? 'failed' : ending);
   const activity = final.activities.find(a => a.tool?.process);

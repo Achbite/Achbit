@@ -7,6 +7,7 @@ import { activeSessionEvents } from './conversationHistory.js';
 import { recoverSession, reduceSession } from './reducer.js';
 import { admitModelView } from './modelView.js';
 import { deliveredByRequest, deliveryKey } from './processDelivery.js';
+import { sameProcess } from './managedProcesses.js';
 import { capacityTicket, type CapacityCall } from './agentCapacity.js';
 import { approvalNeedsAgentReview } from './approvalReview.js';
 import { controlWait, pendingWakeups, projectTicket } from './sessionWake.js';
@@ -560,8 +561,7 @@ function admitEvent(snapshot: LoopSnapshot, event: NewSessionEvent, batch: reado
       if (!isManagedProcessSnapshot(job) || job.sessionId !== event.sessionId || job.runId !== event.runId
         || job.callId !== event.callId || request?.type !== 'tool.requested' || !['process', 'bash', 'powershell', 'container'].includes(request.payload.toolName)
         || job.attemptId !== undefined && job.attemptId !== request.payload.attemptId
-        || previous && (previous.callId !== job.callId || previous.runId !== job.runId || previous.attemptId !== job.attemptId
-          || previous.revision >= job.revision || previous.status !== 'active')) {
+        || previous && (!sameProcess(previous, job) || previous.revision >= job.revision || previous.status !== 'active')) {
         throw new Error('managed_process_event_invalid');
       }
       break;
