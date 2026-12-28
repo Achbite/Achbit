@@ -11,6 +11,57 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use tools::{render_live_tool_output, render_tool_activity};
 
+pub(super) fn recovery_hint(
+    projection: &SessionProjection,
+    recovery: achbit_kernel_client::ApprovalRecovery,
+    interactive: bool,
+) -> String {
+    use crate::terminal_approval;
+    let language = crate::language();
+    // A slash command always targets the current chat, never a displayed child.
+    let child = projection.agent_context.is_some();
+    if interactive && !child {
+        return terminal_approval::recovery_hint(language, recovery);
+    }
+    let mut lines = vec![terminal_approval::recovery_reason(language, recovery).to_owned()];
+    let Some(run) = &projection.run else {
+        return lines.remove(0);
+    };
+    let prefix = crate::RECOVERY_CLI
+        .get()
+        .map_or(Some("achbit-cli"), |p| p.as_deref());
+    let command = prefix.filter(|_| {
+        achbit_kernel_client::valid_session_path_id(&projection.session_id)
+            && (run.run_id.starts_with("run:")
+                || run
+                    .run_id
+                    .starts_with(&format!("{}:run:", projection.session_id)))
+            && run
+                .run_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+    });
+    for (action, label) in terminal_approval::recovery_actions(language, recovery) {
+        if !child {
+            lines.push(format!("chat  /{action} {label}"));
+        }
+        if let Some(prefix) = command {
+            let argument = if action == "cancel" {
+                format!("cancel {}", run.run_id)
+            } else {
+                format!("ask /{action}")
+            };
+            lines.push(format!(
+                "{prefix} --session {} {argument}",
+                projection.session_id
+            ));
+        } else if action == "cancel" {
+            lines.push(language.text("cli.cancelUsage").to_owned());
+        }
+    }
+    lines.join("\n")
+}
+
 /// Output-local bookkeeping; Session remains the owner of ordering and state.
 #[derive(Default)]
 pub(crate) struct CliRenderState {
@@ -455,19 +506,11 @@ impl CliRenderState {
             for approval in projection.current_approvals() {
                 render_approval(out, approval, ApprovalAction::History)?;
             }
-            let language = crate::language();
-            // A bare /cancel in the parent chat would cancel the parent, not the displayed child.
-            if let (Some(_), Some(run)) = (&projection.agent_context, &projection.run) {
-                let reason = crate::terminal_approval::recovery_reason(language, recovery);
-                writeln!(
-                    out,
-                    "{reason}\nachbit-cli --session {} cancel {}",
-                    projection.session_id, run.run_id
-                )?;
-            } else {
-                let hint = crate::terminal_approval::recovery_hint(language, recovery);
-                writeln!(out, "{hint}")?;
-            }
+            writeln!(
+                out,
+                "{}",
+                recovery_hint(projection, recovery, self.interactive)
+            )?;
             return out.flush();
         }
         if let Some(plan) = projection.pending_plan.as_ref() {

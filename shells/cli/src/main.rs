@@ -74,6 +74,7 @@ const EXIT_INTERRUPTED: i32 = 130;
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
 static HOST_LANGUAGE: std::sync::OnceLock<i18n::Language> = std::sync::OnceLock::new();
 static OFFLINE_LANGUAGE: std::sync::OnceLock<i18n::Language> = std::sync::OnceLock::new();
+static RECOVERY_CLI: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 
 fn language() -> i18n::Language {
     HOST_LANGUAGE
@@ -234,6 +235,7 @@ async fn main() {
         print_help();
         return;
     }
+    let _ = RECOVERY_CLI.set(args.recovery_cli());
     if matches!(args.command, Command::GuiAttach)
         && (args.api.is_some() || args.host_data_dir.is_some())
     {
@@ -382,6 +384,37 @@ struct Args {
 }
 
 impl Args {
+    // Only repeat the Host selectors. Never echo credentials, payloads or API query strings.
+    fn recovery_cli(&self) -> Option<String> {
+        let mut command = "achbit-cli".to_owned();
+        if let Some(api) = &self.api {
+            let url = reqwest::Url::parse(api).ok()?;
+            if !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+                || !api
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b":/._-[]".contains(&b))
+            {
+                return None;
+            }
+            command.push_str(&format!(" --api {api}"));
+        }
+        if let Some(path) = &self.host_data_dir {
+            let path = path.to_str()?;
+            if path.chars().any(char::is_control) {
+                return None;
+            }
+            let escaped = path.replace('\'', if cfg!(windows) { "''" } else { "'\\''" });
+            command.push_str(&format!(" --host-data-dir '{escaped}'"));
+        }
+        if self.no_auto_start_kernel {
+            command.push_str(" --no-auto-start-kernel");
+        }
+        Some(command)
+    }
+
     fn parse(values: Vec<String>) -> Result<Self, String> {
         let mut api = None;
         let mut host_data_dir = None;

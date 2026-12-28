@@ -91,6 +91,78 @@ fn terminal_approval_cli_only_displays_addressable_operations_and_their_own_opti
 }
 
 #[test]
+fn client_repair_single_invocation_lists_a_run_bound_stop_command() {
+    let mut p = crate::conversation_input::fixtures::approval_projection(&["one"]);
+    for recovery in ["reassess", "stop", "retry"] {
+        p.run.as_mut().unwrap().approval_recovery =
+            Some(serde_json::from_value(json!(recovery)).unwrap());
+        let mut out = Vec::new();
+        render_action_required_if_any(&mut out, &p).unwrap();
+        let rendered = String::from_utf8(out).unwrap();
+        let mut chat = Vec::new();
+        CliRenderState::default()
+            .interactive(true)
+            .render_action_required(&mut chat, &p)
+            .unwrap();
+        let chat = String::from_utf8(chat).unwrap();
+        assert_eq!(chat.contains("/cancel"), recovery != "retry");
+        assert!(!chat.contains("achbit-cli"));
+        let message =
+            crate::session::contextual_input_command(&p, "/cancel", None, &[], None).unwrap();
+        assert_eq!(message["type"], "message.submit");
+        let error =
+            crate::session::contextual_input_command(&p, "/reply 1", None, &[], None).unwrap_err();
+        for text in [rendered, error] {
+            assert_eq!(
+                text.lines()
+                    .any(|line| line == "achbit-cli --session session:test cancel run:test"),
+                recovery != "retry",
+                "{text}"
+            );
+            assert_eq!(text.contains("/reassess"), recovery != "stop");
+            assert!(!text.lines().any(|line| line.starts_with("/cancel")));
+        }
+    }
+}
+
+#[test]
+fn client_repair_recovery_commands_preserve_only_safe_host_selectors() {
+    let mut args = crate::Args::parse(vec![
+        "--api".into(),
+        "http://127.0.0.1:4777".into(),
+        "--host-data-dir".into(),
+        "/test/Host data".into(),
+        "--no-auto-start-kernel".into(),
+        "--session".into(),
+        "session:test".into(),
+        "ask".into(),
+        "private message".into(),
+    ])
+    .unwrap();
+    assert_eq!(args.recovery_cli().unwrap(), "achbit-cli --api http://127.0.0.1:4777 --host-data-dir '/test/Host data' --no-auto-start-kernel");
+    for api in [
+        "http://localhost:4777/?private=value",
+        "http://user:password@localhost:4777",
+    ] {
+        args.api = Some(api.into());
+        assert!(args.recovery_cli().is_none());
+    }
+    let mut p = crate::conversation_input::fixtures::approval_projection(&["one"]);
+    p.run.as_mut().unwrap().run_id = format!("{}:run:abc:2", p.session_id);
+    let text = recovery_hint(&p, achbit_kernel_client::ApprovalRecovery::Reassess, false);
+    assert!(
+        text.contains(&format!("cancel {}:run:abc:2", p.session_id)),
+        "{text}"
+    );
+    p.run.as_mut().unwrap().run_id = "session:other:run:abc:2".into();
+    let text = recovery_hint(&p, achbit_kernel_client::ApprovalRecovery::Stop, false);
+    assert!(!text.contains("session:other"));
+    p.run.as_mut().unwrap().run_id = "run:test; echo other".into();
+    let text = recovery_hint(&p, achbit_kernel_client::ApprovalRecovery::Stop, false);
+    assert!(!text.contains("echo other") && !text.contains("achbit-cli"));
+}
+
+#[test]
 fn terminal_approval_recovery_shows_history_without_stale_reply_actions() {
     let mut p = crate::conversation_input::fixtures::approval_projection(&["one", "two"]);
     p.pending_approvals.as_mut().unwrap()[0]

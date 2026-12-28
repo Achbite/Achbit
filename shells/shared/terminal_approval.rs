@@ -80,7 +80,10 @@ pub(crate) fn recovery_hint(l: Language, recovery: ApprovalRecovery) -> String {
     format!("{reason}\n{actions}")
 }
 
-fn recovery_actions(l: Language, recovery: ApprovalRecovery) -> Vec<(&'static str, String)> {
+pub(crate) fn recovery_actions(
+    l: Language,
+    recovery: ApprovalRecovery,
+) -> Vec<(&'static str, String)> {
     let mut actions = Vec::new();
     if recovery != ApprovalRecovery::Stop {
         actions.push(("reassess", l.text("agent.approval.reassess").into()));

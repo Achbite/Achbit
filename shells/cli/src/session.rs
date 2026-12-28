@@ -142,6 +142,12 @@ pub(super) fn contextual_input_command(
     filesystem_references: &[FilesystemReference],
     plugin_binding: Option<&PluginBinding>,
 ) -> Result<serde_json::Value, String> {
+    if let (Some(("reply", _)), Some(recovery)) = (
+        conversation_input::slash_command(text),
+        projection.approval_recovery(),
+    ) {
+        return Err(crate::render::recovery_hint(projection, recovery, false));
+    }
     conversation_input::contextual_input_command(
         language(),
         projection,
