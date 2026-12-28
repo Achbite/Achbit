@@ -638,7 +638,7 @@ function providerWorkspaceSchema(toolName: string, schema: JsonObject): JsonObje
   copy.properties.workspace = {
     type: 'string',
     minLength: 1,
-    description: 'Omit for the default working directory (primary). Select another handle only for this call.',
+    description: 'Per-call handle. Omit for the default working directory (primary).',
   };
   return copy;
 }

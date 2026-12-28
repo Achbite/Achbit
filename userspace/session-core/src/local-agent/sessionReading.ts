@@ -1,6 +1,7 @@
 import type { JsonObject, PreparedToolDescriptor, SessionEvent } from '@achbit/protocol';
 import { eventImages, visualContextInstruction } from './visualContext.js';
 import { modelContextStart, isHandoffRead } from './modelContext.js';
+import { isRecord } from './controls/validation.js';
 
 export const SESSION_DIAGNOSTICS_URI = 'plugin://session-diagnostics@builtin';
 
@@ -48,6 +49,8 @@ export function sessionReadScope(currentId: string, events: readonly SessionEven
   ] };
 }
 
+const indexedHistoryViews = new Set(['summary', 'messages', 'tools', 'plans', 'around', 'run', 'failures']);
+
 export function sessionReadAllowed(scope: SessionReadScope, input: JsonObject): boolean {
   const { view = 'summary' } = input;
   if (typeof view !== 'string' || view === 'readingWindow') return false; // The reading window is desktop-only.
@@ -60,7 +63,7 @@ export function sessionReadAllowed(scope: SessionReadScope, input: JsonObject): 
     // A candidate ID is not a grant. The bound Host verifies the live project,
     // opt-outs, branch ancestry and deletion state before any data is returned.
     if (typeof input.sessionId === 'string' && input.sessionId && !scope.childWorkdirs.includes(input.sessionId)
-      && ['summary', 'messages', 'tools', 'plans', 'around', 'run', 'failures'].includes(view)) {
+      && indexedHistoryViews.has(view)) {
       if (view === 'around') return typeof input.messageId === 'string';
       if (view === 'run' || view === 'failures') return typeof input.runId === 'string';
       return true;
@@ -83,6 +86,21 @@ export function sessionReadTool(tool: PreparedToolDescriptor, scope: SessionRead
     const schema = structuredClone(tool.inputSchema);
     const properties = schema.properties as JsonObject;
     delete properties.throughSequence;
+    // A user-named session can expose the full reader. Indexed hits alone cannot.
+    const view = properties.view;
+    if (!history.length && isRecord(view) && Array.isArray(view.enum)) {
+      const allowed = new Set(['search', ...indexedHistoryViews, ...currentViews]);
+      if (childWorkdirs.length) allowed.add('resources');
+      const views = view.enum.filter(name => allowed.has(name));
+      view.enum = views;
+      if (!views.includes('images')) delete properties.imageIds;
+      if (!views.includes('context') && !views.includes('reasoning')) delete properties.providerRequestId;
+      if (!views.includes('resources')) {
+        delete properties.resource;
+        delete properties.startLine;
+        delete properties.startByte;
+      }
+    }
     const current = ` For this conversation use sessionId=${JSON.stringify(currentId)}.`;
     const guidance = currentViews.includes('images') ? ' ' + visualContextInstruction(currentId) : '';
     return [{ ...tool, description: tool.description + current + guidance, inputSchema: schema }];

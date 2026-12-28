@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildAgentProviderRequest } from '../dist/local-agent/contextComposer.js';
-import { sessionReadScope,sessionReadAllowed } from '../dist/local-agent/sessionReading.js';
+import { sessionReadScope, sessionReadAllowed, sessionReadTool } from '../dist/local-agent/sessionReading.js';
 import { runtimeSnapshot } from './local-agent-fixtures.mjs';
 
 test('a bound reader offers optional search without adding history or model grants to the provider input', async () => {
@@ -19,6 +19,7 @@ test('a bound reader offers optional search without adding history or model gran
   const {request,toolCodec}=await buildAgentProviderRequest(input);
   const descriptor=request.tools.find(tool=>tool.name==='session_read');
   assert.ok(descriptor.inputSchema.properties.query);
+  assert.deepEqual(descriptor.inputSchema.properties.view, { type: 'string' });
   assert.match(descriptor.description, /sessionId="session:current"/);
   assert.equal(descriptor.inputSchema.properties.throughSequence,undefined);
   assert.deepEqual(toolCodec.sessionReadScope.history,[]);
@@ -41,6 +42,42 @@ test('a bound reader offers optional search without adding history or model gran
   assert.ok(!sessionReadAllowed(scope,{view:'context',sessionId:'session:other'}));
   assert.ok(!sessionReadAllowed(scope,{view:'reasoning',sessionId:'session:other'}));
 });
+
+test('indexed history advertises scoped views and their parameters only when reachable', () => {
+  const discovery = ['summary', 'messages', 'tools', 'plans', 'search', 'around', 'run', 'failures'];
+  const fields = ['sessionId', 'query', 'recordId', 'messageId', 'runId', 'before', 'limit', 'offset'];
+  const resources = ['resource', 'startLine', 'startByte'];
+  const scoped = ['context', 'reasoning', 'images', 'resources'];
+  const tool = { description: 'History', inputSchema: { type: 'object', properties: {
+    view: { type: 'string', enum: [...discovery, ...scoped] },
+    ...Object.fromEntries([...fields, ...resources, 'imageIds', 'providerRequestId', 'throughSequence'].map(key => [key, {}])),
+  } } };
+  const original = structuredClone(tool);
+  const project = events => sessionReadTool(tool, sessionReadScope('session:here', events, true))[0].inputSchema.properties;
+  const check = (events, views, extra) => {
+    const props = project(events);
+    assert.deepEqual(props.view.enum, [...discovery, ...views]);
+    assert.deepEqual(Object.keys(props).sort(), ['view', ...fields, ...extra].sort());
+  };
+  check([], [], []);
+  check([{ type: 'context.compacted' }], ['context', 'reasoning'], ['providerRequestId']);
+  check([{ type: 'agent.task.created', payload: { createsAgent: true, agentSessionId: 'session:child' } }],
+    ['resources'], resources);
+  const message = (content, filesystemReferences = []) => ({ type: 'message.committed',
+    payload: { role: 'user', content, filesystemReferences } });
+  check([message('Read session:here')], ['resources'], resources);
+  check([message('Compare', [{ kind: 'file', mediaType: 'image/png' }])], ['images'], ['imageIds']);
+  check([message('Read session:other')], scoped, [...resources, 'imageIds', 'providerRequestId']);
+  const handoff = project([{ type: 'run.started', payload: {
+    contextStart: { historyThroughSequence: 3 }, runtimeSnapshot: {},
+  } }]);
+  assert.deepEqual(handoff, { sessionId: { type: 'string', const: 'session:here' }, view: { type: 'string', const: 'summary' } });
+  assert.deepEqual(tool, original);
+  const sparse = { type: 'object', properties: { view: { type: 'string', enum: ['search', 'images'] }, query: {} } };
+  const [limited] = sessionReadTool({ ...tool, inputSchema: sparse }, sessionReadScope('session:here', [], true));
+  assert.deepEqual(limited.inputSchema.properties, { view: { type: 'string', enum: ['search'] }, query: {} });
+});
+
 test('managed readers and inherited messages cannot create cross-session grants', () => {
   const events=[{type:'session.created',payload:{agentContext:{parentSessionId:'session:parent'}}}];
   assert.ok(!sessionReadAllowed(sessionReadScope('session:child',events,true),{view:'search',query:'test'}));
