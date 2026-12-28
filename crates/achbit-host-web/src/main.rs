@@ -511,6 +511,9 @@ fn host_proxy_path_allowed(method: &str, path: &str) -> bool {
         | ("POST", ["api", "host", "plugins", "install" | "manage" | "ui-runtime"])
         | ("GET", ["api", "host", "plugins"])
         | ("GET", ["api", "host", "plugins", "capabilities"])
+        | ("GET", ["api", "host", "plugins", "v2", "status" | "market"])
+        | ("GET", ["api", "host", "plugins", "v2", "market", "catalog"])
+        | ("POST", ["api", "host", "plugins", "v2", "plan" | "apply" | "operation" | "cancel"])
         | ("GET" | "DELETE", ["api", "host", "plugins", "github", "account"])
         | ("POST" | "DELETE", ["api", "host", "plugins", "github", "login"])
         | ("GET", ["api", "user-settings", "events"])
@@ -657,6 +660,18 @@ mod tests {
             !host_proxy_path_allowed(method, &format!("{path}/extra")),
             "{path}"
         );
+    }
+
+    #[test]
+    fn desktop_market_catalog_has_one_read_only_route() {
+        let path = "/api/host/plugins/v2/market/catalog";
+        assert!(host_proxy_path_allowed("GET", path));
+        assert!(!host_proxy_path_allowed("POST", path));
+        assert!(!host_proxy_path_allowed("GET", &format!("{path}/extra")));
+        assert!(!host_proxy_path_allowed(
+            "POST",
+            "/api/host/plugins/v2/market/search"
+        ));
     }
 
     #[test]

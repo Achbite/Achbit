@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Basic product subagents through the actual CLI, Session and Kernel."""
 from contextlib import closing
+from copy import deepcopy
 import http.server
 import importlib.util
 import json
@@ -106,11 +107,21 @@ class State(fixture.ProviderState):
             properties = schema['properties']
             require('throughSequence' not in properties, f'{lane}: handoff boundary exposed')
             if discovery:
+                # The Host keeps the full reader. This conversation has no named
+                # history, images or archive. Only child creation adds resources.
+                indexed_views = {'summary', 'messages', 'tools', 'plans', 'search', 'around', 'run', 'failures'}
+                host = descriptor['inputSchema']['properties']
+                require(set(host['view']['enum']) == indexed_views | {'context', 'reasoning', 'images', 'resources'},
+                        f'{lane}: incomplete Host history reader')
+                expected_views = indexed_views | ({'resources'} if children else set())
                 require(properties['query']['type'] == 'string' and 'sessionId' not in schema.get('required', [])
                         and 'enum' not in properties['sessionId']
-                        and set(properties['view']['enum']) == {'summary', 'messages', 'tools', 'plans', 'context',
-                            'reasoning', 'images', 'resources', 'search', 'around', 'run', 'failures'},
+                        and set(properties['view']['enum']) == expected_views,
                         f'{lane}: ordinary Session cannot discover eligible history')
+                resource_fields = {'resource', 'startLine', 'startByte'}
+                require('imageIds' not in properties and 'providerRequestId' not in properties
+                        and resource_fields.intersection(properties) == (resource_fields if children else set()),
+                        f'{lane}: history arguments differ from the available views')
             else:
                 require('query' not in properties and set(properties['sessionId']['enum']) == expected_targets,
                         f'{lane}: history exposes the wrong Session targets')
@@ -124,10 +135,20 @@ class State(fixture.ProviderState):
                 current_fixed = [tool for tool in body['tools'] if tool['function']['name'] != reader]
                 previous_fixed = [tool for tool in previous[-1]['tools'] if tool['function']['name'] != reader]
                 require(current_fixed == previous_fixed, f'{lane}: unrelated tool directory changed between requests')
-                if body['tools'] != previous[-1]['tools'] and reader:
+                if body['tools'] != previous[-1]['tools'] and discovery:
+                    # The first child adds precisely the resource listing and its arguments.
+                    require(children, f'{lane}: history changed before a child existed')
+                    before_child = deepcopy(body['tools'])
+                    fields = next(tool['function']['parameters']['properties'] for tool in before_child
+                                  if tool['function']['name'] == reader)
+                    fields['view']['enum'].remove('resources')
+                    for field in resource_fields:
+                        del fields[field]
+                    require(before_child == previous[-1]['tools'], f'{lane}: unrelated history definition change')
+                elif body['tools'] != previous[-1]['tools'] and reader:
                     old_reader = next((tool for tool in previous[-1]['tools'] if tool['function']['name'] == reader), None)
-                    require(not discovery and (not old_reader or
-                            set(old_reader['function']['parameters']['properties']['sessionId']['enum']) != expected_targets),
+                    require(not old_reader or
+                            set(old_reader['function']['parameters']['properties']['sessionId']['enum']) != expected_targets,
                             f'{lane}: history definition changed without a change of scope')
             previous.append(body)
             ordinal = len(previous)

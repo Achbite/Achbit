@@ -713,6 +713,7 @@ fn cli_completion_reclaims_pipe_holders_after_the_launcher_exits() {
             command: "python3".into(),
             args: vec!["-c".into(), "import json,os,sys,subprocess; from pathlib import Path; json.load(sys.stdin); Path(sys.argv[1]+'.tmp').write_text(str(os.getpid())); os.replace(sys.argv[1]+'.tmp',sys.argv[1]); child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); print(json.dumps({'childPid':child.pid}),flush=True)".into(), pid_path.to_string_lossy().into()],
             entry: None,
+            reader: None,
         };
     let (send, receive) = mpsc::channel();
     let worker = std::thread::spawn(move || {

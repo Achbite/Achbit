@@ -8,7 +8,7 @@ import { Button, IconButton, NativeSelect, PanelHeader } from '../../ui-componen
 import type { AgentComposer } from './useAgentComposer';
 import { MarkdownContent, MarkdownInline } from './BufferedMarkdown';
 import { planOperationDetail } from './planReview';
-import { ApprovalOperationDetails, approvalSummary, hasApprovalDetails } from './ApprovalOperationDetails';
+import { ApprovalOperationDetails, approvalSummary, hasApprovalDetails, pluginSetupSummary } from './ApprovalOperationDetails';
 import { ApprovalReviewReason } from './ApprovalReviewReason';
 import GitHubPluginAccount from '../settings-center/sections/GitHubPluginAccount';
 import { submitReplyOnEnter } from './replyKeyboard';
@@ -162,7 +162,8 @@ export function ComposerDecisionPanels({ language, composer, onSetPermissions, d
   const approvalRef = useRef<HTMLElement>(null);
   const approvalAnswered = useRef(false);
   const sessionBrowser = pendingApproval?.preview.authorizationScope === 'sessionBrowser';
-  const allowLabel = t(language, sessionBrowser ? 'agent.approval.allowSession' : hostApproval ? 'agent.approval.allowOnce' : primaryScope ? 'agent.approval.allowRun' : 'agent.approval.allow');
+  const allowOnce = hostApproval || (pendingApproval && pluginSetupSummary(pendingApproval.preview, language));
+  const allowLabel = t(language, sessionBrowser ? 'agent.approval.allowSession' : allowOnce ? 'agent.approval.allowOnce' : primaryScope ? 'agent.approval.allowRun' : 'agent.approval.allow');
   const runCommand = !recovery && pendingApproval?.preview.authorizationScopes?.includes('runCommand');
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsButton = useRef<HTMLButtonElement>(null);

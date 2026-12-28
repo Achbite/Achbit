@@ -1,10 +1,14 @@
+import { PluginFailure } from './PluginFailure';
 import { useRemoteConnectionId } from '../../../state/appStatusStore';
 import { ConfirmRemoval } from '../ConfirmRemoval';
 import PluginMarketplace from './PluginMarketplace';
 import GitHubPluginAccount from './GitHubPluginAccount';
 import { patchMcpServer } from '../../../services/apiClient';
 import { manageLocalPlugin } from '../../../services/pluginManagement';
-import type { InstalledPluginIdentity } from '../../../services/pluginMarketplace';
+import { displayState, nativeIdFor, nativePlugins, pdfReaderUri, registrations as nativeRegistrations, type NativeId, type NativeRegistration } from '../../../services/managedNative';
+import { useManagedNative } from './useManagedNative';
+import { NativeFeedback, NativeManagement } from './ManagedNative';
+import { fetchInstalledMarketplacePlugins, type InstalledPluginIdentity } from '../../../services/pluginMarketplace';
 import { watchServicePlugins, type ServicePluginStatus } from '../../../services/servicePlugins';
 import { openExternalUrl } from '../../../services/runtimeAdapter';
 import { Button, DisclosureSummary, IconButton, SegmentedControl, ModalDialog, ToggleSwitch } from '../../../ui-components';
@@ -51,6 +55,7 @@ type Item = {
   display?: UiPluginEntry;
   service?: ServicePluginStatus;
   source?: Source;
+  native?: NativeRegistration;
 };
 function sourceList(value: unknown): Source[] {
   const decoded: unknown = JSON.parse(String(value ?? '[]'));
@@ -63,10 +68,22 @@ const registrationTarget = (kind: LocalPluginInspection['kind'], id: string | un
   id ? `${kind}:${id}` : path;
 const managedSettings = { guidance: 'skills.mounts', cli: 'plugins.sources', service: 'plugins.services', ui: 'workbench.uiPlugins' };
 
+function nativeFailure(entry: NativeRegistration) {
+  const status = displayState(entry);
+  return status === 'damaged' || status === 'runtimeUnavailable' ? 'settings.native.state.' + status : undefined;
+}
+
 /** Inventory reads the existing settings owners and live display registry; saving does not invent runtime state. */
 export interface PluginsView { tab: 'all' | 'enabled' | 'discover'; search: string }
 
-export default function PluginsSection({ active = true, view, setView }: { active?: boolean; view: PluginsView; setView(view: PluginsView): void }) {
+interface PluginProps { active?: boolean; view: PluginsView; setView(view: PluginsView): void }
+
+export default function PluginsSection(props: PluginProps) {
+  const connectionId = useRemoteConnectionId();
+  return <HostPlugins key={connectionId} {...props} />;
+}
+
+function HostPlugins({ active = true, view, setView }: PluginProps) {
   const { tab, search } = view;
   const settings = useSettingsStore((state) => state.effectiveSettings);
   const patch = useSettingsStore((state) => state.patchUserSetting);
@@ -75,7 +92,13 @@ export default function PluginsSection({ active = true, view, setView }: { activ
   const ui = useUiPlugins();
   const [services, setServices] = useState<ServicePluginStatus[]>([]);
   const [serviceError, setServiceError] = useState<string | null>(null);
-  const [catalog, setCatalog] = useState<PluginCatalogItem[]>([]);
+  // The existing Host settings stream publishes a fresh catalog even when
+  // an installed reader changed version without changing its public URI.
+  const published = useLocalAgentStore(state => state.pluginCatalog);
+  const observed = useRef(published);
+  const [catalog, setCatalog] = useState<PluginCatalogItem[]>();
+  const [registrations, setRegistrations] = useState<InstalledPluginIdentity[]>([]);
+  const [registrationError, setRegistrationError] = useState<string | null>(null);
   const [metadata, setMetadata] = useState<Record<string, LocalPluginInspection>>({});
   const [metadataErrors, setMetadataErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null),
@@ -86,7 +109,6 @@ export default function PluginsSection({ active = true, view, setView }: { activ
   const [expanded, setExpandedId] = useState<string | null>(null),
     [choosing, setChoosing] = useState(false);
   const [candidate, setCandidate] = useState<LocalPluginInspection | null>(null);
-  const connectionId = useRemoteConnectionId();
   const [updating, setUpdating] = useState<Item | null>(null);
   const installOrigin = useRef<HTMLElement | null>(null);
   const addButton = useRef<HTMLButtonElement>(null);
@@ -124,8 +146,23 @@ export default function PluginsSection({ active = true, view, setView }: { activ
   useEffect(() => {
     const controller = new AbortController();
     setError(null);
-    void getPluginCatalog(controller.signal)
-      .then((value) => { if (!controller.signal.aborted) setCatalog(value.plugins); })
+    const next = observed.current === published ? getPluginCatalog(controller.signal) : Promise.resolve(published);
+    observed.current = published;
+    void next
+      .then(async value => {
+        if (controller.signal.aborted) return;
+        setCatalog(value.plugins);
+        const hasMounts = value.plugins.some(plugin => !plugin.enabled && plugin.management?.key === 'skills.mounts');
+        const records = hasMounts ? await fetchInstalledMarketplacePlugins(controller.signal)
+          .catch(reason => {
+            if (!controller.signal.aborted) setRegistrationError(errorText(reason));
+            return null;
+          }) : [];
+        if (!controller.signal.aborted) {
+          setRegistrations(records ?? []);
+          if (records) setRegistrationError(null);
+        }
+      })
       .catch((reason) => {
         if (!controller.signal.aborted) setError(errorText(reason));
       });
@@ -135,7 +172,7 @@ export default function PluginsSection({ active = true, view, setView }: { activ
     settings['mcp.servers'],
     settings['plugins.sources'],
     settings['plugins.disabled'],
-    revision,
+    published, revision,
   ]);
   useEffect(() => {
     const controller = new AbortController();
@@ -146,7 +183,7 @@ export default function PluginsSection({ active = true, view, setView }: { activ
       if (!controller.signal.aborted) setServiceError(errorText(reason));
     });
     return () => controller.abort();
-  }, [settings['plugins.services'], revision, connectionId]);
+  }, [settings['plugins.services'], revision]);
   useEffect(() => {
     const controller = new AbortController();
     for (const source of config.ui) {
@@ -170,8 +207,26 @@ export default function PluginsSection({ active = true, view, setView }: { activ
     }
     return () => controller.abort();
   }, [config, revision]);
-  const items: Item[] = catalog
-    .filter((plugin) => plugin.management)
+  const refreshInstallation = async () => {
+    await useSettingsStore.getState().loadUserSettings();
+    const settingsError = useSettingsStore.getState().errorMessage;
+    setRevision(value => value + 1);
+    await useLocalAgentStore.getState().refreshPluginCatalog();
+    const state = useLocalAgentStore.getState();
+    if (state.errorSource === 'pluginCatalog' && state.error) throw new Error(state.error);
+    setCatalog(state.pluginCatalog.plugins);
+    if (settingsError) throw new Error(settingsError);
+  };
+  const native = useManagedNative(refreshInstallation, published);
+  const entries = nativeRegistrations(native.host);
+  const byUri = new Map<string, NativeRegistration>(entries.map(entry => [nativePlugins[entry.registrationId].uri, entry]));
+  const [marketRequest, setMarketRequest] = useState<{ id: NativeId }>();
+  const openMarket = (id: NativeId) => {
+    setMarketRequest({ id });
+    setView({ tab: 'discover', search: '' });
+  };
+  const items: Item[] = (catalog ?? [])
+    .filter(plugin => plugin.management && byUri.get(plugin.uri)?.state !== 'removed')
     .map((plugin) => localizePlugin(plugin, language))
     .map((plugin) => {
       const owner = plugin.management!;
@@ -182,22 +237,40 @@ export default function PluginsSection({ active = true, view, setView }: { activ
       } catch {
         /* The directory reports malformed settings. */
       }
+      // Disabled mounts can lose their display name in the runtime catalog.
+      // A live mount may expose several Skills. Keep their individual names.
+      const mount = !plugin.enabled && owner.key === 'skills.mounts'
+        ? registrations.find(r => r.registrationId === 'guidance:' + owner.id && r.path === owner.path)
+        : undefined;
+      const entry = byUri.get(plugin.uri);
+      const enabled = entry?.enabled ?? plugin.enabled;
       return {
         id: plugin.uri,
-        name: plugin.displayName,
-        description: plugin.shortDescription,
-        enabled: plugin.enabled,
+        name: mount?.name ?? plugin.displayName,
+        description: mount?.description ?? plugin.shortDescription,
+        enabled,
         key: owner.key,
         sourceId: owner.id,
         path: owner.path,
         managementTarget: owner.key === 'skills.mounts' ? registrationTarget('guidance', owner.id, owner.path)
           : owner.key === 'plugins.sources' ? registrationTarget('cli', owner.id, owner.path) : undefined,
-        error: plugin.error ? `${plugin.error.code}: ${plugin.error.message}` : undefined,
-        status: plugin.enabled ? (plugin.available ? t(language, 'settings.plugins.chooseReady') : t(language, 'settings.plugins.unavailable')) : t(language, 'settings.plugins.disabled'),
-        kind: plugin.contributionKind === 'skill' ? 'guidance' : 'tool',
+        native: entry,
+        error: entry?.runtimeError ?? entry?.error ?? (entry?.state === 'bundled' ? entry.bundledError : null)
+          ?? (plugin.error ? `${plugin.error.code}: ${plugin.error.message}` : undefined),
+        status: enabled ? (plugin.available ? t(language, 'settings.plugins.chooseReady') : t(language, 'settings.plugins.unavailable')) : t(language, 'settings.plugins.disabled'),
+        kind: owner.key === 'skills.mounts' || plugin.contributionKind === 'skill' ? 'guidance' : 'tool',
         source,
       };
     });
+  for (const entry of entries) {
+    const { slug, uri } = nativePlugins[entry.registrationId];
+    const failure = nativeFailure(entry);
+    if (!failure || items.some(item => item.id === uri)) continue;
+    items.push({ id: uri, sourceId: uri, kind: 'tool', key: 'plugins.disabled', native: entry,
+      name: t(language, 'plugins.builtin.' + slug + '.name'), description: t(language, 'plugins.builtin.' + slug + '.description'),
+      enabled: entry.enabled, status: t(language, failure),
+      error: entry.runtimeError ?? entry.error ?? entry.bundledError ?? t(language, 'settings.plugins.unavailable') });
+  }
   // A settings event can change or remove the connection while its draft is open.
   if (edit) {
     const index = items.findIndex(item => item.id === edit.item.id);
@@ -257,6 +330,16 @@ export default function PluginsSection({ active = true, view, setView }: { activ
     { id: 'plugin-marketplace', title: t(language, 'settings.plugins.market.discover'), category: 'plugins' },
     ...items.map(item => ({ id: `plugin-${item.id}`, title: item.name, keywords: [item.description, pluginSearchTerms(item.id)].join(' '), category: 'plugins' })),
   ]);
+  const removed = tab !== 'all' ? [] : entries.filter(entry => {
+    const { slug, uri } = nativePlugins[entry.registrationId];
+    return entry.state === 'removed' && [pluginSearchTerms(uri), entry.registrationId,
+      t(language, 'plugins.builtin.' + slug + '.name'), t(language, 'plugins.builtin.' + slug + '.description')]
+      .join(' ').toLowerCase().includes(search.trim().toLowerCase());
+  });
+  // PDF exporters can match the search without providing a reader.
+  const legacyPdfSearch = native.host === null && tab === 'all' && search.trim().toLowerCase() === 'pdf'
+    && !error && catalog && !catalog.some(plugin => plugin.uri === pdfReaderUri || plugin.activationMediaTypes.includes('application/pdf'));
+  const loading = catalog === undefined && !error;
   const shown = items.filter(
     (item) =>
       (tab !== 'enabled' || item.enabled) &&
@@ -274,15 +357,19 @@ export default function PluginsSection({ active = true, view, setView }: { activ
     if (new Set(matches.map(item => item.managementTarget)).size === 1) {
       const item = matches[0]!;
       setExpanded(item.id);
-      document.getElementById('setting-plugin-' + item.id)?.scrollIntoView({ block: 'nearest' });
+      reveal.current = item.id;
     }
     setManageTarget(null);
   }, [tab, manageTarget, items]);
-  const refreshInstallation = async () => {
-    await useSettingsStore.getState().loadUserSettings();
-    setRevision(value => value + 1);
-    void useLocalAgentStore.getState().refreshPluginCatalog();
-  };
+  const reveal = useRef<string | null>(null);
+  useEffect(() => {
+    if (!reveal.current || tab !== 'all') return;
+    const row = document.getElementById('setting-plugin-' + reveal.current);
+    if (!row) return;
+    row.scrollIntoView({ block: 'center' });
+    row.focus({ preventScroll: true });
+    reveal.current = null;
+  }, [tab, expanded, catalog, native.host]);
   const changeConnection = async (expected: Source | null, replacement: Source | null) => {
     const result = await patchMcpServer(expected, replacement);
     if (result.error === 'mcp_server_changed') {
@@ -409,7 +496,7 @@ export default function PluginsSection({ active = true, view, setView }: { activ
           {(['all', 'enabled'] as const).map(key => (
             <Button key={key} aria-pressed={tab === key} onClick={() => setView({ tab: key, search })}>
               {t(language, 'settings.plugins.views.' + key)}{' '}
-              <small>{key === 'all' ? items.length : items.filter(item => item.enabled).length}</small>
+              <small>{catalog === undefined ? '…' : key === 'all' ? items.length : items.filter(item => item.enabled).length}</small>
             </Button>
           ))}
           <Button id="setting-plugin-marketplace" aria-pressed={tab === 'discover'} onClick={() => setView({ tab: 'discover', search })}>
@@ -431,12 +518,21 @@ export default function PluginsSection({ active = true, view, setView }: { activ
             aria-label={t(language, 'settings.plugins.refresh')}
             onClick={() => {
               setRevision((value) => value + 1);
+              if (!native.busy) native.reload();
               ui.refresh?.();
             }}
           />
         </div>}
       </div>
-      <PluginMarketplace active={tab === 'discover'} language={language} onInstalled={() => void refreshInstallation()} onManage={target => {
+      <NativeFeedback manager={native} language={language} />
+      <PluginMarketplace marketRequest={marketRequest} active={tab === 'discover'} language={language}
+        native={native} onInstalled={refreshInstallation} manageNative={id => {
+          const { uri } = nativePlugins[id];
+          setManageTarget(null);
+          setExpanded(uri);
+          reveal.current = uri;
+          setView({ tab: 'all', search: '' });
+        }} onManage={target => {
         setExpanded(null);
         setManageTarget(target);
         setView({ tab: 'all', search: '' });
@@ -447,6 +543,16 @@ export default function PluginsSection({ active = true, view, setView }: { activ
           {error ?? config.error ?? ui.connectionError}
         </p>
       )}
+      {registrationError && <p role="alert" className="settings-error">{registrationError}</p>}
+      {loading && <p role="status">{t(language, 'settings.plugins.loadingInstalled')}</p>}
+      {legacyPdfSearch && <p role="status" className="settings-plugin-empty">{t(language, 'settings.pdf.legacyHost')}</p>}
+      {removed.map(entry => {
+        const { slug, uri } = nativePlugins[entry.registrationId];
+        return <section key={uri} id={'setting-plugin-' + uri} tabIndex={-1}>
+          <strong>{t(language, 'plugins.builtin.' + slug + '.name')}</strong>
+          <NativeManagement language={language} manager={native} entry={entry} openMarket={openMarket} />
+        </section>;
+      })}
       <div className="plugin-manager__list">
         {shown.map((item) => (
           <section id={`setting-plugin-${item.id}`} tabIndex={-1} className="plugin-manager__item" key={item.id}>
@@ -485,8 +591,12 @@ export default function PluginsSection({ active = true, view, setView }: { activ
               <ToggleSwitch
                   aria-label={`${t(language, 'settings.pluginsSection.enable')} ${item.name}`}
                   checked={item.enabled}
-                  disabled={busy}
-                  onChange={(event) => void save(item, event.target.checked)}
+                  disabled={busy || (!!nativeIdFor(item.id) && native.host === undefined) ||
+                    (!!item.native && (native.busy || displayState(item.native) === 'damaged' ||
+                      (!!item.native.runtimeError && !item.enabled)))}
+                  onChange={event => item.native
+                    ? native.review(event.currentTarget, item.native.registrationId, event.target.checked ? 'enable' : 'disable')
+                    : void save(item, event.target.checked)}
               />
               <IconButton icon={expanded === item.id ? 'chevronDown' : 'chevronRight'}
                 className="reader-icon-button"
@@ -495,17 +605,17 @@ export default function PluginsSection({ active = true, view, setView }: { activ
                 onClick={() => setExpanded(expanded === item.id ? null : item.id)}
                />
             </div>
-            {(item.error || itemErrors[item.id]) && (
-              <p role="alert" className="settings-error">
-                {itemErrors[item.id] ?? item.error}
-              </p>
-            )}
+            {(item.error || itemErrors[item.id]) && (item.native
+              ? <PluginFailure language={language} summary={t(language, nativeFailure(item.native) ?? 'settings.plugins.failed')}
+                  detail={itemErrors[item.id] ?? item.error} />
+              : <p role="alert" className="settings-error">{itemErrors[item.id] ?? item.error}</p>)}
             {expanded === item.id && (
               <div className="plugin-manager__detail">
-                <dl>
+                {!(item.native && item.error) && <dl>
                   <dt>{t(language, 'settings.plugins.status')}</dt>
                   <dd>{item.status}</dd>
-                </dl>
+                </dl>}
+                {item.native && <NativeManagement language={language} manager={native} entry={item.native} openMarket={openMarket} />}
                 {item.service && (
                   <div className="plugin-manager__service">
                     {item.service.baseUrl && <dl><dt>{t(language, 'settings.pluginsSection.serviceURL')}</dt><dd><code>{item.service.baseUrl}</code></dd></dl>}
@@ -584,7 +694,8 @@ export default function PluginsSection({ active = true, view, setView }: { activ
         ))}
       </div>
       {serviceError && <p role="alert" className="settings-error">{serviceError}</p>}
-      {!shown.length && !error && (
+      {!shown.length && !removed.length && !legacyPdfSearch && !loading && !error && !registrationError && !serviceError &&
+        !config.error && !ui.connectionError && native.transfer.phase !== 'error' && (
         <p className="settings-plugin-empty">
           {t(language, 'settings.pluginsSection.noMatchingPlugins')}
         </p>

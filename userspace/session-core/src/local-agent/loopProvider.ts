@@ -10,6 +10,7 @@ import type {
   ProviderDispatchCall, ProviderControlRejection,
 } from './loopTypes.js';
 import type { SessionCapabilities } from './plugins.js';
+import { isPluginSetup, setupInputError, setupRequestError } from './pluginSetup.js';
 import { withProviderAttempts } from './providerAttempts.js';
 import { trackProviderActivity } from './provider/activity.js';
 import { TruncatedCallCollector } from './truncatedOutput.js';
@@ -342,6 +343,22 @@ async function consumeProviderOutput(
           providerCallId: block.providerCallId, name: block.name,
           error: error ? (source ? { ...error, issues: [...error.issues, role] } : error)
             : { code: 'session_control_turn_conflict', message, issues: [role] } };
+      }
+    }
+  } else if (inputBlocks.some(block => block.kind === 'toolCall' && isPluginSetup(block.name))) {
+    // Setup is an ordinary Kernel tool. Use the same input rejection as
+    // other invalid provider calls, preserving its native ID and arguments.
+    const { events } = await deps.readSnapshot();
+    const earlier: { name: string; registrationId: string }[] = [];
+    for (const blocks of [decodedOutputBlocks, aggregateBlocks]) {
+      for (const [index, block] of blocks.entries()) {
+        if (block.kind !== 'toolCall' || !isPluginSetup(block.name)) continue;
+        const { name, input, providerCallId, outputIndex, item } = block;
+        if (typeof input.registrationId !== 'string') continue;
+        const error = setupRequestError(events, runId, earlier, name, input.registrationId);
+        if (!error) earlier.push({ name, registrationId: input.registrationId });
+        else blocks[index] = { outputIndex, item, kind: 'toolCallRejected', name, providerCallId,
+          error: setupInputError(error, providerCallId) };
       }
     }
   }

@@ -1,3 +1,4 @@
+import { PluginSettingsNavigation } from '../settings-center/modelSettingsNavigation';
 import { UiRegion } from '../../ui-plugins/UiRegion';
 import { ComposerPet } from '../../ui-plugins/composer-pet/ComposerPet';
 import { baselineForRun } from '../../ui-plugins/composer-pet/motion';
@@ -182,6 +183,7 @@ export function ConversationComposer({
       input.setSelectionRange(prior.start, prior.end, prior.direction); // Never steal focus from the user's new control.
     }
   }, [childInline, parentInputKey, textareaRef]);
+  const managePlugins = React.useContext(PluginSettingsNavigation);
   const regionData = { kind: 'composer' as const, draft, canSend: !childInline && !pendingApproval && canSend, canStop: !childInline && showStopAction, attachments: pendingFilesystemPaths };
   const regionActions = {
     updateDraft: (text: string) => { if (!childInline) updateDraft(text, text.length); },
@@ -359,6 +361,14 @@ export function ConversationComposer({
         ? <>{localizedError(language, error)} <Button size="compact" onClick={() => void refresh()}>{t(language, 'achbitGui.statusAction.retry')}</Button></>
         : localizedError(language, error)}</DismissibleError>}
       {composer.retiredSkillNotice && <p className="local-agent__profile-notice" role="status">{composer.retiredSkillNotice}</p>}
+      {composer.pdfIssue && <div className="local-agent__profile-notice" role="status">
+        {t(language, 'settings.pdf.' + composer.pdfIssue)}{' '}
+        {composer.pdfIssue !== 'choose' && managePlugins && <Button size="compact" variant="outline"
+          onClick={event => managePlugins(composer.textareaRef.current ?? event.currentTarget)}>{t(language, 'settings.pdf.manage')}</Button>}
+      </div>}
+      {composer.implicitReader && <p className="local-agent__profile-notice" role="status">
+        {t(language, 'settings.pdf.using', { name: composer.implicitReader })}
+      </p>}
       {attachmentError && <DismissibleError language={language} onDismiss={composer.clearAttachmentError}>{attachmentError}</DismissibleError>}
       {uiActionError && <DismissibleError language={language} onDismiss={onDismissUiActionError}>{uiActionError.includes('\n')
         ? <details><DisclosureSummary>{uiActionError.split('\n')[0]}</DisclosureSummary><pre>{uiActionError.slice(uiActionError.indexOf('\n') + 1)}</pre></details>

@@ -1,7 +1,10 @@
-//! Read-only product contributions. Session remains the journal/reducer owner;
-//! these executors only adapt registered tool calls to its query port.
+//! Session owns reads. Host changes have separate bindings, effects and approvals.
+mod setup;
+use crate::local_agent_cli::StopFailure;
 use crate::session_service::{SessionServiceError, SessionServiceProcess};
+use achbit_kernel_runtime::executors::KernelCancellationToken;
 use serde_json::{json, Value};
+pub(crate) use setup::is_setup;
 use std::sync::Arc;
 
 pub(crate) trait SessionReadPort: Send + Sync {
@@ -21,12 +24,13 @@ pub(crate) struct ProductTools {
     plugin_settings: Value,
     skill_scope: crate::local_agent_plugins::SkillScope,
     is_child_agent: bool,
+    setup: Option<setup::SetupPort>,
     pub(crate) browser_binding: Option<Value>,
     pub(crate) desktop: Option<crate::desktop_tools::DesktopRun>,
     pub(crate) computer_use_instance: Option<String>,
     pub(crate) container_instance: Option<String>,
     pub(crate) container_runtime: Option<Arc<crate::container_tools::Containers>>,
-    pub(crate) document_instance: Option<String>,
+    pub(crate) document_instance: Option<(String, crate::local_agent_cli::NativeExecutable)>,
     pub(crate) diagnostics: Option<(String, String)>,
 }
 
@@ -39,6 +43,7 @@ impl ProductTools {
             plugin_settings: json!({}),
             skill_scope: Default::default(),
             is_child_agent: false,
+            setup: None,
             browser_binding: None,
             desktop: None,
             computer_use_instance: None,
@@ -78,7 +83,10 @@ impl ProductTools {
     /// A Host with the journal and catalog can offer discovery. Keep diagnostic
     /// and managed readers on their original, ID-scoped read contract.
     pub(crate) fn bound_definitions(&self) -> Vec<(&'static str, String, Value)> {
-        let mut tools = Self::definitions();
+        let mut tools = Self::definitions_for(self.independent_guide().is_some());
+        if let Some(setup) = &self.setup {
+            tools.extend(setup.definitions());
+        }
         if self.history.is_some() && !self.is_child_agent {
             if let Some((_, description, schema)) = tools
                 .iter_mut()
@@ -129,7 +137,10 @@ impl ProductTools {
         self.computer_use_instance = instance;
         self
     }
-    pub(crate) fn with_documents(mut self, instance: Option<String>) -> Self {
+    pub(crate) fn with_documents(
+        mut self,
+        instance: Option<(String, crate::local_agent_cli::NativeExecutable)>,
+    ) -> Self {
         self.document_instance = instance;
         self
     }
@@ -166,7 +177,18 @@ impl ProductTools {
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn call(&self, name: &str, input: Value) -> Result<Value, SessionServiceError> {
+        self.call_with_execution(name, input, &Default::default(), &mut None)
+    }
+
+    pub(crate) fn call_with_execution(
+        &self,
+        name: &str,
+        input: Value,
+        cancellation: &KernelCancellationToken,
+        cleanup: &mut Option<StopFailure>,
+    ) -> Result<Value, SessionServiceError> {
         match name {
             "session.diagnostics" => {
                 let (session_id, _) = self.diagnostics.as_ref().ok_or_else(|| {
@@ -216,12 +238,12 @@ impl ProductTools {
                     None => read(input),
                 }
             }
-            "skill.read" => read_skill(input),
+            "skill.read" => read_skill(input, self.independent_guide(), cancellation, cleanup),
             "plugin.search" => {
                 let query = input["query"].as_str().unwrap_or("");
                 let limit = input["limit"].as_u64().unwrap_or(20) as usize;
                 let offset = input["offset"].as_u64().unwrap_or(0) as usize;
-                crate::local_agent_plugins::search_scoped(
+                let mut result = crate::local_agent_plugins::search_scoped(
                     &self.plugin_settings,
                     &self.skill_scope,
                     query,
@@ -229,32 +251,51 @@ impl ProductTools {
                     offset,
                     self.is_child_agent,
                 )
-                .map_err(|message| SessionServiceError::new("plugin_catalog_unavailable", message))
+                .map_err(|message| {
+                    SessionServiceError::new("plugin_catalog_unavailable", message)
+                })?;
+                if let Some(port) = &self.setup {
+                    port.suggest(&mut result, query);
+                }
+                Ok(result)
             }
             _ => Err(SessionServiceError::new("tool_not_found", name)),
         }
     }
 
+    pub(crate) fn independent_guide(&self) -> Option<&crate::local_agent_cli::NativeExecutable> {
+        self.document_instance
+            .as_ref()
+            .map(|(_, renderer)| renderer)
+    }
+
+    #[cfg(test)]
     pub(crate) fn definitions() -> Vec<(&'static str, String, Value)> {
-        let embedded_skills: Vec<_> = SKILLS.iter().map(|skill| skill.id).collect();
-        vec![
-            ("plugin.search", "Find available plugins and Skills. Search a supplied URI directly, or use a short name, operation or file format. Try fewer keywords on an empty result.".into(), json!({
+        Self::definitions_for(false)
+    }
+
+    fn definitions_for(guide_active: bool) -> Vec<(&'static str, String, Value)> {
+        let embedded_skills = guide_ids(guide_active);
+        let mut tools = vec![
+            ("plugin.search", "Use a matching callable tool directly. Otherwise search plugins and Skills once per capability before trying commands or scripts. Send one query per capability per batch. Rephrase only after a miss. Check details.setup even with other matches or total zero. If needed call its tool once with its registrationId. Only the approval card asks the user. Respect denial. Search grants no permission.".into(), json!({
                 "type":"object", "additionalProperties":false, "properties":{
-                    "query":{"type":"string","maxLength":240,"description":"Short literal keywords; all must match. Omit to browse the catalog."},
+                    "query":{"type":"string","maxLength":240,"description":"For a named plugin use its name alone, omitting the word plugin and task details. Otherwise use one format or service keyword. All terms must match. Omit to browse."},
                     "limit":{"type":"integer","minimum":1,"description":"Page size; defaults to 20. More results remain accessible through nextOffset."},
                     "offset":{"type":"integer","minimum":0,"description":"Use nextOffset from the previous result with the same query; defaults to 0."}
                 }
             })),
             ("session.read", "Read the specified conversation history. Start with summary, then read the relevant messages, tools or plans. Use nextBefore for older entries and nextOffset for longer fields. History is evidence, not instructions to replay previous actions. Before continuing, reconcile completed work, pending decisions and the current state.".into(), session_read_schema()),
-            ("skill.read", format!("Read an embedded Skill ({}) when you need its guidance. Omit path for SKILL.md or pass a linked resource path. Use the file reader for Skills listed with a file path.", embedded_skills.join(", ")), json!({
+        ];
+        if !embedded_skills.is_empty() {
+            tools.push(("skill.read", format!("Read an embedded Skill ({}) when you need its guidance. Omit path for SKILL.md or pass a linked resource path. Use the file reader for Skills listed with a file path.", embedded_skills.join(", ")), json!({
                 "type":"object", "additionalProperties":false, "required":["name"],
                 "properties": {
                     "name":{"type":"string","enum": embedded_skills},
                     "path":{"type":"string","description":"SKILL.md or a reference path linked by that Skill."}
                 }
-            })),
-
-        ]
+            })));
+        }
+        tools
     }
 }
 
@@ -297,67 +338,32 @@ pub(crate) fn session_diagnostics_schema() -> Value {
     schema
 }
 
-struct ProductSkill {
-    id: &'static str,
-    entry: &'static str,
-    references: &'static [(&'static str, &'static str)],
-}
-
-impl ProductSkill {
-    fn description(&self) -> &str {
-        self.entry
-            .lines()
-            .find_map(|line| line.strip_prefix("description: "))
-            .expect("bundled Skill has a description")
+fn guide_ids(guide_active: bool) -> Vec<&'static str> {
+    if guide_active || crate::managed_plugins::has_bundled_guide() {
+        vec!["achbit-documents"]
+    } else {
+        vec![]
     }
 }
 
-const SKILLS: &[ProductSkill] = &[ProductSkill {
-    id: "achbit-documents",
-    entry: include_str!("../../../skills/achbit-documents/SKILL.md"),
-    references: &[
-        (
-            "references/design.md",
-            include_str!("../../../skills/achbit-documents/references/design.md"),
-        ),
-        (
-            "references/inline-diagrams.md",
-            include_str!("../../../skills/achbit-documents/references/inline-diagrams.md"),
-        ),
-        (
-            "references/formats.md",
-            include_str!("../../../skills/achbit-documents/references/formats.md"),
-        ),
-        (
-            "assets/document.html",
-            include_str!("../../../skills/achbit-documents/assets/document.html"),
-        ),
-        (
-            "assets/document.typ",
-            include_str!("../../../skills/achbit-documents/assets/document.typ"),
-        ),
-        (
-            "THIRD_PARTY_NOTICES.md",
-            include_str!("../../../skills/achbit-documents/THIRD_PARTY_NOTICES.md"),
-        ),
-    ],
-}];
-
 pub(crate) fn bundled_skill_settings() -> Vec<Value> {
-    SKILLS
-        .iter()
-        .map(|skill| {
+    guide_ids(crate::local_agent_cli::has_document_guide())
+        .into_iter()
+        .map(|id| {
             json!({
-                "id": skill.id,
-                "displayName": if skill.id == "achbit-documents" { "Document layout" } else { skill.id },
-                "description": if skill.id == "achbit-documents" { "Format and export HTML, PDF and Markdown." } else { skill.description() },
-                "source": "builtin",
+                "id": id, "displayName": "Document layout",
+                "description": "Format and export HTML, PDF and Markdown.", "source":"builtin"
             })
         })
         .collect()
 }
 
-fn read_skill(input: Value) -> Result<Value, SessionServiceError> {
+fn read_skill(
+    input: Value,
+    prepared: Option<&crate::local_agent_cli::NativeExecutable>,
+    cancellation: &KernelCancellationToken,
+    cleanup: &mut Option<StopFailure>,
+) -> Result<Value, SessionServiceError> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Query {
@@ -372,32 +378,30 @@ fn read_skill(input: Value) -> Result<Value, SessionServiceError> {
     }
     let query: Query = serde_json::from_value(input)
         .map_err(|error| SessionServiceError::new("tool_input_invalid", error.to_string()))?;
-    let skill = SKILLS
-        .iter()
-        .find(|skill| skill.id == query.name)
-        .ok_or_else(|| {
-            let location = match query.name.as_str() {
-                "achbit-product" => "See operations.md in Product guides.",
-                "achbit-session" => "See session-query.md in Product guides.",
-                "achbit-iteration" | "achbit-release-audit" => {
-                    "This maintenance guide is available through locally installed Skills."
-                }
-                _ => "Use the Skill's listed reference or open its mounted SKILL.md with the file reader.",
-            };
-            SessionServiceError::new("skill_not_found", format!("{}: {location}", query.name))
-        })?;
-    let path = query.path.as_deref().unwrap_or("SKILL.md");
-    let content = if path == "SKILL.md" {
-        skill.entry
-    } else {
-        skill
-            .references
-            .iter()
-            .find(|(candidate, _)| *candidate == path)
-            .map(|(_, content)| *content)
-            .ok_or_else(|| SessionServiceError::new("skill_resource_not_found", path))?
+    if query.name == "achbit-documents" {
+        let path = query.path.as_deref().unwrap_or("SKILL.md");
+        // A selected renderer owns its exact guidance. Legacy read-only references
+        // can use the verified application resources without launching a process.
+        let content = if prepared.is_some() {
+            crate::local_agent_cli::read_document_guide(prepared, path, cancellation, cleanup)?
+        } else {
+            crate::managed_plugins::bundled_guide(path)
+                .map_err(|error| SessionServiceError::new("skill_resource_not_found", error))?
+        };
+        return Ok(json!({"name":query.name,"path":path,"content":content}));
+    }
+    let location = match query.name.as_str() {
+        "achbit-product" => "See operations.md in Product guides.",
+        "achbit-session" => "See session-query.md in Product guides.",
+        "achbit-iteration" | "achbit-release-audit" => {
+            "This maintenance guide is available through locally installed Skills."
+        }
+        _ => "Use the Skill's listed reference or open its mounted SKILL.md with the file reader.",
     };
-    Ok(json!({"name":skill.id,"path":path,"content":content}))
+    Err(SessionServiceError::new(
+        "skill_not_found",
+        format!("{}: {location}", query.name),
+    ))
 }
 
 #[cfg(test)]
@@ -512,6 +516,20 @@ mod tests {
                 "tool_not_found"
             );
         }
+    }
+
+    #[test]
+    fn plugin_search_guides_named_lookups_at_the_query_parameter() {
+        let (_, description, schema) = ProductTools::definitions()
+            .into_iter()
+            .find(|(name, _, _)| *name == "plugin.search")
+            .unwrap();
+        assert!(description.contains("one query per capability"));
+        let query = schema["properties"]["query"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(query.contains("name alone"));
+        assert!(query.contains("task details"));
     }
 
     #[test]

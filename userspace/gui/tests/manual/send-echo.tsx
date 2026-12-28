@@ -302,6 +302,7 @@ window.fetch = async (input, init) => {
     controller.enqueue(new TextEncoder().encode('event: ready\ndata: {}\n\n'));
     init?.signal?.addEventListener('abort', () => controller.close(), { once: true });
   } }), { headers: { 'Content-Type': 'text/event-stream' } });
+  if (path.endsWith('/host/plugins/v2/status') || path.endsWith('/host/plugins/v2/market/catalog')) return new Response(null, { status: 404 });
   if (path.endsWith('/plugins')) return ok({ revision: 'fixture', plugins: [] });
   if (path.endsWith('/llm/profiles')) return ok({ profiles: [profile], connections: [], defaultProfileId: profile.id });
   if (path.endsWith('/llm/usage')) return ok({ query: JSON.parse(String(init?.body)), coverageFrom: 0, currency: 'USD',

@@ -1,6 +1,10 @@
 import sources from '../../../protocol/src/pluginMarketplaceSources.json';
 import { getHostConnectionHeaders, getKernelApiBase } from './hostTarget';
 import { requestPluginInstallation } from '../ui-plugins/source';
+import { isRecord as objectRecord } from './local-agent/shape';
+import { decodeNativeReleases, nativePlugins, readHostMarketCatalog, type NativeId, type NativeRelease } from './managedNative';
+
+export { objectRecord };
 
 export const PLUGIN_MARKETPLACE_REPOSITORY_URL = sources.repositoryUrl;
 export const PLUGIN_MARKETPLACE_INDEX_URL = sources.indexUrl;
@@ -13,7 +17,41 @@ export interface PluginMarketplaceVerification {
   evidenceUrl?: string;
 }
 
+export interface MarketplaceTag {
+  id: string;
+  name: string;
+  nameZhCN: string;
+}
+
+function validateTagIds(ids: readonly string[]): void {
+  if (ids.length > 12 || new Set(ids).size !== ids.length
+    || ids.some(id => typeof id !== 'string' || id.length > 32 || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u.test(id))) {
+    throw new Error('Invalid or duplicate plugin directory tag ID.');
+  }
+}
+
+function directoryTags(value: unknown, vocabulary: Map<string, MarketplaceTag>): MarketplaceTag[] {
+  if (!Array.isArray(value) || value.length > 12) throw new Error('Invalid plugin directory tags.');
+  const validTitle = (s: unknown): s is string => typeof s === 'string' && !!s && [...s].length <= 64
+    && !/^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(s);
+  const tags = value.map(item => {
+    if (!objectRecord(item) || Object.keys(item).length !== 3 || typeof item.id !== 'string'
+      || !validTitle(item.name) || !validTitle(item.nameZhCN)) throw new Error('Invalid plugin directory tag.');
+    const { id, name, nameZhCN } = item;
+    const previous = vocabulary.get(id);
+    if (previous && (previous.name !== name || previous.nameZhCN !== nameZhCN)) {
+      throw new Error('Conflicting plugin directory tag titles.');
+    }
+    const tag = previous ?? { id, name, nameZhCN };
+    vocabulary.set(id, tag);
+    return tag;
+  });
+  validateTagIds(tags.map(tag => tag.id));
+  return tags;
+}
+
 export interface PluginMarketplaceEntry {
+  tags?: MarketplaceTag[];
   id: string;
   name: string;
   description: string;
@@ -32,8 +70,22 @@ export interface PluginMarketplaceEntry {
   verification?: PluginMarketplaceVerification;
 }
 
-export function objectRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+export interface NativeMarketplaceEntry {
+  registrationId: NativeId;
+  id: string;
+  name: string;
+  description: string;
+  descriptionZhCN?: string;
+  kind: 'cli';
+  tags: MarketplaceTag[];
+  versions: NativeRelease[];
+}
+
+export interface DesktopMarketplace {
+  target: string;
+  revision: string;
+  entries: PluginMarketplaceEntry[];
+  native: NativeMarketplaceEntry[];
 }
 
 function requiredText(value: unknown, field: string): string {
@@ -91,7 +143,7 @@ function isPluginKind(value: unknown): value is PluginMarketplaceEntry['kind'] {
   return value === 'ui' || value === 'cli' || value === 'service' || value === 'guidance';
 }
 
-function entry(value: unknown): PluginMarketplaceEntry {
+function entry(value: unknown, vocabulary: Map<string, MarketplaceTag>): PluginMarketplaceEntry {
   if (!objectRecord(value)) throw new Error('Invalid plugin directory entry.');
   const { kind, licenseKind } = value;
   if (!isPluginKind(kind)) throw new Error('Unknown plugin kind.');
@@ -109,6 +161,7 @@ function entry(value: unknown): PluginMarketplaceEntry {
     id: requiredText(value.id, 'id'), name: requiredText(value.name, 'name'),
     description: requiredText(value.description, 'description'), kind, author: requiredText(value.author, 'author'), version,
     ...(value.descriptionZhCN !== undefined && { descriptionZhCN: requiredText(value.descriptionZhCN, 'descriptionZhCN') }),
+    ...(value.tags !== undefined && { tags: directoryTags(value.tags, vocabulary) }),
     ...(install && { install }),
     sourceCommit, sourceUrl: sourceUrl.href,
     ...(value.repositoryUrl !== undefined && { repositoryUrl: httpsUrl(value.repositoryUrl, 'repositoryUrl').href }),
@@ -118,13 +171,51 @@ function entry(value: unknown): PluginMarketplaceEntry {
   };
 }
 
-export function decodePluginMarketplace(value: unknown): PluginMarketplaceEntry[] {
+export function decodePluginMarketplace(value: unknown, tags: readonly string[] = []): PluginMarketplaceEntry[] {
   if (!objectRecord(value) || value.schemaVersion !== 1 || !Array.isArray(value.plugins)) {
     throw new Error('Unsupported plugin directory format.');
   }
-  const plugins = value.plugins.map(entry);
+  validateTagIds(tags);
+  const vocabulary = new Map<string, MarketplaceTag>();
+  const plugins = value.plugins.map(item => entry(item, vocabulary));
   if (new Set(plugins.map(plugin => plugin.id)).size !== plugins.length) throw new Error('Duplicate plugin directory ID.');
-  return plugins;
+  return tags.length ? plugins.filter(item => tags.every(id => item.tags?.some(tag => tag.id === id))) : plugins;
+}
+
+// Only a missing route permits the legacy public directory + native market.
+// A current Host owns source selection and reports signing failures itself.
+export async function fetchDesktopMarketplace(signal: AbortSignal): Promise<DesktopMarketplace | null> {
+  const data = await readHostMarketCatalog(signal);
+  signal.throwIfAborted();
+  if (data === undefined) return null;
+  if (!objectRecord(data) || !Array.isArray(data.entries) || !Array.isArray(data.native)) {
+    throw new Error('Invalid Host marketplace catalog.');
+  }
+  const target = requiredText(data.target, 'target');
+  const revision = requiredText(data.revision, 'revision');
+  const vocabulary = new Map<string, MarketplaceTag>();
+  const entries = data.entries.map(item => entry(item, vocabulary));
+  const ids = new Set(entries.map(item => item.id));
+  if (ids.size !== entries.length) throw new Error('Duplicate plugin directory ID.');
+  const native: NativeMarketplaceEntry[] = [];
+  for (const item of data.native) {
+    if (!revision.startsWith('v2:') || !objectRecord(item) || item.kind !== 'cli'
+      || typeof item.id !== 'string' || !item.id || ids.has(item.id)
+      || typeof item.registrationId !== 'string' || item.registrationId !== 'native:' + item.id) {
+      throw new Error('Invalid native marketplace registration.');
+    }
+    ids.add(item.id);
+    // A newer Host may support registrations for which this GUI has no permission copy.
+    if (!Object.hasOwn(nativePlugins, item.registrationId)) continue;
+    native.push({
+      registrationId: item.registrationId as NativeId, id: item.id, kind: 'cli',
+      name: requiredText(item.name, 'name'), description: requiredText(item.description, 'description'),
+      ...(item.descriptionZhCN !== undefined && { descriptionZhCN: requiredText(item.descriptionZhCN, 'descriptionZhCN') }),
+      tags: item.tags === undefined ? [] : directoryTags(item.tags, vocabulary),
+      versions: decodeNativeReleases(item),
+    });
+  }
+  return { target, revision, entries, native };
 }
 
 const REQUEST_TIMEOUT_MS = 6_000;
@@ -177,7 +268,7 @@ export async function readDirectory(url: string, signal?: AbortSignal, headers?:
   }
 }
 
-export async function fetchPluginMarketplace(signal?: AbortSignal): Promise<PluginMarketplaceEntry[]> {
+export async function fetchPluginMarketplace(signal?: AbortSignal, tags: readonly string[] = []): Promise<PluginMarketplaceEntry[]> {
   let raw: string;
   try {
     raw = await readDirectory(PLUGIN_MARKETPLACE_INDEX_URL, signal);
@@ -185,13 +276,13 @@ export async function fetchPluginMarketplace(signal?: AbortSignal): Promise<Plug
     if (signal?.aborted || primaryError instanceof DirectoryHttpError) throw primaryError;
     try {
       const mirror = await readDirectory(sources.contentsUrl, signal, { Accept: 'application/vnd.github.raw+json' });
-      return decodePluginMarketplace(JSON.parse(mirror));
+      return decodePluginMarketplace(JSON.parse(mirror), tags);
     } catch (secondaryError) {
       if (signal?.aborted) throw secondaryError;
       throw new Error(`raw.githubusercontent.com: ${String(primaryError)} · api.github.com: ${String(secondaryError)}`);
     }
   }
-  return decodePluginMarketplace(JSON.parse(raw));
+  return decodePluginMarketplace(JSON.parse(raw), tags);
 }
 
 export interface InstalledPluginIdentity {
@@ -199,6 +290,15 @@ export interface InstalledPluginIdentity {
   kind: PluginMarketplaceEntry['kind'];
   path: string;
   registrationId?: string;
+  name?: string;
+  description?: string;
+  marketplace?: { id: string; version: string; sha256: string };
+}
+
+export function matchesMarketplaceReceipt(item: InstalledPluginIdentity, entry: PluginMarketplaceEntry): boolean {
+  return !!entry.install && item.kind === entry.kind && item.id === entry.install.manifestId
+    && item.marketplace?.id === entry.id && item.marketplace.version === entry.version
+    && item.marketplace.sha256 === entry.install.sha256;
 }
 
 export interface LocalPluginInstallation {
@@ -213,8 +313,18 @@ function installedIdentity(value: unknown): InstalledPluginIdentity {
     || !isPluginKind(value.kind)) {
     throw new Error('Invalid installed plugin identity.');
   }
+  const receipt = value.marketplace;
+  if (receipt !== undefined && (!objectRecord(receipt) || typeof receipt.id !== 'string' || !receipt.id
+    || typeof receipt.version !== 'string' || !receipt.version
+    || typeof receipt.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(receipt.sha256))) {
+    throw new Error('Invalid plugin marketplace receipt.');
+  }
   return { id: value.id, kind: value.kind, path: value.path,
-    ...(value.registrationId !== undefined && {registrationId:value.registrationId}) };
+    ...(receipt && { marketplace: { id: receipt.id as string, version: receipt.version as string, sha256: receipt.sha256 as string } }),
+    ...(value.registrationId !== undefined && {registrationId:value.registrationId}),
+    ...(typeof value.name === 'string' && value.name && { name: value.name }),
+    ...(typeof value.description === 'string' && value.description && { description: value.description }),
+  };
 }
 
 export async function installMarketplacePlugin(entry: PluginMarketplaceEntry): Promise<LocalPluginInstallation> {

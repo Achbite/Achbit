@@ -6,6 +6,7 @@ use achbit_kernel_abi::{
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs::{File, OpenOptions};
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -184,6 +185,7 @@ impl KernelBootstrap {
             .api
             .map(KernelClientConfig::new)
             .unwrap_or_else(KernelClientConfig::from_env);
+        let private_port = implicit_endpoint && auto_start && shared_connection.is_none();
         if let Some(connection) = shared_connection {
             config.base_url = connection.identity.address.clone();
             if !config.has_host_shell_token() {
@@ -194,30 +196,18 @@ impl KernelBootstrap {
             return Err(KernelClientError::Bootstrap(
                 "No running Host in the selected data directory".into(),
             ));
-        } else if implicit_endpoint && auto_start {
-            // A different config root may already use the conventional port.
-            // New shared Hosts receive a private port; other shells discover it.
-            let host = std::env::var("ACHBIT_HOST").unwrap_or_else(|_| "127.0.0.1".into());
-            let listener = std::net::TcpListener::bind((host.as_str(), 0))
-                .map_err(|error| KernelClientError::Bootstrap(error.to_string()))?;
-            let address = listener
-                .local_addr()
-                .map_err(|error| KernelClientError::Bootstrap(error.to_string()))?;
-            config.base_url = format!("http://{address}");
         }
         if let Some(token) = options.host_shell_token {
             config.host_shell_token = Some(token);
         }
         config.validate_host_shell_token()?;
-        if !is_local_kernel_url(&config.base_url) {
-            if !config.has_host_shell_token() {
-                return Err(KernelClientError::HostConnectionTokenMissing);
-            }
-            return Err(KernelClientError::DaemonUnavailable {
-                base_url: config.base_url.clone(),
-                reason: "Host connection is restricted to a local Kernel URL".to_string(),
-            });
+        let mut address = kernel_address(&config.base_url)?;
+        if private_port {
+            // Only bind after validating the numeric loopback address. A new
+            // shared Host never reuses a listener at its selected endpoint.
+            address = private_address(address.ip(), None)?;
         }
+        config.base_url = format!("http://{address}");
         if options.for_shutdown {
             let mut client = HttpKernelClient::new(config.clone())?;
             let remaining = || {
@@ -252,6 +242,9 @@ impl KernelBootstrap {
                 deadline,
             );
         }
+        if private_port {
+            return Self::start_owned(config, address, true, options.persistent, deadline);
+        }
         if let Some(client) = probe_existing_kernel(&config, deadline).await? {
             return Self::attached(
                 client,
@@ -272,13 +265,7 @@ impl KernelBootstrap {
             });
         }
 
-        let (host, port) = parse_kernel_host_port(&config.base_url).ok_or_else(|| {
-            KernelClientError::Bootstrap(format!(
-                "cannot resolve local host/port from {}",
-                config.base_url
-            ))
-        })?;
-        let Some(_start_lock) = acquire_kernel_start_lock(&host, &port)? else {
+        let Some(_start_lock) = acquire_kernel_start_lock(address)? else {
             if !config.has_host_shell_token() {
                 return Err(KernelClientError::HostConnectionTokenMissing);
             }
@@ -311,42 +298,108 @@ impl KernelBootstrap {
                 deadline,
             );
         }
+        Self::start_owned(config, address, false, options.persistent, deadline)
+    }
+
+    fn start_owned(
+        mut config: KernelClientConfig,
+        mut address: SocketAddr,
+        private_port: bool,
+        persistent: bool,
+        deadline: Instant,
+    ) -> KernelClientResult<Self> {
         let kernel_bin = find_kernel_binary()?.ok_or_else(|| {
             KernelClientError::Bootstrap(
                 "cannot find achbit-kernel or achbit-kernel-daemon; set ACHBIT_KERNEL_BIN"
                     .to_string(),
             )
         })?;
-        let owned_token = generate_local_token(HOST_SHELL_TOKEN_PREFIX)?;
-        let owned_instance_id = generate_local_token(HOST_INSTANCE_ID_PREFIX)?;
-        let (mut command, log_path) =
-            kernel_command(&kernel_bin, &host, &port, &owned_token, &owned_instance_id)?;
-        let owned_config = config.with_host_shell_token(owned_token.clone());
-        let client = HttpKernelClient::new(owned_config.clone())?;
-        let (process, _) = startup::start_owned_ready(&mut command, deadline, |process, probe_deadline| {
-            let target = owned_kernel_startup_target(&host, port.parse().expect("validated port"), &owned_instance_id, process.child.id());
-            let identity = startup_kernel_identity(&target, probe_deadline)?;
-            let request = format!("GET /api/health HTTP/1.1\r\nHost: {host}:{port}\r\n{HOST_SHELL_TOKEN_HEADER}: {owned_token}\r\nConnection: close\r\n\r\n");
-            let value = achbit_host_connection::loopback_http::request_loopback_json_until(&host, &port, &request, probe_deadline)?;
-            let health = decode_health(value).map_err(std::io::Error::other)?;
-            if !health.ok { return Err(std::io::Error::other("Kernel health endpoint reported an unhealthy state")); }
-            Ok(identity)
-        }).map_err(|error| KernelClientError::Bootstrap(format!("{error}; log: {}", log_path.display())))?;
-        #[cfg(windows)]
-        if let Err(error) = process.job.release_on_close() {
-            let mut process = process;
-            let cleanup = terminate_owned_process_tree_until(&mut process, deadline).err();
-            return Err(KernelClientError::Bootstrap(format!(
-                "{error}; cleanup: {cleanup:?}"
-            )));
+        let mut conflict = None;
+        loop {
+            let host = address.ip().to_string();
+            let port = address.port().to_string();
+            // Fixed endpoints have already passed admission in connect().
+            let _private_lock = if private_port {
+                Some(acquire_kernel_start_lock(address)?.ok_or_else(|| {
+                    KernelClientError::Bootstrap(format!("Host port {port} is already reserved"))
+                })?)
+            } else {
+                None
+            };
+            let owned_token = generate_local_token(HOST_SHELL_TOKEN_PREFIX)?;
+            let owned_instance_id = generate_local_token(HOST_INSTANCE_ID_PREFIX)?;
+            let (mut command, log_path) =
+                kernel_command(&kernel_bin, &host, &port, &owned_token, &owned_instance_id)?;
+            let owned_config = config.clone().with_host_shell_token(owned_token.clone());
+            let client = HttpKernelClient::new(owned_config.clone())?;
+            let started = startup::start_owned_ready(
+                &mut command,
+                deadline,
+                |process, probe_deadline| {
+                    let target = OwnedKernelStartupTarget {
+                        address,
+                        expected_instance_id: owned_instance_id.clone(),
+                        expected_pid: process.child.id(),
+                    };
+                    let identity = startup_kernel_identity(&target, probe_deadline)?;
+                    let request = format!("GET /api/health HTTP/1.1\r\nHost: {address}\r\n{HOST_SHELL_TOKEN_HEADER}: {owned_token}\r\nConnection: close\r\n\r\n");
+                    let value = achbit_host_connection::loopback_http::request_loopback_json_until(
+                        &host,
+                        &port,
+                        &request,
+                        probe_deadline,
+                    )?;
+                    let health = decode_health(value).map_err(std::io::Error::other)?;
+                    if !health.ok {
+                        return Err(std::io::Error::other(
+                            "Kernel health endpoint reported an unhealthy state",
+                        ));
+                    }
+                    Ok(identity)
+                },
+            );
+            let process = match started {
+                Ok((process, _)) => process,
+                Err(error)
+                    if private_port
+                        && conflict.is_none()
+                        && startup::owned_bind_conflict(&error)
+                        && startup::remaining(deadline).is_ok() =>
+                {
+                    // The child and its tree are gone. Only one fresh private
+                    // address is allowed, under the original startup deadline.
+                    conflict = Some(format!("{}: {error}", config.base_url));
+                    address = private_address(address.ip(), Some(address.port()))?;
+                    config.base_url = format!("http://{address}");
+                    continue;
+                }
+                Err(error) => {
+                    let reason = match conflict {
+                        Some(first) => format!("{first}; replacement failed: {error}"),
+                        None => error.to_string(),
+                    };
+                    return Err(KernelClientError::Bootstrap(format!(
+                        "{reason}; log: {}",
+                        log_path.display()
+                    )));
+                }
+            };
+            #[cfg(windows)]
+            if let Err(error) = process.job.release_on_close() {
+                let mut process = process;
+                let cleanup = terminate_owned_process_tree_until(&mut process, deadline).err();
+                return Err(KernelClientError::Bootstrap(format!(
+                    "{error}; cleanup: {cleanup:?}"
+                )));
+            }
+            return Self::attached(
+                client,
+                KernelBootstrapGuard::owned(process),
+                &owned_config,
+                persistent,
+                deadline,
+            );
         }
-        Self::attached(
-            client,
-            KernelBootstrapGuard::owned(process),
-            &owned_config,
-            options.persistent,
-            deadline,
-        )
     }
 
     pub fn client(&self) -> &HttpKernelClient {
@@ -378,8 +431,7 @@ impl Drop for KernelBootstrapGuard {
 }
 
 struct OwnedKernelStartupTarget {
-    host: String,
-    port: u16,
+    address: SocketAddr,
     expected_instance_id: String,
     expected_pid: u32,
 }
@@ -460,10 +512,26 @@ fn generate_local_token(prefix: &str) -> KernelClientResult<String> {
     Ok(encoded)
 }
 
+fn private_address(host: IpAddr, previous: Option<u16>) -> KernelClientResult<SocketAddr> {
+    let select = || std::net::TcpListener::bind((host, 0));
+    let address = select()
+        .and_then(|listener| {
+            let address = listener.local_addr()?;
+            if previous == Some(address.port()) {
+                // Keep the duplicate reservation alive while the OS selects a distinct port.
+                select()?.local_addr()
+            } else {
+                Ok(address)
+            }
+        })
+        .map_err(|error| KernelClientError::Bootstrap(error.to_string()))?;
+    Ok(address)
+}
+
 fn probe_kernel_tcp(base_url: &str, deadline: Instant) -> KernelClientResult<bool> {
-    let (host, port) = parse_kernel_host_port(base_url).ok_or_else(|| {
-        KernelClientError::Bootstrap(format!("Cannot resolve Host address from {base_url}"))
-    })?;
+    let address = kernel_address(base_url)?;
+    let host = address.ip().to_string();
+    let port = address.port().to_string();
     let timeout = startup::remaining(deadline)
         .map_err(|error| KernelClientError::Bootstrap(error.to_string()))?
         .min(Duration::from_millis(180));
@@ -481,51 +549,36 @@ fn probe_kernel_tcp(base_url: &str, deadline: Instant) -> KernelClientResult<boo
     }
 }
 
-fn parse_kernel_host_port(base_url: &str) -> Option<(String, String)> {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    let (scheme, rest) = trimmed.split_once("://")?;
-    let target = rest.split('/').next()?.split('@').next_back()?;
-    if target.is_empty() {
-        return None;
+fn kernel_address(base_url: &str) -> KernelClientResult<SocketAddr> {
+    // HostClientLease speaks plain HTTP to one authority. Treat userinfo,
+    // paths and malformed bracket suffixes as invalid, never as local aliases.
+    let invalid = || KernelClientError::Bootstrap("Expected a local HTTP Host address".into());
+    let authority = base_url.strip_prefix("http://").ok_or_else(invalid)?;
+    if authority.contains(['@', '/', '?', '#', '\\']) {
+        return Err(invalid());
     }
-    if let Some(after_bracket) = target.strip_prefix('[') {
-        let (host, tail) = after_bracket.split_once(']')?;
-        let port = tail
-            .strip_prefix(':')
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| default_port_for_scheme(scheme).to_string());
-        return Some((host.to_string(), port));
-    }
-    let (host, port) = target
-        .rsplit_once(':')
-        .map(|(host, port)| (host.to_string(), port.to_string()))
-        .unwrap_or_else(|| {
-            (
-                target.to_string(),
-                default_port_for_scheme(scheme).to_string(),
-            )
-        });
-    Some((host, port))
-}
-
-fn default_port_for_scheme(scheme: &str) -> &'static str {
-    if scheme.eq_ignore_ascii_case("https") {
-        "443"
+    let (host, port) = if authority.starts_with('[') {
+        let (host, tail) = authority.split_at(authority.find(']').ok_or_else(invalid)? + 1);
+        let port = if tail.is_empty() {
+            "80"
+        } else {
+            tail.strip_prefix(':').ok_or_else(invalid)?
+        };
+        (host, port)
     } else {
-        "80"
-    }
-}
-
-fn is_local_kernel_url(base_url: &str) -> bool {
-    let Some((host, _)) = parse_kernel_host_port(base_url) else {
-        return false;
+        authority.split_once(':').unwrap_or((authority, "80"))
     };
-    matches!(
-        host.trim_matches(|ch| ch == '[' || ch == ']')
-            .to_ascii_lowercase()
-            .as_str(),
-        "localhost" | "127.0.0.1" | "::1" | "0.0.0.0"
-    )
+    let ip = achbit_host_connection::loopback_http::parse_loopback_host(host)
+        .map_err(|error| KernelClientError::Bootstrap(error.to_string()))?;
+    if !matches!(
+        ip,
+        IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) | IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+    ) {
+        return Err(invalid());
+    }
+    let port = achbit_host_connection::loopback_http::parse_port(port)
+        .map_err(|error| KernelClientError::Bootstrap(error.to_string()))?;
+    Ok(SocketAddr::new(ip, port))
 }
 
 fn find_kernel_binary() -> KernelClientResult<Option<PathBuf>> {
@@ -590,32 +643,18 @@ fn kernel_command(
     Ok((command, log_path))
 }
 
-fn owned_kernel_startup_target(
-    host: &str,
-    port: u16,
-    host_instance_id: &str,
-    pid: u32,
-) -> OwnedKernelStartupTarget {
-    OwnedKernelStartupTarget {
-        host: host.to_string(),
-        port,
-        expected_instance_id: host_instance_id.to_string(),
-        expected_pid: pid,
-    }
-}
-
 fn startup_kernel_identity(
     target: &OwnedKernelStartupTarget,
     deadline: Instant,
 ) -> std::io::Result<HostProcessIdentity> {
     let request = format!(
-        "GET /api/host/identity HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n",
-        target.host, target.port
+        "GET /api/host/identity HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        target.address
     );
     let envelope: HostApiEnvelope<HostProcessIdentity> =
         achbit_host_connection::loopback_http::request_loopback_json_until(
-            &target.host,
-            &target.port.to_string(),
+            &target.address.ip().to_string(),
+            &target.address.port().to_string(),
             &request,
             deadline,
         )?;
@@ -628,9 +667,7 @@ fn startup_kernel_identity(
     if identity.service != KERNEL_DAEMON_SERVICE
         || identity.instance_id != target.expected_instance_id
         || identity.pid != target.expected_pid
-        || !is_local_kernel_url(&identity.address)
-        || parse_kernel_host_port(&identity.address).and_then(|(_, port)| port.parse::<u16>().ok())
-            != Some(target.port)
+        || identity.address != format!("http://{}", target.address)
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -641,14 +678,17 @@ fn startup_kernel_identity(
 }
 
 fn acquire_kernel_start_lock(
-    host: &str,
-    port: &str,
+    address: SocketAddr,
 ) -> KernelClientResult<Option<achbit_host_connection::HostStartGuard>> {
     let temporary = achbit_host_connection::UserDirectories::resolve()
         .map(|directories| directories.temp_dir)
         .map_err(|error| KernelClientError::Bootstrap(error.to_string()))?;
-    achbit_host_connection::HostStartGuard::try_acquire_port(&temporary, host, port)
-        .map_err(|error| KernelClientError::Bootstrap(error.to_string()))
+    achbit_host_connection::HostStartGuard::try_acquire_port(
+        &temporary,
+        &address.ip().to_string(),
+        &address.port().to_string(),
+    )
+    .map_err(|error| KernelClientError::Bootstrap(error.to_string()))
 }
 
 fn open_kernel_log_file(log_dir: &Path) -> KernelClientResult<(File, PathBuf)> {
@@ -665,6 +705,32 @@ fn open_log_in_dir(log_dir: &Path) -> std::io::Result<(File, PathBuf)> {
     let path = log_dir.join("achbit-kernel.log");
     let file = OpenOptions::new().create(true).append(true).open(&path)?;
     Ok((file, path))
+}
+
+#[test]
+fn startup_requires_an_unambiguous_loopback_authority() {
+    for (url, authority) in [
+        ("http://localhost:1234", "127.0.0.1:1234"),
+        ("http://127.0.0.1", "127.0.0.1:80"),
+        ("http://[::1]:4321", "[::1]:4321"),
+        ("http://[0:0:0:0:0:0:0:1]", "[::1]:80"),
+    ] {
+        assert_eq!(kernel_address(url).unwrap().to_string(), authority);
+    }
+    for url in [
+        "http://[::1]evil:80",
+        "http://[::1]:80@192.0.2.1",
+        "http://192.0.2.1#@localhost",
+        "http://localhost.example:80",
+        "http://::1:1234",
+        "http://0.0.0.0:80",
+        "http://[::]:80",
+        "http://[::ffff:192.0.2.1]:80",
+    ] {
+        assert!(kernel_address(url).is_err(), "{url}");
+    }
+    let error = kernel_address("http://[::1]:65536").unwrap_err();
+    assert!(error.to_string().contains("Invalid Host port"));
 }
 
 #[test]

@@ -63,7 +63,9 @@ export function decodeCatalog(value: unknown): ConversationCatalog {
 
 export function decodePluginCatalog(value: unknown): PluginCatalogProjection {
   if (
-    !isExactRecord(value, ['revision', 'plugins'])
+    !isExactRecord(value, ['revision', 'plugins'], ['setupMediaTypes'])
+    || (value.setupMediaTypes !== undefined && (!isArrayOf(value.setupMediaTypes, isMediaType)
+      || new Set(value.setupMediaTypes).size !== value.setupMediaTypes.length))
     || !isIdentifier(value.revision)
     || !Array.isArray(value.plugins)
   ) throw new Error('plugin_catalog_invalid');

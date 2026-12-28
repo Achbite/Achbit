@@ -132,7 +132,7 @@ async fn quit_status(host: &HostState) -> Result<HostQuitStatus, String> {
         .has_active_work()
         .map_err(|error| format!("{}: {}", error.code, error.message))?;
     Ok(HostQuitStatus::Ready {
-        active: active || executing,
+        active: active || executing || crate::managed_plugins::busy(),
     })
 }
 
@@ -151,6 +151,9 @@ async fn handle(host: &HostState, request: UpdateRequest) -> Result<Value, Strin
             let Ok(guard) = host.updates.admission.clone().try_write_owned() else {
                 return Ok(json!({"prepared":false,"reason":"requests"}));
             };
+            if crate::managed_plugins::busy() {
+                return Ok(json!({"prepared":false,"reason":"tasks"}));
+            }
             if !request.manual && !crate::host_lifecycle::can_prepare_update() {
                 return Ok(json!({"prepared":false,"reason":"clients"}));
             }

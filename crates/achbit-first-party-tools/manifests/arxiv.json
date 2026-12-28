@@ -16,6 +16,7 @@
     {
       "remoteName": "search",
       "canonicalName": "arxiv.search",
+      "readerStorage": { "rateField": "arxivRateDirectory" },
       "description": "Search arXiv paper metadata through the arXiv Atom API.",
       "inputSchema": {
         "type": "object",
@@ -105,6 +106,7 @@
     {
       "remoteName": "read",
       "canonicalName": "arxiv.read",
+      "readerStorage": { "rateField": "arxivRateDirectory", "cacheField": "arxivPaperCache" },
       "description": "Read paper metadata or full text from an arXiv ID, abstract, HTML or PDF link. Full text uses official HTML sections or text extracted from PDF pages. Use next for a version-pinned continuation.",
       "inputSchema": {
         "type": "object",
@@ -113,6 +115,10 @@
             "type": "string",
             "minLength": 1,
             "description": "Modern or archive-style arXiv ID, optionally versioned, or an official paper link."
+          },
+          "refresh": {
+            "type": "boolean",
+            "description": "Fetch full text again from the source for an explicit recheck or suspected change. Omit for follow-up sections and pages."
           },
           "view": {
             "type": "string",
@@ -134,6 +140,12 @@
             "type": "integer",
             "minimum": 0,
             "description": "UTF-8 byte position from a continuation."
+          },
+          "htmlRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "Copy only from next when continuing older cached HTML. On arxiv_cursor_stale, restart the section at offset zero without this field."
           },
           "maxBytes": {
             "type": "integer",

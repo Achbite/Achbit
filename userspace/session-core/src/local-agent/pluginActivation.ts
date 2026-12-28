@@ -1,4 +1,4 @@
-import { permissionPolicyConstraints, type AgentRecipe, type PluginUri } from '@achbit/protocol';
+import type { PluginUri } from '@achbit/protocol';
 import { SESSION_DIAGNOSTICS_URI } from './sessionReading.js';
 import { capturedPresentation } from './codingPrompt.js';
 import { LoopFailure } from './loopFailure.js';
@@ -27,7 +27,7 @@ export function interruptedActivation(sessionId: string, pending: PendingActivat
 
 /** Called after the original batch drains, before any new tool view, queued input or model request. */
 export async function finishPluginActivation(snapshot: LoopSnapshot, pending: PendingActivation, controls: SessionCapabilities['controls'],
-  deps: AgentLoopDeps, signal: AbortSignal): Promise<void> {
+  deps: AgentLoopDeps, signal: AbortSignal): Promise<'activated' | 'failed' | 'indeterminate' | 'notExecuted'> {
   const { sessionId } = snapshot.state;
   const { runId, callId, providerCallId, pluginUris, workspaceBindingIds, providerRequestId } = pending;
   const identity = { sessionId, runId, callId };
@@ -37,7 +37,7 @@ export async function finishPluginActivation(snapshot: LoopSnapshot, pending: Pe
     // A replaced Host/view is not a license to retarget the old control.
     await deps.commit({ type: 'session.plugins.failed', ...identity, payload: { outcome: 'notExecuted',
       error: { code: 'plugin_activation_binding_unavailable', message: 'The original activation binding is unavailable; no preparation was started.' } } });
-    return;
+    return 'notExecuted';
   }
   await deps.commit(() => { signal.throwIfAborted(); return [{ type: 'session.plugins.preparing', ...identity, payload: {} }]; });
   signal.throwIfAborted();
@@ -50,39 +50,20 @@ export async function finishPluginActivation(snapshot: LoopSnapshot, pending: Pe
     if (signal.aborted && cause === signal.reason) throw cause;
     // A run can be cancelled while we drain the call. Its negative receipt still belongs to this slot.
     const error = localAgentError(cause);
-    await deps.commit({ type: 'session.plugins.failed', ...identity, payload: {
-      outcome: error.code === 'plugin_activation_outcome_unknown' ? 'indeterminate' : 'failed', error } });
+    const outcome = error.code === 'plugin_activation_outcome_unknown' ? 'indeterminate' : 'failed';
+    await deps.commit({ type: 'session.plugins.failed', ...identity, payload: { outcome, error } });
     signal.throwIfAborted();
-    return;
+    return outcome;
   }
   await deps.commit(() => {
     signal.throwIfAborted();
     return [{ type: 'session.plugins.activated', ...identity, payload: { providerCallId, pluginUris, kernelCatalogSnapshotRef: view.kernelCatalogSnapshotRef } },
       { type: 'run.tools.prepared', sessionId, runId, payload: { toolView: view } }];
   });
+  return 'activated';
 }
 
-/** Optional reader selections go through the same enabled-catalog admission as inherited selections. */
-export function linkedReaderUris(text: string, recipe: AgentRecipe): PluginUri[] {
-  if (recipe.tools?.plugins === false || recipe.workspaceSandbox?.requireIsolatedProcesses) return [];
-  const policy = permissionPolicyConstraints(recipe.permissionPolicy);
-  if (!policy.allowHostExecution || !policy.allowExternalTools) return [];
-  const found = new Set<PluginUri>();
-  for (const match of text.matchAll(/https?:\/\/[^\s<>"'\u0060，。！？；）】]+/giu)) {
-    let url: URL;
-    try { url = new URL(match[0].replace(/[).,;\]]+$/u, '')); } catch { continue; }
-    if (url.username || url.password || url.port) continue;
-    const path = url.pathname.replace(/\/$/u, '');
-    if (url.protocol === 'https:' && ['github.com', 'www.github.com'].includes(url.hostname)
-      && /^\/[\w.-]+\/[\w.-]+(?:\/(?:issues\/[1-9]\d*|pull\/[1-9]\d*(?:\/(?:files|commits))?))?$/u.test(path)) {
-      found.add('plugin://github@first-party');
-    } else if (['arxiv.org', 'www.arxiv.org', 'export.arxiv.org'].includes(url.hostname)
-      && /^\/(?:abs|pdf|html)\/(?:\d{4}\.\d{4,5}|[a-zA-Z][a-zA-Z.-]*\/\d{7})(?:v[1-9]\d*)?(?:\.pdf)?$/u.test(path)) {
-      found.add('plugin://arxiv@first-party');
-    }
-  }
-  return [...found];
-}
+export { linkedReaderUris } from './readerCapabilities.js';
 
 export function continuingPluginSelection(
   plugin: RunRuntimeSnapshot['selectedPlugins']['plugins'][number],

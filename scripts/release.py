@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 
+import native_plugins
 from version import GUI_LOCK, plan as version_plan, project_version, valid_version
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -302,8 +303,44 @@ class Workflow:
         self.git('diff', '--check')
         return self.git('rev-parse', 'HEAD')
 
+    def verify_desktop_inputs(self):
+        # Fail before modifying git. The compiler and final assembler will
+        # independently recompute this digest from the same non-secret inputs.
+        require(bool(native_plugins.fingerprints()), 'Signed distributions require both plugin public keys')
+        if not native_plugins.core_only() and not native_plugins.bundled():
+            return
+        require(self.data['release']['platforms'] == ['linux'] and self.linux_arm,
+                'Signed desktop preinstalls currently require linux-arm64')
+        directory = os.environ.get('ACHBIT_PREINSTALL_DIR')
+        require(directory, 'Set ACHBIT_PREINSTALL_DIR to a locked desktop export')
+        path = Path(directory).resolve()
+        require(path.is_relative_to(self.root) and path.is_dir(),
+                'The desktop export must be visible in the mounted worktree')
+        env = {'ACHBIT_PREINSTALL_DIR': self.container_path(path), 'ACHBIT_BUNDLED_PLUGINS': ''}
+        for slug in native_plugins.contracts():
+            name = native_plugins.flag(slug)
+            env[name] = '1' if native_plugins.core_only() else os.environ.get(name, '1')
+        command = ['env', '-u', 'ACHBIT_DEV_PREINSTALL', '-u', 'ACHBIT_PREINSTALL_ALLOW_LOOPBACK']
+        for name in native_plugins.KEY_NAMES:
+            if name in os.environ:
+                env[name] = None
+            else:
+                command.extend(['-u', name])
+        digest = self.container_run(*command, 'python3', '-I', '-S', 'scripts/preinstall.py',
+                                    '--digest', environment=env).strip()
+        require(re.fullmatch('[0-9a-f]{64}', digest) and
+                digest == os.environ.get('ACHBIT_PREINSTALL_SHA256', digest),
+                'Desktop preinstall differs from the approved snapshot')
+        self.receipt['desktopPreinstallSha256'] = digest
+
     def preflight(self):
         self.receipt['initial_head'] = self.check_source()
+        try:
+            self.receipt['pluginBuild'] = native_plugins.metadata(public=self.data['mode'] == 'release')
+        except (KeyError, OSError, ValueError) as error:
+            raise WorkflowError(f'Invalid native plugin build configuration: {error}') from error
+        if self.data['mode'] == 'release' and native_plugins.core_only():
+            require('linux' in self.data['release']['platforms'], 'A core-only CLI needs a Linux release stage')
         require(not os.environ.get('ACHBIT_BUILD_VERSION') and os.environ.get('ACHBIT_BUILD_KIND', 'normal') == 'normal',
                 'Release workflow cannot use a Debug version override')
         settings = dict(line.split('=', 1) for line in self.run(['make', '--no-print-directory', '-s', 'docker-info']).splitlines() if '=' in line)
@@ -322,6 +359,8 @@ class Workflow:
             require(machine in ('aarch64', 'x86_64'), f'Unsupported Linux architecture: {machine}')
             self.linux_arm = machine == 'aarch64'
             self.container_run('bash', 'scripts/build-platforms.sh', '--check-linux-cli')
+        if self.data['mode'] == 'release':
+            self.verify_desktop_inputs()
         if self.data['mode'] == 'local':
             return
         self.git('check-ref-format', '--branch', self.data['base'])
@@ -382,13 +421,37 @@ class Workflow:
     def build(self, stages):
         environment = {'ACHBIT_BUILD_COMMIT': self.git('rev-parse', 'HEAD'),
                        'ACHBIT_OUTPUT_DIR': self.container_path(self.output / 'bin')}
+        # Inherit only the compiler's public settings by name. Signing keys
+        # and pilot-only URLs must never be passed to the build container.
+        for name in native_plugins.KEY_NAMES:
+            if name in os.environ:
+                environment[name] = None
+        # Explicit defaults also override stale bundle flags in reused containers.
+        # A core CLI may be requested alongside individual CLI omissions. None
+        # of those omissions apply to the companion compatibility desktop.
+        desktop = native_plugins.core_only() and any(
+            s.startswith('package-') and s != 'package-linux-cli' for s in stages)
+        environment['ACHBIT_BUNDLED_PLUGINS'] = '' if desktop or 'ACHBIT_BUNDLED_PLUGINS' not in os.environ else None
+        for slug in native_plugins.contracts():
+            name = native_plugins.flag(slug)
+            environment[name] = '1' if desktop or name not in os.environ else None
         if 'package-windows' in stages and 'ACHBIT_WINDOWS_TIMESTAMP_URL' in os.environ:
             # Docker inherits the value by name, keeping the service URL out of release logs.
             environment['ACHBIT_WINDOWS_TIMESTAMP_URL'] = None
+        if 'desktopPreinstallSha256' in self.receipt and 'package-linux' in stages:
+            environment['ACHBIT_PREINSTALL_DIR'] = self.container_path(Path(os.environ['ACHBIT_PREINSTALL_DIR']).resolve())
         runtime = os.environ.get('ACHBIT_APPIMAGE_RUNTIME')
         if runtime:
             environment['ACHBIT_APPIMAGE_RUNTIME'] = self.container_path(Path(runtime).resolve())
-        command = ['bash', './build.sh']
+        # Do not inherit stale trust pins from a reusable build container.
+        if 'ACHBIT_PREINSTALL_DIR' in environment:
+            environment['ACHBIT_PREINSTALL_SHA256'] = self.receipt['desktopPreinstallSha256']
+        command = ['env', '-u', 'ACHBIT_DEV_PREINSTALL',
+                   '-u', 'ACHBIT_PREINSTALL_ALLOW_LOOPBACK']
+        for name in (*native_plugins.KEY_NAMES, 'ACHBIT_PREINSTALL_DIR', 'ACHBIT_PREINSTALL_SHA256'):
+            if name not in environment:
+                command += ['-u', name]
+        command += ['bash', './build.sh']
         for stage in stages:
             command += ['--stage', stage]
         self.container_run(*command, environment=environment)
@@ -505,9 +568,15 @@ class Workflow:
     def publish(self):
         with self.stage('package'):
             stages = ['package-' + p for p in self.data['release']['platforms']]
-            if 'package-linux' in stages:
-                stages.append('package-linux-cli')
-            self.build(stages)
+            if native_plugins.core_only():
+                # A core-only Linux CLI and a compatible desktop need different
+                # Host compilations, even when they share a release version.
+                self.build(stages)
+                self.build(['package-linux-cli'])
+            else:
+                if 'package-linux' in stages:
+                    stages.append('package-linux-cli')
+                self.build(stages)
         with self.stage('sign-feed'):
             artifacts, updates = self.artifact_paths()
             env = {**os.environ, 'CONTAINER_NAME': self.container, 'WORKDIR_IN_CTNR': self.workdir}

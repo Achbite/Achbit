@@ -13,5 +13,5 @@
   "references": [
     { "path": "../protocol" }
   ],
-  "include": ["src"]
+  "include": ["src", "src/**/*.json"]
 }

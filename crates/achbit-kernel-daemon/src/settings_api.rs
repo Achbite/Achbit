@@ -75,7 +75,16 @@ pub(crate) async fn user_settings_get(ReadyState(state): ReadyState) -> Json<Api
     };
     let (settings, store_path) = {
         let gui = state.gui.lock().expect("gui state lock");
-        (gui.user_settings.clone(), gui.paths.settings_path.clone())
+        let current = match crate::managed_plugins::preferences(&gui.paths.settings_path) {
+            Ok(settings) => settings,
+            // A failed save must leave the last published view readable. Mutations
+            // and execution still require a fresh, successful read of the file.
+            Err(message) => {
+                eprintln!("User settings unavailable, showing last published settings: {message}");
+                gui.user_settings.clone()
+            }
+        };
+        (current, gui.paths.settings_path.clone())
     };
     // Environment probes can launch a login shell. Keep the runtime transition
     // stable without holding the catalog's GUI lock while those probes finish.
@@ -212,8 +221,30 @@ pub(crate) fn publish_settings(
     if let Err(message) = crate::session_environment::project_environment_setting(patches) {
         return ApiResponse::error("invalid_agent_runtime_settings", message);
     }
-    let (next_settings, settings_path) = {
+    let (previous_raw, next_settings, settings_path) = {
         let gui = gui_state.lock().expect("gui state lock");
+        let (raw, previous) =
+            match crate::managed_plugins::preference_snapshot(&gui.paths.settings_path) {
+                Ok(settings) => settings,
+                Err(message) => return ApiResponse::error("write_settings_failed", message),
+            };
+        if let Some(expected) = body.get("expectedPluginSources") {
+            let Some(sources) = expected.as_object() else {
+                return ApiResponse::error(
+                    "invalid_user_settings",
+                    "Expected plugin sources must be an object.",
+                );
+            };
+            if sources
+                .iter()
+                .any(|(key, value)| !patch_object.contains_key(key) || &previous[key] != value)
+            {
+                return ApiResponse::error(
+                    "plugin_sources_changed",
+                    "Plugin sources changed. Refresh before saving.",
+                );
+            }
+        }
         // The editor replaces the whole map. Compare its raw snapshot (including
         // legacy objects) under the same transition guard that publishes the write.
         if let Some(expected) = body.get("expectedProjectEnvironments") {
@@ -224,17 +255,21 @@ pub(crate) fn publish_settings(
                     "Expected project environments require a project environments patch.",
                 );
             }
-            let original = (!expected.is_null()).then_some(expected);
-            if gui.user_settings.get(key) != original {
+            let matches = if expected.is_null() {
+                raw.get(key).is_none()
+            } else {
+                previous.get(key) == Some(expected)
+            };
+            if !matches {
                 return ApiResponse::error(
                     "project_environments_changed",
                     "Project settings changed. Review them before saving.",
                 );
             }
         }
-        let mut next = gui.user_settings.clone();
+        let mut next = previous.clone();
         merge_object(&mut next, patches);
-        (next, gui.paths.settings_path.clone())
+        (raw, next, gui.paths.settings_path.clone())
     };
     if let Err(message) = validate_agent_runtime_settings(&next_settings) {
         return ApiResponse::error("invalid_agent_runtime_settings", message);
@@ -307,7 +342,22 @@ pub(crate) fn publish_settings(
             }
             runtime
                 .publish_runtime_settings(&immediate_patch, || {
-                    let persist = || atomic_write_json(&settings_path, &next_settings);
+                    let persist = || {
+                        crate::managed_plugins::publish_preferences(
+                            &settings_path,
+                            &previous_raw,
+                            patches,
+                            body.get("expectedDisabledPlugins"),
+                            body.get("expectedReaderRevision").and_then(Value::as_u64).map(|revision| {
+                                let plugin=match body.get("expectedRegistrationId") {
+                                    None=>achbit_host_connection::plugin_artifact::NativePlugin::Pdf,
+                                    Some(id)=>id.as_str().and_then(achbit_host_connection::plugin_artifact::NativePlugin::from_registration)
+                                       .ok_or("Unknown native plugin registration")?,
+                                };
+                                Ok::<_,String>((plugin,revision))
+                            }).transpose()?,
+                        )
+                    };
                     let denied = |key: &str| patch_object.get(key) == Some(&json!("deny"));
                     let network = denied("agent.permissions.networkRead");
                     let external = denied("agent.permissions.external");
@@ -416,6 +466,8 @@ pub(crate) fn save_conversation_defaults(
         .gui
         .lock()
         .map_err(|_| "settings_publication_lock_failed")?;
+    let (previous_raw, mut settings) =
+        crate::managed_plugins::preference_snapshot(&gui.paths.settings_path)?;
     let previous_profiles = gui.llm_profiles.usable()?;
     let mut profiles = previous_profiles.clone();
     let profile = profiles["profiles"]
@@ -432,7 +484,14 @@ pub(crate) fn save_conversation_defaults(
     }
     profiles["defaultProfileId"] = model["profileId"].clone();
     crate::llm_profiles::validate_llm_profile_store(&profiles)?;
-    let mut settings = gui.user_settings.clone();
+
+    // Compare with the disk snapshot, not the GUI cache. Keep absent defaults
+    // absent on disk, but publish the full selection to the running Host.
+    let mut changes = patch.clone();
+    changes
+        .as_object_mut()
+        .expect("subagent patch")
+        .retain(|key, value| settings.get(key) != Some(value));
     merge_object(&mut settings, &patch);
     validate_agent_runtime_settings(&settings)?;
     if subagents["enabled"] == true {
@@ -448,7 +507,7 @@ pub(crate) fn save_conversation_defaults(
         }
     }
     state.local_agent.publish_runtime_settings(&patch, || {
-        persist_conversation_defaults(&gui, previous_profiles, &profiles, &settings)
+        persist_conversation_defaults(&gui, previous_profiles, &profiles, &previous_raw, &changes)
     })?;
     gui.llm_profiles = crate::llm_profiles::LlmProfileStore::Ready(profiles);
     gui.user_settings = settings;
@@ -460,22 +519,27 @@ fn persist_conversation_defaults(
     gui: &GuiState,
     previous_profiles: &Value,
     profiles: &Value,
-    settings: &Value,
+    previous_raw: &Value,
+    changes: &Value,
 ) -> Result<(), String> {
     credential_vault::install_pending_profile(&gui.paths)?;
     let model_changed = previous_profiles != profiles;
     if model_changed {
         atomic_write_json(&gui.paths.llm_profiles_path, profiles)?;
     }
-    if gui.user_settings != *settings {
-        if let Err(error) = atomic_write_json(&gui.paths.settings_path, settings) {
-            if model_changed {
-                atomic_write_json(&gui.paths.llm_profiles_path, previous_profiles).map_err(
-                    |rollback| format!("{error}; model defaults rollback failed: {rollback}"),
-                )?;
-            }
-            return Err(error);
+    if let Err(error) = crate::managed_plugins::publish_preferences(
+        &gui.paths.settings_path,
+        previous_raw,
+        changes,
+        None,
+        None,
+    ) {
+        if model_changed {
+            atomic_write_json(&gui.paths.llm_profiles_path, previous_profiles).map_err(
+                |rollback| format!("{error}; model defaults rollback failed: {rollback}"),
+            )?;
         }
+        return Err(error);
     }
     Ok(())
 }

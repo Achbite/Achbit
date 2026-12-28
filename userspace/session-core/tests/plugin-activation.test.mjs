@@ -45,6 +45,9 @@ test('Agent plugin activation and explicit user mentions coexist across request 
       } else if (turns === 2) {
         assert.ok(request.tools.some(tool => tool.name === 'browser_observe'));
         assert.ok(request.messages.some(message => message.role === 'tool' && message.content.includes(browserUri)));
+        const result = JSON.parse(request.messages.find(m => m.role === 'tool' && m.content.includes(browserUri)).content);
+        assert.match(result.nextStep, /browser_observe/);
+        assert.equal(result.inputFields, undefined, 'an open schema has no exhaustive list of keys');
         yield emit('browser_observe', {});
       } else {
         assert.ok(request.tools.some(tool => tool.name === 'browser_observe'));

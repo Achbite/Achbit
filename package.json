@@ -8,7 +8,7 @@
     "dev": "pnpm tauri:dev:achbit-gui",
     "dev:achbit-gui": "pnpm tauri:dev:achbit-gui",
     "dev:achbit-gui:web": "bash scripts/dev-achbit-gui-web.sh",
-    "dev:kernel:build-only": "cargo build -p achbit-first-party-tools -p achbit-kernel-daemon -p achbit-host-web",
+    "dev:kernel:build-only": "bash scripts/build-dev-host.sh -p achbit-host-web",
     "tauri:dev:achbit-gui": "bash scripts/dev-achbit-gui.sh",
     "build": "bash ./build.sh",
     "package": "bash ./build.sh --stage package",

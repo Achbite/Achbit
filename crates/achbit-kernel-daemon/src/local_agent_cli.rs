@@ -1,13 +1,21 @@
 //! Direct CLI execution, pinned to the prepared contribution and owned by one attempt.
+mod documents;
+mod github;
+mod native;
+#[cfg(test)]
+mod tests;
 use crate::local_agent_mcp::{McpRuntimeError, McpToolCallFailure, McpToolCallResult};
 use achbit_host_connection::process::{
     spawn_owned_host_process, terminate_owned_process_tree_checked, OwnedHostProcess,
 };
 use achbit_kernel_runtime::executors::KernelToolExecutionContext;
+pub(crate) use documents::{guide_path, has_document_guide, read_document_guide};
+pub(crate) use native::{unavailable_code, NativeBinding, NativeExecutable};
 use serde_json::{json, Value};
 use std::{
-    io::{Read, Write},
+    io::{BufWriter, Read, Write},
     process::{Command, Stdio},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -31,11 +39,26 @@ impl std::fmt::Display for StopFailure {
 pub(crate) struct CliClient {
     pub command: String,
     pub args: Vec<String>,
+    pub reader: Option<NativeBinding>,
     /// Local single-file bundle bytes are captured at preparation, before authorization waits.
     pub entry: Option<(String, Vec<u8>)>,
 }
 impl CliClient {
     pub(crate) fn call(
+        &self,
+        name: &str,
+        arguments: Value,
+        metadata: Option<Value>,
+        context: &KernelToolExecutionContext,
+        cleanup: &mut Option<StopFailure>,
+    ) -> Result<McpToolCallResult, McpRuntimeError> {
+        if let Some(binding) = self.reader.as_ref().filter(|binding| binding.github()) {
+            return self.github_call(binding, name, arguments, context, cleanup);
+        }
+        self.run_process(name, arguments, metadata, context, cleanup)
+    }
+
+    fn run_process(
         &self,
         name: &str,
         arguments: Value,
@@ -51,12 +74,34 @@ impl CliClient {
             ));
         }
         let mut metadata = metadata.unwrap_or_else(|| json!({}));
-        if let Some(directory) = &context.output_directory {
+        if let Some(directory) = context
+            .output_directory
+            .as_ref()
+            .filter(|_| self.reader.is_none())
+        {
             std::fs::create_dir_all(directory)
                 .map_err(|error| fail("cli_archive_failed", error.to_string()))?;
             metadata["achbit"]["outputDirectory"] = json!(directory);
         }
-        let mut command = Command::new(&self.command);
+        let executable = std::path::Path::new(&self.command);
+        let image = self
+            .reader
+            .as_ref()
+            .map(|binding| binding.image(executable))
+            .transpose()?;
+        let mut command = match &image {
+            Some(image) if self.reader.as_ref().is_some_and(NativeBinding::github) => {
+                image.github_command()?
+            }
+            Some(image) => {
+                let mut command = image.command();
+                if let Some(binding) = &self.reader {
+                    binding.configure_network(&mut command)?;
+                }
+                command
+            }
+            None => Command::new(&self.command),
+        };
         if let Some((filename, bytes)) = &self.entry {
             let archive = context.output_directory.as_ref().ok_or_else(|| {
                 fail(
@@ -76,17 +121,36 @@ impl CliClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(directory) = &context.workspace_root {
-            command.current_dir(directory);
+        if image.is_none() {
+            if let Some(directory) = &context.workspace_root {
+                command.current_dir(directory);
+            }
+        }
+        let launch = self
+            .reader
+            .as_ref()
+            .map(|reader| crate::managed_plugins::launch_guard().map_err(|e| reader.unavailable(e)))
+            .transpose()?;
+        if let Some(reader) = &self.reader {
+            reader
+                .authorize(executable)
+                .map_err(|e| reader.unavailable(e))?;
+            if context.cancellation.is_cancelled() {
+                return Err(fail(
+                    "tool_cancelled",
+                    "Native plugin call cancelled before spawn".into(),
+                ));
+            }
         }
         let child = spawn_owned_host_process(&mut command)
             .map_err(|error| fail("cli_spawn_failed", format!("{}: {error}", self.command)))?;
+        drop(launch);
         let mut owned = OwnedCli {
             process: child,
             cleanup_attempted: false,
             workers: None,
         };
-        let (Some(mut stdin), Some(stdout), Some(stderr)) = (
+        let (Some(stdin), Some(stdout), Some(stderr)) = (
             owned.process.child.stdin.take(),
             owned.process.child.stdout.take(),
             owned.process.child.stderr.take(),
@@ -95,31 +159,52 @@ impl CliClient {
             *cleanup = owned.stop();
             return Err(error);
         };
-        let output = std::thread::spawn(move || bounded_output(stdout, 4 * 1024 * 1024));
-        let errors = std::thread::spawn(move || bounded_output(stderr, 64 * 1024));
+        let (wake, activity) = mpsc::channel();
+        let output = capture_output(stdout, 4 * 1024 * 1024, wake.clone());
+        let errors = capture_output(stderr, 64 * 1024, wake.clone());
         // Writing also runs on a pipe worker so cancellation can stop a non-reading process.
         let request = json!({"name":name,"arguments":arguments,"context":metadata});
-        let input = std::thread::spawn(move || {
-            serde_json::to_writer(&mut stdin, &request)
-                .map_err(|error| error.to_string())
-                .and_then(|_| stdin.flush().map_err(|error| error.to_string()))
-        });
+        let input = std::thread::spawn(move || write_request(stdin, &request));
         owned.workers = Some(CliWorkers {
             input,
             output,
             errors,
         });
         let start = Instant::now();
+        // Keep the channel connected until cancellation, even if both pipes close early.
+        let _cancel = context.cancellation.on_cancel(move || {
+            let _ = wake.send(());
+        });
+        // The two isolated GitHub phases only plan and project. Network
+        // and credential retrieval have their own deadlines in the Host.
+        let timeout_seconds = if self.reader.as_ref().is_some_and(NativeBinding::github) {
+            5
+        } else {
+            60
+        };
+        // EOF can precede exit or be held open by a descendant. Only try_wait
+        // establishes exit. Keep polling even after both workers finish.
+        const INITIAL_POLL: Duration = Duration::from_millis(2);
+        let mut interval = INITIAL_POLL;
         let status = loop {
             if context.cancellation.is_cancelled() {
                 break Err(fail("tool_cancelled", "CLI call cancelled".into()));
             }
-            if start.elapsed() >= Duration::from_secs(60) {
-                break Err(fail("cli_timeout", "CLI call exceeded 60 seconds".into()));
+            if start.elapsed() >= Duration::from_secs(timeout_seconds) {
+                break Err(fail(
+                    "cli_timeout",
+                    format!("CLI call exceeded {timeout_seconds} seconds"),
+                ));
             }
             match owned.process.child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
-                Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                Ok(None) => {
+                    interval = if activity.recv_timeout(interval).is_ok() {
+                        INITIAL_POLL
+                    } else {
+                        (interval * 2).min(Duration::from_millis(25))
+                    };
+                }
                 Err(error) => break Err(fail("cli_wait_failed", error.to_string())),
             }
         };
@@ -179,6 +264,29 @@ impl CliClient {
         })
     }
 }
+
+fn write_request(stdin: impl Write, request: &Value) -> Result<(), String> {
+    let mut writer = BufWriter::new(stdin);
+    let result = serde_json::to_writer(&mut writer, request)
+        .map_err(|error| error.to_string())
+        .and_then(|_| writer.flush().map_err(|error| error.to_string()));
+    // A failed write must not be retried implicitly when the buffer drops.
+    let _ = writer.into_parts();
+    result
+}
+
+fn capture_output(
+    reader: impl Read + Send + 'static,
+    limit: usize,
+    wake: mpsc::Sender<()>,
+) -> std::thread::JoinHandle<Result<Vec<u8>, String>> {
+    std::thread::spawn(move || {
+        let result = bounded_output(reader, limit);
+        let _ = wake.send(());
+        result
+    })
+}
+
 fn bounded_output(mut reader: impl Read, limit: usize) -> Result<Vec<u8>, String> {
     let mut result = Vec::new();
     let mut buffer = [0; 8192];

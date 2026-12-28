@@ -4,6 +4,10 @@ use crate::{ApiResponse, AppState, ReadyState};
 use achbit_host_connection::plugin_artifact::{copy_plugin, prepare_plugin};
 
 mod marketplace;
+mod receipt;
+
+pub(crate) use marketplace::public_catalog;
+pub(crate) use receipt::attach_marketplace;
 
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -67,7 +71,10 @@ pub(crate) fn install_locked(
     let (settings, data) = {
         let gui = state.gui.lock().expect("gui state lock");
         (
-            gui.user_settings.clone(),
+            match crate::managed_plugins::preferences(&gui.paths.settings_path) {
+                Ok(settings) => settings,
+                Err(error) => return ApiResponse::error("plugin_inventory_failed", error),
+            },
             gui.paths.directories.data_dir.clone(),
         )
     };
@@ -94,18 +101,21 @@ pub(crate) fn install_locked(
         let mut sources = source_list(&settings, key)?;
         let replacement = match &request.replace_path {
             Some(path) => {
-                let index = sources
-                    .iter()
-                    .position(|source| {
-                        source["path"].as_str() == Some(path.as_str())
-                            && registered.is_none_or(|(_, registration)| {
-                                source["id"].as_str().is_none()
-                                    || crate::plugin_management::registration_id(
-                                        kind, source, candidate,
-                                    ) == registration
-                            })
-                    })
+                let mut matches = sources.iter().enumerate().filter(|(_, source)| {
+                    source["path"].as_str() == Some(path.as_str())
+                        && registered.is_none_or(|(_, registration)| {
+                            source["id"].as_str().is_none()
+                                || crate::plugin_management::registration_id(
+                                    kind, source, candidate,
+                                ) == registration
+                        })
+                });
+                let (index, _) = matches
+                    .next()
                     .ok_or("The plugin to update is no longer installed")?;
+                if matches.next().is_some() {
+                    return Err("Ambiguous path. Choose an exact registrationId to update.".into());
+                }
                 if installed_plugin_id(kind, &sources[index])? != id {
                     return Err("The update must have the same plugin kind and id".into());
                 }
@@ -145,17 +155,11 @@ pub(crate) fn install_locked(
             .file_name()
             .ok_or("Plugin directory name missing")?;
         fs::create_dir(&directory).map_err(|e| e.to_string())?;
-        let mut installed = match copy_plugin(candidate, &directory.join(leaf)) {
-            Ok(installed) => installed,
-            Err(error) => {
-                if let Err(cleanup) = fs::remove_dir_all(&directory) {
-                    return Err(format!(
-                        "{error}; incomplete installation cleanup: {cleanup}"
-                    ));
-                }
-                return Err(error);
-            }
+        let cleanup = |error: String| match fs::remove_dir_all(&directory) {
+            Ok(()) => error,
+            Err(cleanup) => format!("{error}; incomplete installation cleanup: {cleanup}"),
         };
+        let mut installed = copy_plugin(candidate, &directory.join(leaf)).map_err(cleanup)?;
         let source = match replacement {
             Some(index) => {
                 let mut source = sources[index].clone();
@@ -177,6 +181,11 @@ pub(crate) fn install_locked(
         installed["registrationId"] = json!(crate::plugin_management::registration_id(
             kind, &source, &installed
         ));
+        if let Some(package) = downloaded {
+            package.verify_manifest(&installed).map_err(cleanup)?;
+            receipt::record(&packages, &mut installed, &package.source())
+                .map_err(|e| cleanup(format!("Record marketplace installation: {e}")))?;
+        }
         if let Some(index) = replacement {
             sources[index] = source;
         } else {
@@ -197,7 +206,7 @@ pub(crate) fn install_locked(
     let mut response = crate::settings_api::apply_user_settings_patch_locked(
         state,
         transition,
-        json!({"patches":{(key):serde_json::to_string(&sources).expect("plugin sources serialize")}}),
+        json!({"expectedPluginSources":{(key):settings[key]}, "patches":{(key):serde_json::to_string(&sources).expect("plugin sources serialize")}}),
         if enabled && installed["kind"] == "service" {
             installed["id"].as_str()
         } else {

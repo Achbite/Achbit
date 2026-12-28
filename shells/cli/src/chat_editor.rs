@@ -311,6 +311,7 @@ mod tests {
         let catalog = PluginCatalogProjection {
             revision: "test".into(),
             plugins: vec![],
+            setup_media_types: vec![],
         };
         let mut p = crate::conversation_input::fixtures::approval_projection(&["local"]);
         for modifier in [M::ALT, M::SHIFT] {
@@ -378,6 +379,7 @@ mod tests {
         let catalog = PluginCatalogProjection {
             revision: "test".into(),
             plugins: vec![],
+            setup_media_types: vec![],
         };
         let server = async move {
             for sample in responses
@@ -595,6 +597,7 @@ mod tests {
         let catalog = PluginCatalogProjection {
             revision: "test".into(),
             plugins: vec![],
+            setup_media_types: vec![],
         };
         let mut sample = projection_value();
         sample["run"]["status"] = "running".into();

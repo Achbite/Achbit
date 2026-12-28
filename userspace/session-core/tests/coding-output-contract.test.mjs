@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setupBarriers } from '../dist/local-agent/pluginSetup.js';
 import { codingToolView } from '../dist/local-agent/codingTools.js';
 import { processResult, toolResultContent } from '../dist/local-agent/modelToolResult.js';
 import { createProviderToolAliases, createProviderToolCodec, decodeProviderToolInput, encodeProviderMessage } from '../dist/local-agent/providerToolCodec.js';
@@ -21,6 +22,74 @@ test('read-only coding exposes the bounded Kernel byte cursor without adding ano
   const { description, ...constraints } = properties.startByte;
   assert.deepEqual(constraints, startByte);
   assert.match(description, /nextByte/u);
+});
+
+test('a classified PDF read failure points only to a callable reader or discovery alias', () => {
+  const error = { code: 'tool_execution_failed', message: 'invalid command: unsupported_file_content: binary_extension' };
+  const record = { toolName: 'fs.read', outcome: 'failed', input: { path: 'report.pdf' }, preparedEffect: { origin: 'coreBuiltin' },
+    output: { stage: 'read', details: { mediaType: 'application/pdf', reason: 'binary_extension' } }, error };
+  const search = { canonicalName: 'plugin.search', wireName: 'find_plugins', availability: 'callable', origin: 'coreBuiltin' };
+  const pdf = { canonicalName: 'pdf.read', wireName: 'extract_pages', availability: 'callable', origin: 'extension', pluginUri: 'plugin://pdf@first-party' };
+  for (const coding of [false, true]) {
+    const show = (tools, change = {}) => JSON.parse(toolResultContent({ ...record, ...change }, undefined, readOnly.workspaceHandleById,
+      coding, undefined, { tool: readOnly.definitions[0], handles: readOnly.workspaceHandleById, tools }));
+    const projected = show([search]);
+    assert.deepEqual(projected.error, error);
+    assert.match(projected.result.recovery, /find_plugins.*"pdf"/);
+    assert.match(show([search, pdf]).result.recovery, /extract_pages/);
+    const completed = (toolName, other) => ({ type: 'tool.completed', runId: 'run',
+      payload: { record: { toolName, preparedEffect: { providerRef: 'achbit:product', origin: 'coreBuiltin', operation: toolName },
+        outcome: 'completed', authority: { source: 'policy' }, ...other } } });
+    const registrationId = 'native:example';
+    const discovery = completed('plugin.search', { output: { details: { setup: { registrationId, uri: pdf.pluginUri } } } });
+    const after = (source, tools, decision) => {
+      const outcome = decision === 'allow' ? 'failed' : 'denied';
+      const blocked = completed('plugin.install', { input: { registrationId }, authority: { source: 'user', decision }, outcome });
+      return JSON.parse(toolResultContent(record, undefined, readOnly.workspaceHandleById, coding, undefined,
+        { tool: readOnly.definitions[0], handles: readOnly.workspaceHandleById, tools,
+          setupBarriers: setupBarriers([source, blocked], 'run') })).result.recovery;
+    };
+    assert.match(after(discovery, [search], 'deny'), /user declined/i);
+    assert.match(after(discovery, [search], 'allow'), /did not return a success receipt/i);
+    assert.match(after(discovery, [search, pdf], 'allow'), /extract_pages/);
+    const other = structuredClone(discovery);
+    other.payload.record.output.details.setup.uri = 'plugin://other@local';
+    assert.match(after(other, [search], 'deny'), /find_plugins/);
+    const forged = structuredClone(discovery);
+    forged.payload.record.preparedEffect.origin = 'extension';
+    assert.match(after(forged, [search], 'deny'), /find_plugins/);
+    assert.equal(show([{ ...search, availability: 'blocked' }]).result.recovery, undefined);
+    assert.equal(show([{ ...search, origin: 'extension' }]).result.recovery, undefined);
+    assert.equal(show([]).result.recovery, undefined);
+    assert.equal(show([search], { error: { code: 'permission_denied', message: 'denied' } }).result.recovery, undefined);
+    assert.equal(show([search], { output: { stage: 'read', details: { reason: 'binary_content' } } }).result.recovery, undefined);
+    const details = { recovery: 'Ask the user to enable PDF Reader.' };
+    assert.deepEqual(show([search], { toolName: 'plugin.search', outcome: 'completed', error: undefined,
+      output: { plugins: [], total: 0, details, revision: 'hidden' } }), { plugins: [], total: 0, details });
+  }
+  assert.equal(record.output.recovery, undefined);
+});
+
+test('discovery advertises setup only when this request can use it, even without a file reader', () => {
+  const plugin = { name: 'Reader', uri: 'plugin://reader@first-party' };
+  const activation = { canonicalName: 'plugin.activate', availability: 'callable', origin: 'sessionControl' };
+  const install = { canonicalName: 'plugin.install', availability: 'callable', origin: 'coreBuiltin' };
+  const available = { plugins: [], total: 0 };
+  const manual = { setup: plugin, recovery: 'Use plugin management.' };
+  const direct = { setup: { ...plugin, tool: 'plugin.install' }, recovery: 'Use the approval card.' };
+  for (const coding of [false, true]) {
+    const show = (tools, details) => JSON.parse(toolResultContent({
+      toolName: 'plugin.search', input: {}, outcome: 'completed', preparedEffect: { origin: 'coreBuiltin' },
+      output: { ...available, details },
+    }, undefined, readOnly.workspaceHandleById, coding, undefined, { handles: readOnly.workspaceHandleById, tools }));
+    const restricted = { ...available, unavailablePlugin: plugin };
+    assert.deepEqual(show([], manual), restricted);
+    assert.deepEqual(show([install], direct), restricted);
+    assert.deepEqual(show([activation], direct), restricted);
+    assert.deepEqual(show([activation, { ...install, origin: 'extension' }], direct), restricted);
+    assert.deepEqual(show([activation], manual), { ...available, details: manual });
+    assert.deepEqual(show([activation, install], direct), { ...available, details: direct });
+  }
 });
 
 test('coding read resumes from the returned UTF-8 byte cursor and reconstructs both long lines exactly', () => {

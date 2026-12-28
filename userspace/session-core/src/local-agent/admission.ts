@@ -12,7 +12,8 @@ import { capacityTicket, type CapacityCall } from './agentCapacity.js';
 import { approvalNeedsAgentReview } from './approvalReview.js';
 import { controlWait, pendingWakeups, projectTicket } from './sessionWake.js';
 import { requestResourceBindings } from './workspaceBindings.js';
-import { reduceWorkspaceBindings, type WorkspaceState } from './resourceProjection.js';
+import { activationDirectoryIds } from './resourceProjection.js';
+import { setupInputError, setupRequestError, isPluginSetup } from './pluginSetup.js';
 import { decodeSessionControlCall } from './sessionControls.js';
 
 /** New writes are admitted here; replay preserves already-recorded failure facts. */
@@ -106,23 +107,6 @@ function admitCommandBatch(current: LoopSnapshot, command: ConversationCommand, 
     || todos.length !== 0) throw new Error('plan_command_event_batch_invalid');
 }
 
-// The receipt's addressable bindings include files. Preparation receives only the directories
-// the run owned when that receipt was written, even after a later workspace edit.
-function activationDirectoryIds(events: readonly SessionEvent[], through: number): string[] {
-  let workspace: WorkspaceState = { creationWorkspaceBindings: [], sessionDirectoryIndexes: [], workspaceBindings: [] };
-  let directories: WorkspaceState['workspaceBindings'] = [];
-  for (const event of events) {
-    if (event.sequence > through) break;
-    if (event.type === 'run.started') directories = event.payload.workspaceBindings;
-    if (event.type === 'session.created' || event.type === 'session.workspaces.updated'
-      || event.type === 'session.directory-index.attached' || event.type === 'session.directory-index.detached') {
-      workspace = reduceWorkspaceBindings(workspace, event);
-      directories = workspace.workspaceBindings;
-    }
-  }
-  return directories.map(binding => binding.workspaceId);
-}
-
 function admitActivationRequest({ state, events }: LoopSnapshot,
   event: Extract<NewSessionEvent, { type: 'session.plugins.requested' | 'session.plugins.activated' }>, batch: readonly NewSessionEvent[], index: number): void {
   const { providerCallId, pluginUris } = event.payload;
@@ -172,6 +156,7 @@ function admitActivationRequest({ state, events }: LoopSnapshot,
   // Hosted capabilities share the request receipt, not the local function-call namespace.
   const localFunctions = receipt.tools.filter(tool => tool.origin !== 'providerHosted');
   const declarations = new Map(localFunctions.map(tool => [tool.canonicalName, tool]));
+  const setups: { name: string; registrationId: string }[] = [];
   for (const call of calls) {
     if (call === source) continue;
     const wire = call.wireName ?? nativeCalls.get(call.providerCallId)?.name;
@@ -181,9 +166,22 @@ function admitActivationRequest({ state, events }: LoopSnapshot,
     }
     const tool = declarations.get(call.toolName);
     if (!tool || !['coreBuiltin', 'extension'].includes(tool.origin) || tool.availability !== 'callable'
-      || wire !== undefined && wire !== tool.wireName || !call.error && !kernelRequests.has(call.callId)) {
+      || wire !== undefined && wire !== tool.wireName) {
       throw new Error('plugin_activation_batch_invalid');
     }
+    if (isPluginSetup(call.toolName) && typeof call.arguments === 'string') {
+      let input: unknown;
+      try { input = JSON.parse(call.arguments); } catch { /* already rejected during decoding */ }
+      const id = input && typeof input === 'object' && 'registrationId' in input ? input.registrationId : undefined;
+      const expected = setupRequestError(events, event.runId, setups, call.toolName, id);
+      if (expected) {
+        if (kernelRequests.has(call.callId) || JSON.stringify(call.error) !== JSON.stringify(setupInputError(expected, call.providerCallId))) {
+          throw new Error('plugin_activation_batch_invalid');
+        }
+      } else if (call.error?.code.startsWith('plugin_setup_')) throw new Error('plugin_activation_batch_invalid');
+      else if (!call.error && typeof id === 'string') setups.push({ name: call.toolName, registrationId: id });
+    }
+    if (!call.error && !kernelRequests.has(call.callId)) throw new Error('plugin_activation_batch_invalid');
   }
 }
 

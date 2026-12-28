@@ -5,6 +5,80 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+include!(concat!(env!("OUT_DIR"), "/native_plugins.rs"));
+
+pub struct NativeDescriptor {
+    pub slug: &'static str,
+    pub id: &'static str,
+    pub registration_id: &'static str,
+    pub uri: &'static str,
+    pub name: &'static str,
+    pub entry: &'static str,
+    pub effect: &'static str,
+    pub runtime: &'static str,
+    pub bundled: bool,
+    pub storage: &'static str,
+}
+
+impl NativePlugin {
+    pub fn from_uri(uri: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.uri() == uri)
+    }
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.id() == id)
+    }
+    pub fn from_registration(id: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.registration_id() == id)
+    }
+
+    pub fn slug(self) -> &'static str {
+        self.descriptor().slug
+    }
+    pub fn id(self) -> &'static str {
+        self.descriptor().id
+    }
+    pub fn registration_id(self) -> &'static str {
+        self.descriptor().registration_id
+    }
+    pub fn uri(self) -> &'static str {
+        self.descriptor().uri
+    }
+    pub fn name(self) -> &'static str {
+        self.descriptor().name
+    }
+    pub fn entry(self) -> &'static str {
+        self.descriptor().entry
+    }
+    pub fn bundled(self) -> bool {
+        self.descriptor().bundled
+    }
+}
+
+/// An explicit distribution choice. The user environment cannot change a running Host.
+pub const MINIMAL_CLI: bool = matches!(option_env!("ACHBIT_BUNDLED_PLUGINS"), Some(mode) if matches!(mode.as_bytes(), b"none"));
+
+const fn bundled(flag: Option<&str>) -> bool {
+    if MINIMAL_CLI {
+        return false;
+    }
+    match flag {
+        Some(value) => !matches!(value.as_bytes(), b"0"),
+        None => true,
+    }
+}
+
+pub fn bundles_arxiv() -> bool {
+    NativePlugin::Arxiv.bundled()
+}
+
+/// Distribution choice shared by Host, provider and offline upgrade preflight.
+/// Runtime settings cannot enable a missing fallback.
+pub fn bundles_pdf_reader() -> bool {
+    NativePlugin::Pdf.bundled()
+}
+
 /// The Host and GUI use the same installed plugin IDs. Preserve declaration order
 /// for development discovery. The GUI interprets the role and description values.
 pub fn ui_plugin_slots() -> &'static [&'static str] {

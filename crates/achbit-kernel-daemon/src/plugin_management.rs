@@ -197,27 +197,28 @@ fn registrations(settings: &Value) -> Result<Vec<(String, Value)>, String> {
 }
 
 pub(crate) fn inventory_owned(state: &AppState) -> Result<Value, String> {
-    let settings = state
-        .gui
-        .lock()
-        .expect("gui state lock")
-        .user_settings
-        .clone();
+    let transition = state.local_agent.runtime_transition()?;
+    let (settings, packages) = {
+        let gui = state.gui.lock().expect("gui state lock");
+        (
+            crate::managed_plugins::preferences(&gui.paths.settings_path)?,
+            gui.paths.directories.data_dir.join("plugins/packages"),
+        )
+    };
     let mut plugins = Vec::new();
     for (_, mut plugin) in registrations(&settings)? {
         plugin["application"] = inspected_application(state, &plugin, plugin["enabled"] == true);
         plugins.push(plugin);
     }
+    drop(transition);
+    for plugin in &mut plugins {
+        crate::plugin_installation::attach_marketplace(&packages, plugin);
+    }
     Ok(json!({"plugins":plugins}))
 }
 
 pub(crate) async fn inventory(ReadyState(state): ReadyState) -> Json<ApiResponse> {
-    match tokio::task::spawn_blocking(move || {
-        let _transition = state.local_agent.runtime_transition()?;
-        inventory_owned(&state)
-    })
-    .await
-    {
+    match tokio::task::spawn_blocking(move || inventory_owned(&state)).await {
         Ok(Ok(value)) => ApiResponse::ok(value),
         Ok(Err(error)) => ApiResponse::error("plugin_inventory_failed", error),
         Err(error) => ApiResponse::error("plugin_inventory_failed", error.to_string()),
@@ -239,18 +240,25 @@ fn manage_owned(state: &AppState, request: ManageRequest) -> Json<ApiResponse> {
         Ok(guard) => guard,
         Err(error) => return ApiResponse::error("runtime_transition_lock_failed", error),
     };
-    let settings = state
-        .gui
-        .lock()
-        .expect("gui state lock")
-        .user_settings
-        .clone();
+    let settings = {
+        let gui = state.gui.lock().expect("gui state lock");
+        match crate::managed_plugins::preferences(&gui.paths.settings_path) {
+            Ok(settings) => settings,
+            Err(error) => return ApiResponse::error("plugin_inventory_failed", error),
+        }
+    };
     let target = match &request {
         ManageRequest::Enable { target }
         | ManageRequest::Disable { target }
         | ManageRequest::Remove { target }
         | ManageRequest::Update { target, .. } => target,
     };
+    if crate::managed_plugins::requires_qualified_id(target) {
+        return ApiResponse::error(
+            "plugin_target_invalid",
+            "Specify the exact installed path or registrationId. For native plugins use the exact native registrationId from the Host.",
+        );
+    }
     let entries = match registrations(&settings) {
         Ok(entries) => entries,
         Err(error) => return ApiResponse::error("plugin_inventory_failed", error),
@@ -321,7 +329,7 @@ fn manage_owned(state: &AppState, request: ManageRequest) -> Json<ApiResponse> {
     let mut response = crate::settings_api::apply_user_settings_patch_locked(
         state,
         transition,
-        json!({"patches":{(key):serde_json::to_string(&sources).expect("sources serialize")}}),
+        json!({"expectedPluginSources":{(key.as_str()):settings[&key]}, "patches":{(key):serde_json::to_string(&sources).expect("sources serialize")}}),
         if enabled && plugin["kind"] == "service" {
             plugin["id"].as_str()
         } else {
@@ -330,6 +338,17 @@ fn manage_owned(state: &AppState, request: ManageRequest) -> Json<ApiResponse> {
     );
     if response.0.ok {
         plugin["enabled"] = json!(enabled);
+        if !removed {
+            let packages = state
+                .gui
+                .lock()
+                .expect("gui state lock")
+                .paths
+                .directories
+                .data_dir
+                .join("plugins/packages");
+            crate::plugin_installation::attach_marketplace(&packages, &mut plugin);
+        }
         if let Some(data) = response.0.data.as_mut() {
             data["plugin"] = plugin.clone();
             data["registration"] = if removed {

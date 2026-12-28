@@ -5,7 +5,7 @@ fail() { printf 'Achbit CLI: %s\n' "$*" >&2; exit 1; }
 launcher=$(readlink -f -- "$0") || fail "Cannot resolve $0."
 root=$(dirname "$launcher")
 [ "$(uname -m)" = '@MACHINE@' ] || fail 'This package requires Linux @MACHINE@.'
-for file in achbit-cli.bin achbit-kernel achbit-host-web achbit-first-party-provider; do
+for file in @PROGRAMS@; do
     [ -x "$root/$file" ] || fail "Missing or non-executable $file. Extract the complete archive."
 done
 for file in session-core/dist/sessionServiceBridge.js node_modules/@achbit/protocol/dist/index.js; do
@@ -29,12 +29,16 @@ export ACHBIT_NODE
     await import(pathToFileURL(process.argv[1]))
 ' "$root/node_modules/@achbit/protocol/dist/index.js" >/dev/null ||
     fail "Cannot load the protocol with $version. Check the archive and set ACHBIT_NODE to Node.js 20.10+ with JSON import attributes."
-libraries=$(LC_ALL=C ldd "$root/achbit-cli.bin" "$root/achbit-kernel" "$root/achbit-host-web" "$root/achbit-first-party-provider" 2>&1) ||
+check_libraries() {
+    for file in @PROGRAMS@; do set -- "$@" "$root/$file"; done
+    LC_ALL=C ldd "$@"
+}
+libraries=$(check_libraries 2>&1) ||
     fail "Install glibc @GLIBC@+, libdbus-1 and libgcc with your system administrator. $libraries"
 case "$libraries" in *'not found'*) fail "Missing libraries (glibc @GLIBC@+, libdbus-1 and libgcc required): $libraries" ;; esac
 if [ "${1:-}" = --check-env ]; then
     printf 'Linux @MACHINE@, glibc @GLIBC@+ libraries available, Node.js %s (%s)\n' "$version" "$ACHBIT_NODE"
-    command -v bwrap >/dev/null || printf 'Optional: Bubblewrap is required for workspace sandbox shell commands.\n'
+    command -v bwrap >/dev/null || printf 'Optional: Bubblewrap is required for workspace sandbox shell commands and the independent GitHub plugin.\n'
     printf 'Remote desktop connections require SSH local TCP forwarding to loopback.\n'
     exit 0
 fi

@@ -3905,6 +3905,7 @@
         "input": { "$ref": "#/$defs/JsonObject" },
         "workspaceBindings": { "type": "array", "items": { "$ref": "#/$defs/Id" } },
         "planAuthorities": { "type": "array", "items": { "$ref": "#/$defs/PlanAuthority" } },
+        "sameBatchReadOf": { "$ref": "#/$defs/Id" },
         "nonWorkspaceAuthority": {
           "type": "object",
           "additionalProperties": false,

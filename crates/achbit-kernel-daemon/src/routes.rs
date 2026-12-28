@@ -52,6 +52,38 @@ pub(crate) fn build_app(state: HostState) -> Router {
         )
         .route("/api/llm/probe", post(llm_probe))
         .route(
+            "/api/host/plugins/v2/status",
+            get(crate::managed_plugins::status),
+        )
+        .route(
+            "/api/host/plugins/v2/market",
+            get(crate::managed_plugins::market),
+        )
+        .route(
+            "/api/host/plugins/v2/market/catalog",
+            get(crate::managed_plugins::market_search::desktop),
+        )
+        .route(
+            "/api/host/plugins/v2/market/search",
+            post(crate::managed_plugins::market_search::search),
+        )
+        .route(
+            "/api/host/plugins/v2/plan",
+            post(crate::managed_plugins::plan),
+        )
+        .route(
+            "/api/host/plugins/v2/apply",
+            post(crate::managed_plugins::apply),
+        )
+        .route(
+            "/api/host/plugins/v2/operation",
+            post(crate::managed_plugins::operation),
+        )
+        .route(
+            "/api/host/plugins/v2/cancel",
+            post(crate::managed_plugins::cancel),
+        )
+        .route(
             "/api/host/plugins/install",
             post(crate::plugin_installation::install),
         )

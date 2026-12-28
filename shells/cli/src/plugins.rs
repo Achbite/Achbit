@@ -1,10 +1,22 @@
 //! Plugin management uses the same authenticated Host operations as Settings.
+mod pilot;
+pub(crate) mod preflight;
 use crate::Outcome;
 use achbit_kernel_client::HttpKernelClient;
+
 use serde_json::{json, Value};
+
+pub(crate) fn usage() -> String {
+    format!(
+        "{}\n{}",
+        crate::language().text("cli.pluginsUsage"),
+        pilot::USAGE
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginCommand {
+    Pilot(pilot::Command),
     List(Option<String>),
     Github(String),
     Capabilities,
@@ -19,6 +31,9 @@ pub enum PluginCommand {
 }
 impl PluginCommand {
     pub fn parse(words: &[&str]) -> Result<Self, String> {
+        if let Some(command) = pilot::parse(words)? {
+            return Ok(Self::Pilot(command));
+        }
         match words {
             [] | ["list"] | ["status"] => Ok(Self::List(None)),
             ["status", target] => Ok(Self::List(Some((*target).into()))),
@@ -39,7 +54,7 @@ impl PluginCommand {
             ["enable", target] => Ok(Self::Enable((*target).into())),
             ["disable", target] => Ok(Self::Disable((*target).into())),
             ["remove", target] => Ok(Self::Remove((*target).into())),
-            _ => Err(crate::language().text("cli.pluginsUsage").into()),
+            _ => Err(usage()),
         }
     }
 }
@@ -109,6 +124,7 @@ async fn github(client: &HttpKernelClient, action: &str) -> Result<Outcome, Stri
 
 pub async fn run(client: &HttpKernelClient, command: PluginCommand) -> Result<Outcome, String> {
     let mut value = match command {
+        PluginCommand::Pilot(command) => return pilot::run(client, command).await,
         PluginCommand::Github(action) => return github(client, &action).await,
         PluginCommand::List(target) => {
             let mut inventory = client
@@ -116,6 +132,20 @@ pub async fn run(client: &HttpKernelClient, command: PluginCommand) -> Result<Ou
                 .await
                 .map_err(|error| error.to_string())?;
             if let Some(target) = target {
+                if let Some(plugin) = achbit_host_connection::plugin_artifact::NativePlugin::ALL
+                    .into_iter()
+                    .find(|p| p.slug() == target || p.id() == target)
+                {
+                    let status=client.plugin_pilot("status", None).await.map_err(|e|format!(
+                        "Unable to disambiguate {target}. Use an exact registrationId from plugins list. {e}"
+                    ))?;
+                    if pilot::status_for(&status, plugin)?["state"] != "bundled" {
+                        return Err(format!(
+                            "Use {} or an exact registrationId from plugins list.",
+                            plugin.registration_id()
+                        ));
+                    }
+                }
                 let items = inventory["plugins"]
                     .as_array()
                     .ok_or("Invalid plugin inventory")?;

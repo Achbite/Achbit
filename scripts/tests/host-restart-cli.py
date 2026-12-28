@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Automatic Host shutdown and bare CLI startup serialize without losing conversation turns."""
+"""Automatic and explicit Host shutdown hand off to the next CLI without losing work."""
 from contextlib import closing
 import fcntl
 import http.server
@@ -9,10 +9,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
 import time
+from urllib.parse import urlsplit
 
 spec = importlib.util.spec_from_file_location('support', Path(__file__).with_name('support.py'))
 fixture = importlib.util.module_from_spec(spec)
@@ -46,6 +48,59 @@ class Provider(fixture.MockProviderHandler):
         except BaseException as error:
             self.provider_state.record_failure(error)
             self.close_connection = True
+
+
+def explicit_restart(environment, connection_file):
+    def cli(action):
+        return subprocess.Popen([str(fixture.CLI_BINARY), action], cwd=fixture.ROOT, env=environment,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def completed(client):
+        with client:
+            try:
+                out, err = client.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                client.kill()
+                raise
+        require(client.returncode == 0, f'{client.args[-1]} exit={client.returncode}\n{out}\n{err}')
+
+    completed(cli('start-host'))
+    running = True
+    try:
+        original = json.loads(connection_file.read_text())
+        endpoint = urlsplit(original['identity']['address'])
+        # A request that has been accepted but has not supplied its body keeps
+        # graceful HTTP draining alive after the shutdown receipt is delivered.
+        with socket.create_connection((endpoint.hostname, endpoint.port), timeout=5) as stream:
+            stream.sendall((f'POST /api/fs/read HTTP/1.1\r\nHost: {endpoint.netloc}\r\n'
+                            f'x-achbit-host-shell-token: {original["shellToken"]}\r\n'
+                            'Content-Type: application/json\r\nContent-Length: 2\r\n'
+                            'Expect: 100-continue\r\nConnection: close\r\n\r\n').encode())
+            with stream.makefile('rb') as response:
+                require(response.readline().startswith(b'HTTP/1.1 100 Continue'), 'Request was not admitted')
+            completed(cli('stop-host'))
+            running = False
+            with connection_file.with_name('host-start.lock').open('rb') as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    raise AssertionError('Closing Host released startup before HTTP drained')
+            restart = cli('start-host')
+            time.sleep(.2)
+            early_exit = restart.poll()
+        completed(restart)
+        running = True
+        require(early_exit is None, 'Replacement did not wait for HTTP draining')
+        replacement = json.loads(connection_file.read_text())
+        require(original['identity']['instanceId'] != replacement['identity']['instanceId'],
+                'CLI reattached to the closing Host')
+    finally:
+        if running:
+            completed(cli('stop-host'))
+        fixture.wait_until(lambda: not connection_file.exists(), 10, 'Owned Host did not exit')
+    print('[host-restart-cli] PASS: explicit shutdown protects startup through HTTP draining')
 
 
 def run():
@@ -155,6 +210,7 @@ child.on('exit', code => process.exit(code === null ? 1 : code));
             state.assert_healthy()
             print('[host-restart-cli] PASS: startup lock protects live Session, closing Host hands off, '
                   'four bare CLI turns preserve history, exactly four requests/releases, automatic cleanup')
+            explicit_restart(dict(environment, ACHBIT_SESSION_BRIDGE=str(fixture.SESSION_BRIDGE)), connection_file)
         finally:
             server.finish_first.set()
             server.finish_second.set()

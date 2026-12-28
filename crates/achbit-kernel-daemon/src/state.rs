@@ -149,7 +149,8 @@ impl GuiState {
         directories.create().map_err(|error| error.to_string())?;
         achbit_host_connection::startup::timing("kernel.config_directories");
         let paths = HostPaths::in_directories(directories);
-        let config_root_lease = ConfigRootLease::acquire(&paths.root_owner_lease_path)?;
+        let config_root_lease = ConfigRootLease::acquire_for_host(&paths.root_owner_lease_path)?;
+        crate::managed_plugins::startup(&directories.data_dir);
         achbit_host_connection::startup::timing("kernel.config_lease");
         crate::credential_vault::prepare_startup(&paths)?;
         let preparation = crate::config_setup::prepare_locked(&paths)?;

@@ -52,6 +52,7 @@ pub(crate) struct LocalAgentRuntime {
     pub(crate) conversation_preferences: Arc<tokio::sync::Mutex<()>>,
     run_transitions: Arc<Mutex<HashMap<PreparedRunKey, std::sync::Weak<Mutex<()>>>>>,
     prepared_runs: Arc<Mutex<PreparedRuns>>,
+    reader_resources: crate::local_agent_mcp::ReaderResources,
     active_runtime_settings: Arc<Mutex<Value>>,
     session_store_path: Arc<std::path::PathBuf>,
     tool_record_store_path: Arc<std::path::PathBuf>,
@@ -92,6 +93,7 @@ impl LocalAgentRuntime {
             conversation_preferences: Arc::default(),
             run_transitions: Arc::new(Mutex::new(HashMap::new())),
             prepared_runs: Arc::new(Mutex::new(HashMap::new())),
+            reader_resources: Default::default(),
             active_runtime_settings: Arc::new(Mutex::new(settings.clone())),
             session_store_path: Arc::new(session_store_path.to_path_buf()),
             tool_record_store_path: Arc::new(tool_record_store_path.to_path_buf()),
@@ -102,6 +104,7 @@ impl LocalAgentRuntime {
         self.kernel
             .shutdown_plugins()
             .map_err(|error| format!("{}: {}", error.code, error.message))?;
+        self.reader_resources.clear();
         self.provider_runtimes.clear()
     }
 
@@ -744,8 +747,11 @@ pub(crate) async fn local_agent_run_runtime_prepare(
     let runtime = state.local_agent.clone();
     let gui = state.gui.clone();
     let service = Arc::new(state.session_service.clone());
-    match tokio::task::spawn_blocking(move || runtime.prepare_run_runtime(&gui, service, body))
-        .await
+    let host = state.execution.plugin_host(gui.clone());
+    match tokio::task::spawn_blocking(move || {
+        runtime.prepare_with_host(&gui, service, body, Some(host))
+    })
+    .await
     {
         Ok(Ok(prepared)) => ApiResponse::ok(prepared),
         Ok(Err(error)) => ApiResponse::error(error.code, error.message),

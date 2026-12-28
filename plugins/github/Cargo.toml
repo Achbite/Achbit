@@ -1,0 +1,17 @@
+[package]
+name = "achbit-github"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.86"
+license = "MIT"
+description = "Achbit GitHub integration"
+
+[workspace]
+
+[dependencies]
+base64 = "0.22"
+url = "2"
+serde_json = "1"
+
+[profile.release]
+strip = "symbols"

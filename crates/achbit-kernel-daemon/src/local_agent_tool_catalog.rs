@@ -1,5 +1,5 @@
 use crate::local_agent_mcp::{McpRuntime, McpTool, McpToolEffectScope};
-use crate::local_agent_product_tools::ProductTools;
+use crate::local_agent_product_tools::{is_setup, ProductTools};
 use crate::local_agent_recipe::ToolSelection;
 use achbit_first_party_tools::documents::{self, DocumentContext, DocumentInput};
 use achbit_kernel_runtime::executors::{
@@ -58,7 +58,7 @@ enum ToolExecutorBinding {
     Unavailable,
     Container(Arc<crate::container_tools::Containers>),
     Document {
-        renderer: std::path::PathBuf,
+        renderer: crate::local_agent_cli::NativeExecutable,
     },
 }
 
@@ -183,12 +183,11 @@ pub(crate) const DOCUMENT_RENDER_TOOL: &str = "document.render";
 
 struct DocumentToolProvider {
     instance: String,
+    renderer: crate::local_agent_cli::NativeExecutable,
 }
 
 impl ToolProvider for DocumentToolProvider {
     fn install(self: Box<Self>) -> Result<InstalledToolProvider, ToolCatalogError> {
-        let renderer = crate::local_agent_first_party_plugins::provider_binary()
-            .map_err(|message| ToolCatalogError::new("document_renderer_unavailable", message))?;
         Ok(InstalledToolProvider {
             tools: vec![PendingToolContribution {
                 origin: "extension",
@@ -203,7 +202,7 @@ impl ToolProvider for DocumentToolProvider {
                 effect_scope: CatalogEffectScope::WorkspaceMutation,
                 availability: ToolAvailability::Callable,
                 availability_reason: None, runtime_status: None, logical_target: None,
-                binding: ToolExecutorBinding::Document { renderer },
+                binding: ToolExecutorBinding::Document { renderer: self.renderer },
             }],
             dispose: Box::new(|| Ok(())),
         })
@@ -226,8 +225,16 @@ impl ToolProvider for ProductToolProvider {
                     name: name.into(),
                     description,
                     input_schema,
-                    effect_class: Some(ToolEffectClass::Read),
-                    effect_scope: CatalogEffectScope::LocalRead,
+                    effect_class: Some(if is_setup(name) {
+                        ToolEffectClass::Mutation
+                    } else {
+                        ToolEffectClass::Read
+                    }),
+                    effect_scope: if is_setup(name) {
+                        CatalogEffectScope::External
+                    } else {
+                        CatalogEffectScope::LocalRead
+                    },
                     availability: ToolAvailability::Callable,
                     availability_reason: None,
                     runtime_status: None,
@@ -709,13 +716,13 @@ impl ToolCatalogSnapshot {
                 })
             })
             .transpose()?;
-        let document_provider =
-            product
-                .document_instance
-                .as_ref()
-                .map(|instance| DocumentToolProvider {
-                    instance: instance.clone(),
-                });
+        let document_provider = product
+            .document_instance
+            .as_ref()
+            .map(|(instance, renderer)| DocumentToolProvider {
+                instance: instance.clone(),
+                renderer: renderer.clone(),
+            });
         let builtin =
             BuiltinToolProvider::prepare(executor_config, secret_provider, enable_web_search)?;
         let mut providers: Vec<Box<dyn ToolProvider>> = vec![
@@ -835,7 +842,15 @@ impl ToolCatalogSnapshot {
         }
 
         if let Some(names) = &selection.kernel {
-            if let Some(name) = names.iter().find(|name| !contributions.contains_key(*name)) {
+            // A recipe allows setup while targets exist. Once the last target
+            // changes, rebuilding the view must not require the spent action.
+            let conditional_setup = matches!(
+                contributions.get("plugin.search").map(|tool| &tool.binding),
+                Some(ToolExecutorBinding::Product(product)) if product.supports_plugin_setup()
+            );
+            if let Some(name) = names.iter().find(|name| {
+                !contributions.contains_key(*name) && !(conditional_setup && is_setup(name))
+            }) {
                 return Err(rollback_installation(
                     ToolCatalogError::new(
                         "task_tool_unavailable",
@@ -1084,6 +1099,25 @@ impl PreparedCatalogBinding {
         matches!(&self.entry().binding, ToolExecutorBinding::Mcp(_))
     }
 
+    /// Some workspace and read tools launch a separate executable only for
+    /// specific inputs. Keep their write scope and background semantics intact.
+    pub(crate) fn starts_document_process(&self, input: &PreparedToolInput) -> bool {
+        match (&self.entry().binding, input) {
+            (ToolExecutorBinding::Document { .. }, PreparedToolInput::Document(doc)) => {
+                doc.needs_renderer()
+            }
+            (
+                ToolExecutorBinding::Product(product),
+                PreparedToolInput::Dynamic { arguments, .. },
+            ) => {
+                self.tool_name() == "skill.read"
+                    && arguments["name"] == "achbit-documents"
+                    && product.independent_guide().is_some()
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn container_adapter(&self) -> Option<&crate::container_tools::Containers> {
         match &self.entry().binding {
             ToolExecutorBinding::Container(adapter) => Some(adapter),
@@ -1260,8 +1294,21 @@ impl PreparedCatalogBinding {
             ToolExecutorBinding::Document { .. } => documents::prepare(raw_arguments)
                 .map(PreparedToolInput::Document)
                 .map_err(|error| ToolCatalogError::new(error.code, error.message)),
-            ToolExecutorBinding::Product(_) => {
-                let targets = if let Some(target) = self.logical_target() {
+            ToolExecutorBinding::Product(product) => {
+                let targets = if is_setup(self.tool_name()) {
+                    vec![product
+                        .setup_target(self.tool_name(), &raw_arguments)
+                        .map_err(|message| ToolCatalogError {
+                            code: "tool_input_invalid",
+                            input_issues: Some(vec![ToolInputIssue::new(
+                                "$",
+                                "pluginSetup",
+                                &message,
+                                None,
+                            )]),
+                            message,
+                        })?]
+                } else if let Some(target) = self.logical_target() {
                     vec![target.to_owned()]
                 } else {
                     product_logical_targets(self.tool_name(), &raw_arguments)?
@@ -1353,13 +1400,13 @@ impl PreparedCatalogBinding {
                     0,
                     "before",
                 );
-                let result = documents::render(
+                let result = renderer.render_document(
                     &input,
                     DocumentContext {
                         invocation_id,
                         workspace_id,
                         target: std::path::Path::new(target),
-                        renderer,
+                        renderer: &renderer.executable,
                         cancelled: &|| context.cancellation.is_cancelled(),
                     },
                 );
@@ -1425,7 +1472,16 @@ impl PreparedCatalogBinding {
                     arguments: input, ..
                 },
             ) => {
-                let result = product.call(self.tool_name(), input);
+                let result = if is_setup(self.tool_name()) {
+                    product.apply_setup(self.tool_name(), &input, &context.cancellation)
+                } else {
+                    product.call_with_execution(
+                        self.tool_name(),
+                        input,
+                        &context.cancellation,
+                        cleanup,
+                    )
+                };
                 Ok(match result {
                     Ok(output) => KernelToolExecutionResult {
                         invocation_id: invocation_id.into(),

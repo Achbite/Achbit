@@ -35,7 +35,7 @@ import AchbitSidebar from './AchbitSidebar';
 import { AgentSetupConversationContext, agentSetupConversations } from '../../components/collaboration/agentSetupConversation';
 import { useCollaborationMode } from '../../components/collaboration/projectView';
 import { TeamSettingsNavigation, type TeamSettingsTarget } from '../../components/collaboration/TeamSettingsButton';
-import { ModelSettingsNavigation, type ModelSettingsTarget } from '../../components/settings-center/modelSettingsNavigation';
+import { ModelSettingsNavigation, PluginSettingsNavigation, type ModelSettingsTarget } from '../../components/settings-center/modelSettingsNavigation';
 import { useSettingsEscape } from '../../components/settings-center/useSettingsEscape';
 import SidebarMenu from './SidebarMenu';
 import { InlineSidebarTitle } from './InlineSidebarTitle';
@@ -80,7 +80,7 @@ const ProjectEnvironmentSettings = lazy(
 );
 
 type PositionedMenu<T> = { value: T; x: number; y: number };
-type SettingsLink = { initialPage: 'plugins' } | { initialGeneralSetting: string };
+type SettingsLink = { initialPage: 'plugins'; initialPluginSearch?: string } | { initialGeneralSetting: string };
 type FolderAction =
   | { kind: 'create' }
   | {
@@ -190,7 +190,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
       settingsOpener.current ??= interaction ? interaction.capture() : captureFocusReturn();
       if (settingsPanel.current) focusOpenedPanel(settingsPanel.current, settingsClose.current, interaction);
     } else if (!settingsOpen && settingsOpener.current) {
-      returnInteractionFocus(settingsOpener.current, interaction?.keyboard ?? true);
+      returnInteractionFocus(settingsOpener.current, settingsOpener.current.target instanceof HTMLTextAreaElement || (interaction?.keyboard ?? true));
       settingsOpener.current = null;
     }
     previousSettingsOpen.current = settingsOpen;
@@ -450,7 +450,9 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
     </>;
   };
   return (
-    <TeamSettingsNavigation.Provider value={team => openSettings(null, team)}><ModelSettingsNavigation.Provider value={openSettings}><div className={`achbit-gui-workbench${settingsOpen ? ' achbit-gui-workbench--settings' : ''}${navigationCollapsed ? ' achbit-gui-workbench--navigation-collapsed' : ''}${rail.drawer ? ' achbit-gui-workbench--drawer' : ''}`}
+    <TeamSettingsNavigation.Provider value={team => openSettings(null, team)}><ModelSettingsNavigation.Provider value={openSettings}>
+      <PluginSettingsNavigation.Provider value={opener => openSettings(null, null, { initialPage: 'plugins', initialPluginSearch: 'PDF' }, opener)}>
+      <div className={`achbit-gui-workbench${settingsOpen ? ' achbit-gui-workbench--settings' : ''}${navigationCollapsed ? ' achbit-gui-workbench--navigation-collapsed' : ''}${rail.drawer ? ' achbit-gui-workbench--drawer' : ''}`}
       ref={workbench} data-host-status={apiStatus} style={{ '--ac-navigation-width': `${navigationWidth.width}px` } as React.CSSProperties}
       onKeyDown={(event) => {
         if (settingsOpen && event.key !== 'Escape') event.stopPropagation();
@@ -794,7 +796,7 @@ const AchbitWorkbenchLayout: React.FC<AchbitWorkbenchLayoutProps> = ({
           </div>
         </section>
       )}
-    </div></ModelSettingsNavigation.Provider></TeamSettingsNavigation.Provider>
+    </div></PluginSettingsNavigation.Provider></ModelSettingsNavigation.Provider></TeamSettingsNavigation.Provider>
   );
 };
 

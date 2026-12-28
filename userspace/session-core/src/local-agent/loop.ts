@@ -25,7 +25,8 @@ import { coordinatorAudience, usesProjectInbox } from './sessionMode.js';
 import { consumeProvider, replayCallIds } from './loopProvider.js';
 import { capacityTicket, CapacityStartUnknown } from './agentCapacity.js';
 import { TruncatedToolOutput } from './truncatedOutput.js';
-import { finishPluginActivation, interruptedActivation } from './pluginActivation.js';
+import { approvedSetup } from './pluginSetup.js';
+import { finishPluginActivation, interruptedActivation, preparedToolView } from './pluginActivation.js';
 export type { LoopSnapshot } from './loopTypes.js';
 export type { LoopCommand } from './loopTypes.js';
 export type { LoopResult } from './loopTypes.js';
@@ -131,6 +132,9 @@ export async function runAgentLoop(
       if (pending.length) await commit(current => interruptedApprovalReviews(current, runId, deps.nextId));
     }
 
+    // A recovered Kernel receipt predates this dispatch, regardless of
+    // whether its journal write finished before the interruption.
+    const recoveredThrough = command.type === 'recover' ? snapshot.state.revision : 0;
     if (command.type === 'cancel') return await cancelRun(snapshot, command, deps, commit);
     const continuation = snapshot.state.run?.continuation;
     const start = snapshot.events.findLast(event => event.type === 'run.started' && event.runId === runId);
@@ -169,7 +173,34 @@ export async function runAgentLoop(
         restoreApprovals = undefined;
         if (waitingForTools) return waitingForTools;
         const pendingActivation = snapshot.state.pendingPluginActivation;
-        if (pendingActivation) await finishPluginActivation(snapshot, pendingActivation, capabilities.controls, deps, signal);
+        const setup = capabilities.controls && approvedSetup(snapshot, runId, recoveredThrough);
+        const activation = pendingActivation
+          ? await finishPluginActivation(snapshot, pendingActivation, capabilities.controls, deps, signal) : undefined;
+        if (setup && pendingActivation) {
+          // A definitive rejection of a larger selection leaves the approved
+          // subset usable. Never repeat an identical or uncertain preparation.
+          if (activation === 'activated') {
+            const selected = snapshot.state.runToolViews[runId]?.selectedPlugins.plugins;
+            setup.pluginUris = setup.pluginUris.filter(uri => !selected?.some(p => p.uri === uri));
+          } else if (activation !== 'failed') setup.pluginUris = [];
+          else if (pendingActivation.pluginUris.every(uri => setup.pluginUris.includes(uri))) {
+            setup.pluginUris = setup.pluginUris.filter(uri => !pendingActivation.pluginUris.includes(uri));
+          }
+        }
+        if (setup?.pluginUris.length && capabilities.controls) {
+          // Refresh after every foreground sibling, including explicit activation.
+          // The setup call already has a result. Do not invent a provider call.
+          signal.throwIfAborted();
+          const { sessionId } = snapshot.state;
+          const prepared = await capabilities.controls.preparePlugins({ sessionId, runId, ...setup,
+            runtime: runRuntimeSnapshot(snapshot, runId), nextId: deps.nextId, preparation: deps.composition.runPreparation });
+          signal.throwIfAborted();
+          const toolView = preparedToolView(prepared.runtimeSnapshot);
+          if (setup.pluginUris.some(uri => !toolView.selectedPlugins.plugins.some(plugin => plugin.uri === uri))) {
+            throw new LoopFailure('plugin_setup_unavailable', 'The plugin change succeeded, but its tools could not be activated.');
+          }
+          await commit({ type: 'run.tools.prepared', sessionId, runId, payload: { toolView } });
+        }
         if (deps.activity) await deps.activity.waitPending(await deps.readSnapshot(), signal);
 
         throwIfAborted(signal);

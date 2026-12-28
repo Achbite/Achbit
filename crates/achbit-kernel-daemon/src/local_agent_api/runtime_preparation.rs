@@ -53,11 +53,22 @@ impl LocalAgentRuntime {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn prepare_run_runtime(
+        &self,
+        gui: &Arc<Mutex<GuiState>>,
+        service: Arc<dyn crate::local_agent_product_tools::SessionReadPort>,
+        request: PrepareRunRuntimeRequest,
+    ) -> Result<Value, RunPreparationError> {
+        self.prepare_with_host(gui, service, request, None)
+    }
+
+    pub(super) fn prepare_with_host(
         &self,
         gui: &Arc<Mutex<GuiState>>,
         session_service: Arc<dyn crate::local_agent_product_tools::SessionReadPort>,
         mut request: PrepareRunRuntimeRequest,
+        host: Option<crate::host_runtime::PluginHost>,
     ) -> Result<Value, RunPreparationError> {
         validate_identity("sessionId", &request.session_id)?;
         validate_identity("runId", &request.run_id)?;
@@ -577,6 +588,15 @@ impl LocalAgentRuntime {
             )
         }
         .map_err(|error| RunPreparationError::new(error.code, error.message))?;
+        mcp.bind_reader_resources(
+            &self.reader_resources,
+            &request.session_id,
+            &environment["executionTarget"],
+            permissions.network_mode(),
+        );
+        // Selected clients now own their bindings. Do not pin every other
+        // installed reader through a copy of the discovery catalog.
+        plugin_selection.mcp_sources.clear();
         let container_runtime = plugin_selection
             .container_instance()
             .map(|_| {
@@ -606,6 +626,7 @@ impl LocalAgentRuntime {
                     ))
                     .with_plugin_settings(settings.clone(), agent_context.is_some())
                     .with_skill_scope(skill_scope.clone())
+                    .with_plugin_host(host, &recipe.tools)
                     .with_computer_use(plugin_selection.computer_use_instance())
                     .with_desktop(
                         self.kernel

@@ -32,7 +32,7 @@ export function codingToolInstruction(tools: readonly PreparedToolDescriptor[], 
   if (expanded) rules.add('Honor declared tool permissions.');
   const discovery = aliases.get('plugin.search');
   if (shell && discovery && active.some(tool => tool.origin === 'coreBuiltin' && tool.name === 'plugin.search')) {
-    rules.add(`For specialized capabilities, use a matching callable tool or check enabled plugins with ${discovery} before writing a replacement script or adding a dependency. Shell commands keep their own permissions; a denied action is not authorized through another tool.`);
+    rules.add(`For specialized capabilities use a matching callable tool first. Otherwise call ${discovery} once with a single format or service keyword before probing the shell, reading guides or adding dependencies. Wait for results before rephrasing. Parallelize only independent capabilities. Honor requested ranges before default limits and stay within declared bounds. Shell commands keep their own permissions. Respect denials across tools.`);
   }
   if (shell && active.some(tool => tool.origin === 'coreBuiltin' && tool.name === 'process')) {
     rules.add('Long shell commands are automatically managed. Continue independent file operations; final command results arrive automatically without polling. Read command-produced files after consuming the command result.');

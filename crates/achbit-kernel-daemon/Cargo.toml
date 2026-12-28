@@ -17,7 +17,7 @@ tempfile = "3"
 axum.workspace = true
 achbit-kernel-abi.workspace = true
 achbit-host-connection.workspace = true
-achbit-first-party-tools.workspace = true
+achbit-first-party-tools = {workspace = true, features = ["github-host"]}
 achbit-kernel-runtime.workspace = true
 achbit-kernel-tools.workspace = true
 serde.workspace = true
@@ -25,6 +25,9 @@ serde_json = { workspace = true, features = ["raw_value"] }
 tokio = { workspace = true, features = ["process", "io-util", "fs", "signal"] }
 tower-http.workspace = true
 reqwest.workspace = true
+ring = "0.17"
+fs2 = "0.4"
+zip = { version = "6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 hyper.workspace = true
 async-stream.workspace = true
 bytes.workspace = true
@@ -41,7 +44,6 @@ gif = "0.13"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-ring = "0.17"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]

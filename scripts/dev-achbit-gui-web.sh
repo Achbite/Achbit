@@ -143,10 +143,11 @@ if [ -n "$CONFIG_SOURCE" ]; then
 fi
 
 cd "$ROOT_DIR"
+source "$ROOT_DIR/scripts/build-readers.sh"
 if [ "${ACHBIT_DEV_SKIP_BUILD:-0}" != "1" ]; then
   pnpm --filter @achbit/protocol build
   pnpm --filter @achbit/session-core build
-  cargo build -p achbit-first-party-tools -p achbit-kernel-daemon -p achbit-host-web
+  bash scripts/build-dev-host.sh -p achbit-host-web
 fi
 
 NATIVE="${CARGO_TARGET_DIR:-$ROOT_DIR/target}/debug"
@@ -160,8 +161,9 @@ NODE_BIN="$(command -v node)"
 [ -f "$SESSION_BRIDGE" ] || fail "Session bridge not found: $SESSION_BRIDGE" "缺少 Session bridge：$SESSION_BRIDGE"
 [ -f "$VITE_BIN" ] || fail "Vite not found: $VITE_BIN" "缺少 Vite：$VITE_BIN"
 if [ -z "${ACHBIT_RUNTIME_DIR:-}" ]; then
-  GUIDE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/achbit-guides.XXXXXX")"
+  GUIDE_ROOT="$(mktemp -d "$NATIVE/.achbit-guides.XXXXXX")"
   python3 -I -S -B "$ROOT_DIR/scripts/package-runtime.py" guides "$ROOT_DIR" "$GUIDE_ROOT"
+  achbit_stage_development_plugins "$NATIVE" "$GUIDE_ROOT"
   ACHBIT_RUNTIME_DIR="$GUIDE_ROOT"
 fi
 

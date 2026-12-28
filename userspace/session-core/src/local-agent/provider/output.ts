@@ -6,7 +6,7 @@ import {
 import { soloControls, agentTurnPolicy } from '../sessionControls.js';
 import { LoopFailure } from '../loopFailure.js';
 import { APPROVAL_HISTORY_VIEWS } from '../approvalReview.js';
-import { type ProviderToolCodec, decodeProviderToolInput, UndeclaredReadField } from '../providerToolCodec.js';
+import { type ProviderToolCodec, decodeProviderToolInput, InvalidToolField } from '../providerToolCodec.js';
 import { isRecord } from '../loopFacts.js';
 import { sessionReadAllowed } from '../sessionReading.js';
 
@@ -144,8 +144,9 @@ export function decodeProviderOutputBlock(
           error: {
             code: error.code,
             message: error.message,
-            issues: [error instanceof UndeclaredReadField
-              ? { path: `$.${error.field}`, rule: 'additionalProperties', message: error.message }
+            issues: [error instanceof InvalidToolField
+              ? { path: error.field === undefined ? '$' : /^[a-zA-Z_][a-zA-Z_0-9]*$/u.test(error.field) ? `$.${error.field}` : `$[${JSON.stringify(error.field)}]`,
+                rule: error.rule, message: error.message }
               : { path: '$.workspace', rule: 'workspace_binding', message: error.message }],
           },
         };

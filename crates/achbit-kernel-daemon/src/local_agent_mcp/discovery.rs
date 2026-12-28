@@ -22,8 +22,8 @@ pub(super) fn discover_tools(
     session_workdir: Option<&Path>,
 ) -> Result<DiscoveredTools, McpRuntimeError> {
     if server.setting.transport == "cli" {
-        let (definitions, args) = match &server.contract {
-            McpServerContract::FirstParty(tools) => (
+        let (definitions, args, reader) = match &server.contract {
+            McpServerContract::FirstParty { tools, reader } => (
                 tools
                     .iter()
                     .map(|tool| RemoteToolDefinition {
@@ -33,8 +33,14 @@ pub(super) fn discover_tools(
                     })
                     .collect(),
                 split_args(&server.setting.args)?,
+                Some(reader.clone().ok_or_else(|| {
+                    McpRuntimeError::new(
+                        "native_plugin_unavailable",
+                        "Missing native plugin binding.",
+                    )
+                })?),
             ),
-            McpServerContract::LocalCli { tools, args } => (tools.clone(), args.clone()),
+            McpServerContract::LocalCli { tools, args } => (tools.clone(), args.clone(), None),
             McpServerContract::External => {
                 return Err(McpRuntimeError::new(
                     "cli_manifest_missing",
@@ -48,6 +54,7 @@ pub(super) fn discover_tools(
                 command: server.setting.command.clone(),
                 args,
                 entry: server.cli_entry.clone(),
+                reader,
             }),
             definitions,
             revision: 0,
@@ -107,6 +114,10 @@ pub(super) fn append_tools(
             effect_scope: contract.effect_scope,
             binding_requirement: contract.binding_requirement,
             instance: Arc::clone(instance),
+            reader: super::reader_resources::Reader::from_contract(
+                &server.contract,
+                &definition.name,
+            ),
         };
         if tools
             .insert(
@@ -178,7 +189,7 @@ pub(super) fn tool_contract(
                 binding_requirement: McpToolBindingRequirement::None,
             })
         }
-        McpServerContract::FirstParty(tools) => {
+        McpServerContract::FirstParty { tools, .. } => {
             let tool = tools
                 .iter()
                 .find(|tool| tool.remote_name == definition.name)

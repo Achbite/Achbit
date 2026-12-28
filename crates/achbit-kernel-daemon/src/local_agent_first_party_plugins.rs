@@ -1,9 +1,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
-const PROVIDER_BINARY: &str = "achbit-first-party-provider";
 const GITHUB_MANIFEST: &str = include_str!("../../achbit-first-party-tools/manifests/github.json");
 const ARXIV_MANIFEST: &str = include_str!("../../achbit-first-party-tools/manifests/arxiv.json");
 const PDF_MANIFEST: &str = include_str!("../../achbit-first-party-tools/manifests/pdf.json");
@@ -33,7 +31,15 @@ pub(crate) struct FirstPartyPromptContribution {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReaderStorage {
+    pub(crate) rate_field: String,
+    pub(crate) cache_field: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct FirstPartyToolDescriptor {
+    pub(crate) reader_storage: Option<ReaderStorage>,
     pub(crate) remote_name: String,
     pub(crate) canonical_name: String,
     pub(crate) description: String,
@@ -81,15 +87,6 @@ pub(crate) fn descriptors() -> Result<Vec<FirstPartyPluginDescriptor>, String> {
         .collect()
 }
 
-pub(crate) fn provider_binary() -> Result<PathBuf, String> {
-    let executable = std::env::current_exe()
-        .map_err(|error| format!("Cannot locate first-party provider: {error}"))?;
-    let directory = executable
-        .parent()
-        .ok_or_else(|| "Cannot locate first-party provider directory.".to_string())?;
-    Ok(directory.join(format!("{PROVIDER_BINARY}{}", std::env::consts::EXE_SUFFIX)))
-}
-
 fn decode_manifest(encoded: &str) -> Result<FirstPartyPluginDescriptor, String> {
     let manifest: FirstPartyPluginManifest = serde_json::from_str(encoded)
         .map_err(|error| format!("Cannot parse first-party plugin manifest: {error}"))?;
@@ -116,6 +113,15 @@ fn decode_manifest(encoded: &str) -> Result<FirstPartyPluginDescriptor, String> 
             || tool.canonical_name.is_empty()
             || tool.description.trim().is_empty()
             || !tool.input_schema.is_object()
+            || tool.reader_storage.as_ref().is_some_and(|storage| {
+                tool.effect != FirstPartyToolEffect::NetworkRead
+                    || storage.rate_field.is_empty()
+                    || storage.cache_field.as_ref().is_some_and(|key| {
+                        key.is_empty()
+                            || key == &storage.rate_field
+                            || tool.input_schema["properties"]["refresh"]["type"] != "boolean"
+                    })
+            })
             || !remote_names.insert(tool.remote_name.clone())
             || !canonical_names.insert(tool.canonical_name.clone())
             || !contribution_refs.insert(tool.tool_contribution_ref.clone())

@@ -3,6 +3,7 @@
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT_DIR"
+source "$ROOT_DIR/scripts/build-readers.sh"
 [ -f /.dockerenv ] || { printf 'Shared/Linux/Windows builds require the project Docker container.\n' >&2; exit 1; }
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
 GUI_MANIFEST="$ROOT_DIR/shells/achbit-gui/src-tauri/Cargo.toml"
@@ -11,8 +12,10 @@ WINDOWS_TARGET=x86_64-pc-windows-gnu
 PNPM_STORE_DIR="${PNPM_STORE_DIR:-${PNPM_HOME:-$HOME/.local/share/pnpm}/store}"
 ACHBIT_WINDOWS_NODE_BIN="${ACHBIT_WINDOWS_NODE_BIN:-/opt/achbit-node-win64/node.exe}"
 stage=""
+inputs=""
 cleanup() {
   [ -z "$stage" ] || rm -rf -- "$stage"
+  [ -z "$inputs" ] || rm -rf -- "$inputs"
   [ -z "${ACHBIT_BUILD_PID_FILE:-}" ] || rm -f -- "$ACHBIT_BUILD_PID_FILE"
 }
 trap cleanup EXIT
@@ -45,7 +48,7 @@ configure_cache() {
     export SCCACHE_DIR="${SCCACHE_DIR:-$CARGO_TARGET_DIR/.sccache}"
   fi
 }
-host_packages=(-p achbit-kernel-daemon -p achbit-first-party-tools -p achbit-host-web -p achbit-cli)
+host_packages=(-p achbit-kernel-daemon -p achbit-host-web -p achbit-cli)
 case "${1:-}" in
   --check-linux-cli|--linux-cli)
     sdk="$(realpath -m -- "$CARGO_TARGET_DIR/linux-cli-sdk")"
@@ -66,6 +69,9 @@ case "${1:-}" in
       fi
     done
     if [ "$1" = --check-linux-cli ]; then exit 0; fi
+    # A standalone SSH/CLI archive never inherits a desktop preinstall.
+    export ACHBIT_BUNDLED_PLUGINS=none
+    unset ACHBIT_PREINSTALL_DIR ACHBIT_PREINSTALL_SHA256 ACHBIT_DEV_PREINSTALL
     if [ "${3:-}" != --reuse-shared ]; then
       pnpm --store-dir "$PNPM_STORE_DIR" install --frozen-lockfile
       pnpm build:userspace-shared
@@ -78,7 +84,7 @@ case "${1:-}" in
       key="${target//-/_}"
       export ACHBIT_CLI_MACHINE="$machine" "CC_$key=$ROOT_DIR/scripts/linux-cli-cc.sh"
       export "CARGO_TARGET_${key^^}_LINKER=$ROOT_DIR/scripts/linux-cli-cc.sh"
-      cargo build --locked --release --target "$target" "${host_packages[@]}"
+      achbit_build_host cargo build --locked --release --target "$target" "${host_packages[@]}"
       python3 scripts/package-runtime.py linux-cli "$machine" "$ROOT_DIR" "$CARGO_TARGET_DIR/$target/release" "$2"
     done
     ;;
@@ -118,12 +124,12 @@ case "${1:-}" in
       code)
         started=$SECONDS
         printf '==[build][code][START]== Linux Rust workspace and GUI shell\n'
-        cargo build --release --workspace
+        achbit_build_host cargo build --release --workspace
         cargo build --release --manifest-path "$GUI_MANIFEST"
         printf '==[build][code][DONE]== seconds=%s native=%s/release\n' "$((SECONDS - started))" "$CARGO_TARGET_DIR"
         ;;
       native-gui) cargo build --release --manifest-path "$GUI_MANIFEST" ;;
-      daemon) cargo build --release -p achbit-kernel-daemon -p achbit-first-party-tools ;;
+      daemon) achbit_build_host cargo build --release -p achbit-kernel-daemon ;;
       cli) cargo build --release -p achbit-cli ;;
       tui) cargo build --release -p achbit-tui ;;
       *) printf 'Unknown native stage: %s\n' "$2" >&2; exit 2 ;;
@@ -170,7 +176,14 @@ case "${1:-}" in
       kernel_toolchain=(+1.93.0)
       cargo_features+=(--features achbit-kernel-daemon/windows-mxc)
     fi
-    cargo "${kernel_toolchain[@]}" build --release "${target_args[@]}" "${cargo_features[@]}" "${host_packages[@]}" -p achbit-tui
+    if [ "$1" = --runtime ] || [ "${ACHBIT_BUILD_KIND:-normal}" = debug ]; then
+      inputs="$(mktemp -d /tmp/achbit-native.XXXXXXXX)"
+      achbit_development_preinstall "${platform_dir/win64/windows-x64}" "$inputs" cargo "$native"
+    elif [[ -n "${ACHBIT_DEV_PREINSTALL:-}" ]]; then
+      printf 'Local plugin inputs cannot supply a distribution.\n' >&2
+      exit 1
+    fi
+    achbit_build_host cargo "${kernel_toolchain[@]}" build --release "${target_args[@]}" "${cargo_features[@]}" "${host_packages[@]}" -p achbit-tui
     if [ "$platform" = windows ]; then
       # The desktop executor is a sibling program of the Windows GUI.
       cargo build --release "${target_args[@]}" -p achbit-computer-use

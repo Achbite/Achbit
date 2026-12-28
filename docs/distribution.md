@@ -4,7 +4,7 @@
 
 ## English
 
-Bundled plugins start enabled. Open **Settings → Plugins** to turn off those you do not use or turn them back on later. Enabling a plugin makes it available for selection. Each operation still follows its permissions. Search for **Frontend Design**, **Backend Design**, **Code Simplification** or **Skill Creator** to find the bundled guides.
+On a new desktop installation, bundled plugins start enabled. Open **Settings → Plugins** to turn them off or back on. Each operation still follows its permissions. Search for **Frontend Design**, **Backend Design**, **Code Simplification** or **Skill Creator** to find the bundled guides.
 
 Desktop packages include the GUI, CLI, TUI and Node.js. All three interfaces share model settings, conversation history and the background service. For a Linux server, see [Linux CLI and SSH Host](#linux-cli-and-ssh-host). You can run Achbit without installing a development toolchain.
 
@@ -42,9 +42,13 @@ The Windows TUI opens a dedicated console and uses the GUI's terminal font and c
 
 For automatic updates, download the `.AppImage` for your architecture, place it in a directory writable by your user, make it executable, and run it. Add `--cli` or `--tui` for terminal entrypoints. The tar.gz archive provides `Achbit`, `achbit-cli`, and `achbit-tui` and is updated by manual replacement. The desktop environment still needs GTK, WebKitGTK, and ALSA (`libasound2`, for completion sounds). AppImage contains the application update unit, not a complete set of system desktop libraries. See [Execution environments](product/execution-environments.md) for workspace shell requirements.
 
+The standard Linux ARM64 desktop includes PDF Reader, arXiv, Documents and GitHub. No initial plugin download is needed. GitHub needs Bubblewrap and working user namespaces. Signing in and authorizing writes remain separate steps.
+
+An application upgrade keeps separately installed versions, disabled settings and explicit removals. In **Settings → Plugins**, open the marketplace to update a plugin. **Restore preinstalled version** discards a separate installation and its rollback copy and returns to the application version without a download. **Roll back** switches to a previous separately installed version when available. See [plugin recovery](plugins/pdf-reader-pilot.md#install-and-maintain).
+
 ### Linux CLI and SSH Host
 
-For a server without a desktop, use the minimal archive. It includes the CLI and Host. Supply Node.js separately. For the GUI or full-screen TUI, choose a [desktop package](#linux).
+For a server without a desktop, use the minimal archive. It includes the CLI and Host. Supply Node.js separately. The minimal archive omits preinstalled native plugins and Skills. When the remote Host offers an official plugin for a task, approve installation in the conversation to continue. A local desktop installation only supplies plugins for its own Host. For the GUI or full-screen TUI, choose a [desktop package](#linux).
 
 1. Run `uname -m` on the server. On [GitHub Releases](https://github.com/Achbite/Achbit/releases), choose `Achbit-CLI-<version>-linux-x64-minimal.tar.xz` for `x86_64` or `Achbit-CLI-<version>-linux-arm64-minimal.tar.xz` for `aarch64`. Download the matching `.tar.xz.sha256` file alongside it.
 2. In the download directory, run `sha256sum -c` followed by the name of the `.sha256` file. Once it reports `OK`, extract the entire archive and keep its contents together.
@@ -58,7 +62,7 @@ achbit-cli ssh connect --host devbox --remote-cli /opt/achbit/achbit-cli --wait
 
 If Secret Service is unavailable, choose how the SSH Host stores new credentials. On a trusted server run `./achbit-cli auth storage file` to remember them. The encryption key and encrypted files both live under your server account. For memory only, connect the GUI first or run `./achbit-cli start-host`, then use `./achbit-cli auth storage ephemeral`. A Host restart clears memory credentials. You can now add an API key in the connected GUI or run `./achbit-cli auth login openai-codex device` and enter the one-time code in your local browser. See [SSH sign-in](product/model-services.md#sign-in-over-ssh-on-linux).
 
-[Optional PATH registration](#terminal-command-registration) adds `achbit` and `achbit-cli` for this package. Upgrade manually. Finish tasks, close connected clients, stop any persistent Host with `./achbit-cli stop-host`, then replace the complete program directory. Keep user data separate.
+[Optional PATH registration](#terminal-command-registration) adds `achbit` and `achbit-cli` for this package. Before switching, use the new CLI as the SSH user to run `./achbit-cli plugins preflight --previous-dir /path/to/old-package`. Keep the old package if you rely on an offline plugin that has no separate installation. Finish tasks, close connected clients, stop any persistent Host with `./achbit-cli stop-host`, then replace the complete program directory. Keep user data separate.
 
 ### Start or resume a conversation
 
@@ -137,7 +141,7 @@ From 0.6.61, user directories, Debug data directories, environment variables, co
 
 ## 简体中文
 
-随包插件默认启用。在**设置 → 插件**中可以按需停用或重新启用。启用后可供选择，执行操作时仍需满足相应权限。搜索**前端设计**、**后端设计**、**代码简化**或**技能创建**即可找到随包指引。
+首次安装桌面版时，随包插件默认启用。在**设置 → 插件**中可以按需停用或重新启用。执行操作时仍需满足相应权限。搜索**前端设计**、**后端设计**、**代码简化**或**技能创建**即可找到随包指引。
 
 桌面包包含图形界面（GUI）、命令行（CLI）、终端界面（TUI）和 Node.js。三个界面共享模型设置、会话历史和后台服务。Linux 服务器可选用 [Linux CLI 与 SSH Host](#linux-cli-与-ssh-host)。使用时无需安装开发工具链。
 
@@ -173,9 +177,13 @@ Windows 的 TUI 会打开专用控制台，使用 GUI 中选择的终端字体�
 
 需要自动更新时，下载与 CPU 架构匹配的 `.AppImage`，放在当前用户可写的目录，赋予执行权限后运行。加 `--cli` 或 `--tui` 可启动相应的终端界面。`tar.gz` 便携包提供 `Achbit`、`achbit-cli` 和 `achbit-tui`，可通过手动替换整包更新。桌面环境需要提供 GTK、WebKitGTK 和用于完成提示音的 ALSA（`libasound2`）。工作区 Shell 的要求见[执行环境（英文）](product/execution-environments.md)。
 
+Linux ARM64 标准桌面版预装 PDF 阅读、arXiv、Documents 和 GitHub，首次使用无需下载插件。GitHub 需要 Bubblewrap 和可用的用户命名空间。账号登录和写入授权仍需单独确认。
+
+升级应用会保留单独安装的版本，已停用或明确移除的插件也会保持原状。在**设置 → 插件**中打开插件市场可更新插件。**恢复预装版**会移除单独安装的版本和回退副本，直接使用应用随附的版本，无需下载。已有上一个单独安装的版本时，可选**回退**切换到该版本。详见[插件恢复说明（英文）](plugins/pdf-reader-pilot.md#install-and-maintain)。
+
 ### Linux CLI 与 SSH Host
 
-没有桌面环境的服务器可使用精简包，内含 CLI 和 Host，需另备 Node.js。需要图形界面或全屏 TUI 时，请选择[桌面包](#在-linux-上安装)。
+没有桌面环境的服务器可使用精简包，内含 CLI 和 Host，需另备 Node.js。精简包不预装原生插件和 Skill。本机桌面版的预装插件只供本机 Host 使用。远端 Host 找到合适的官方插件并发起安装申请时，可在对话中批准后继续任务。需要图形界面或全屏 TUI 时，请选择[桌面包](#在-linux-上安装)。
 
 1. 在服务器执行 `uname -m`。到 [GitHub Releases](https://github.com/Achbite/Achbit/releases) 下载对应架构的精简包。`x86_64` 选 `Achbit-CLI-<version>-linux-x64-minimal.tar.xz`，`aarch64` 选 `Achbit-CLI-<version>-linux-arm64-minimal.tar.xz`。把同名的 `.tar.xz.sha256` 校验文件下载到同一目录。
 2. 在下载目录中执行 `sha256sum -c`，命令后接 `.sha256` 文件名。校验通过后解压整包，保留目录结构。
@@ -189,7 +197,7 @@ achbit-cli ssh connect --host devbox --remote-cli /opt/achbit/achbit-cli --wait
 
 服务器没有可用的 Secret Service 时，先在远端选择新凭据的保存方式。可信服务器可用 `./achbit-cli auth storage file` 记住登录，密文和密钥分别保存在服务器当前账户下。如需仅在内存中保留凭据，先连接 GUI 或执行 `./achbit-cli start-host`，再用 `./achbit-cli auth storage ephemeral`，Host 重启后需重新登录。接着可在已连接的 GUI 添加 API Key，或执行 `./achbit-cli auth login openai-codex device`，在本地浏览器输入一次性设备码。详见 [SSH 登录说明](product/model-services.md#sign-in-over-ssh-on-linux)。
 
-精简包可按需[注册终端命令](#注册终端命令)，提供 `achbit` 和 `achbit-cli` 两个入口。升级需手动完成。先结束任务并关闭已连接的客户端，如有常驻 Host，用 `./achbit-cli stop-host` 停止，再整体替换程序目录。用户数据单独保存。
+精简包可按需[注册终端命令](#注册终端命令)，提供 `achbit` 和 `achbit-cli` 两个入口。切换前用 SSH 账号运行新版 `./achbit-cli plugins preflight --previous-dir /旧安装目录`。若离线使用的插件还没有单独安装，请保留原安装包。先结束任务并关闭已连接的客户端，如有常驻 Host，用 `./achbit-cli stop-host` 停止，再整体替换程序目录。用户数据单独保存。
 
 ### 开始或继续会话
 

@@ -8,6 +8,10 @@ use std::path::Path;
 
 #[derive(Debug)]
 pub enum TextRangeError {
+    UnsupportedMedia {
+        media_type: &'static str,
+        reason: &'static str,
+    },
     BeyondEnd {
         start_line: u64,
         start_byte: Option<u64>,
@@ -20,6 +24,7 @@ pub enum TextRangeError {
 impl std::fmt::Display for TextRangeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::UnsupportedMedia { reason, .. } => write!(f, "unsupported_file_content: {reason}"),
             Self::BeyondEnd { start_byte: Some(start), file_bytes, .. } => write!(f, "text_read_range_beyond_end: startByte {start} exceeds file size {file_bytes} bytes"),
             Self::BeyondEnd { start_line, file_lines, .. } => write!(f, "text_read_range_beyond_end: startLine {start_line} exceeds file length {file_lines} lines"),
             Self::Other(message) => f.write_str(message),
@@ -94,6 +99,12 @@ pub fn read_text_window_receipt(
     let mut returned_breaks = 0usize;
     let mut classification = lightweight_file_classification(path, &metadata);
     if classification.binary {
+        if classification.extension.as_deref() == Some("pdf") {
+            return Err(TextRangeError::UnsupportedMedia {
+                media_type: "application/pdf",
+                reason: "binary_extension",
+            });
+        }
         return Err("unsupported_file_content: binary_extension".into());
     }
     let mut script = false;
@@ -107,7 +118,14 @@ pub fn read_text_window_receipt(
             digest.update(bytes);
         }
         if offset == 0 {
-            if binary_magic(bytes).is_some() || has_high_control_byte_ratio(bytes) {
+            let magic = binary_magic(bytes);
+            if magic == Some("pdf") {
+                return Err(TextRangeError::UnsupportedMedia {
+                    media_type: "application/pdf",
+                    reason: "binary_content",
+                });
+            }
+            if magic.is_some() || has_high_control_byte_ratio(bytes) {
                 return Err("unsupported_file_content: binary_content".into());
             }
             script = bytes.starts_with(b"#!");

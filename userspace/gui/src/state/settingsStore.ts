@@ -372,8 +372,10 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
     patches: Record<string, UserSettingValue>,
     fallbackError: string,
     projectSnapshot?: SettingSnapshot,
+    disabledSnapshot?: UserSettingValue | null,
+    sourceSnapshot?: Record<string, UserSettingValue | null>,
   ): Promise<UserSettingsActivation | null> => {
-    const result = await patchUserSettings(patches, projectSnapshot ? projectSnapshot.value ?? null : undefined);
+    const result = await patchUserSettings(patches, projectSnapshot ? projectSnapshot.value ?? null : undefined, disabledSnapshot, sourceSnapshot);
     if (!result.ok || !result.data) {
       set({
         errorMessage: projectSnapshot && result.error === 'project_environments_changed'
@@ -408,12 +410,19 @@ export const useSettingsStore = create<SettingsStore>((set, get) => {
     expected?: SettingSnapshot & { key: string },
   ) => {
     const captured = structuredClone(patches);
+    // Compare the list the user saw, before this write waits behind earlier requests.
+    const disabledSnapshot = 'plugins.disabled' in captured ? get().userSettings['plugins.disabled'] ?? null : undefined;
+    const sourceKeys = ['plugins.sources', 'plugins.services', 'workbench.uiPlugins', 'skills.mounts', 'mcp.servers']
+      .filter(key => key in captured);
+    const sourceSnapshot = sourceKeys.length
+      ? Object.fromEntries(sourceKeys.map(key => [key, get().userSettings[key] ?? null]))
+      : undefined;
     const result = pendingWrite.then(() => {
       if (expected && !Object.is(get().userSettings[expected.key], expected.value)) {
         set({ errorMessage: expected.conflictMessage });
         return null;
       }
-      return performUserSettingsPatch(captured, error, expected?.key === PROJECT_ENVIRONMENTS ? expected : undefined);
+      return performUserSettingsPatch(captured, error, expected?.key === PROJECT_ENVIRONMENTS ? expected : undefined, disabledSnapshot, sourceSnapshot);
     });
     pendingWrite = result.then(() => undefined, () => undefined);
     return result;

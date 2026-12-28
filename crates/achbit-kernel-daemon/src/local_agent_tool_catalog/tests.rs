@@ -357,6 +357,55 @@ for line in sys.stdin:
 }
 
 #[test]
+fn inactive_plugin_setup_does_not_break_the_recipe_or_create_a_binding() {
+    let root = tempfile::tempdir().unwrap();
+    let gui = Arc::new(Mutex::new(crate::GuiState::open_at(root.path()).unwrap()));
+    let runtime = crate::host_runtime::HostRuntime::default();
+    let host = runtime.plugin_host(gui);
+    // No disabled registrations remain after the last successful enable.
+    let prepare = |child, host, controls, extra: &str| {
+        let selection = ToolSelection {
+            kernel: Some(vec![
+                "plugin.search".into(),
+                "plugin.enable".into(),
+                extra.into(),
+            ]),
+            controls,
+            ..Default::default()
+        };
+        let product = Arc::try_unwrap(crate::local_agent_product_tools::test_product_tools())
+            .ok()
+            .unwrap()
+            .with_plugin_settings(json!({}), child)
+            .with_plugin_host(host, &selection);
+        ToolCatalogSnapshot::prepare(
+            "extension:conditional-setup",
+            KernelExecutorConfig::default(),
+            Arc::new(EmptySecretProvider),
+            McpRuntime::default(),
+            false,
+            Arc::new(product),
+            &selection,
+        )
+    };
+    let catalog = prepare(false, Some(host.clone()), None, "fs.read").unwrap();
+    assert!(catalog.binding_for_name("plugin.search").is_ok());
+    assert!(catalog.binding_for_name("fs.read").is_ok());
+    assert!(catalog.binding_for_name("plugin.enable").is_err());
+    assert!(catalog.binding_for_name("plugin.install").is_err());
+    assert_eq!(catalog.provider_view().as_array().unwrap().len(), 2);
+    catalog.dispose().unwrap();
+    for result in [
+        prepare(true, Some(host.clone()), None, "fs.read"),
+        prepare(false, Some(host.clone()), Some(vec![]), "fs.read"),
+        prepare(false, None, None, "fs.read"),
+        prepare(false, Some(host), None, "missing.tool"),
+    ] {
+        assert_eq!(result.err().unwrap().code, "task_tool_unavailable");
+    }
+}
+
+#[test]
 fn unknown_task_tools_fail_preparation_instead_of_silent_removal() {
     let selection = ToolSelection {
         kernel: Some(vec!["missing.tool".into()]),
@@ -380,8 +429,12 @@ fn documents_are_selected_extensions_while_process_is_core() {
     for selected in [false, true] {
         let mut product = crate::local_agent_product_tools::test_product_tools();
         if selected {
-            Arc::get_mut(&mut product).unwrap().document_instance =
-                Some("plugin-instance:documents".into());
+            Arc::get_mut(&mut product).unwrap().document_instance = Some((
+                "plugin-instance:documents".into(),
+                crate::local_agent_cli::NativeExecutable::documents()
+                    .unwrap()
+                    .unwrap(),
+            ));
         }
         let catalog = ToolCatalogSnapshot::prepare(
             "extension:documents",
@@ -405,10 +458,61 @@ fn documents_are_selected_extensions_while_process_is_core() {
         let renderer = tools.iter().find(|tool| tool["name"] == "document.render");
         assert_eq!(renderer.is_some(), selected);
         if let Some(renderer) = renderer {
+            let binding = catalog.binding_for_name("document.render").unwrap();
+            for (format, path, starts) in [
+                ("html", "test.html", false),
+                ("markdown", "test.md", false),
+                ("pdf", "test.pdf", true),
+            ] {
+                let input = binding
+                    .canonicalize(json!({"path":path,"format":format,"content":"hello"}))
+                    .unwrap();
+                assert_eq!(binding.starts_document_process(&input), starts);
+            }
             assert_eq!(renderer["origin"], "extension");
             assert_eq!(renderer["pluginUri"], "plugin://documents@builtin");
             assert_eq!(renderer["possibleEffects"], json!(["workspaceMutation"]));
         }
+        catalog.dispose().unwrap();
+    }
+}
+
+#[test]
+fn guide_launch_depends_on_the_executable_bound_to_this_request() {
+    use crate::local_agent_cli::{NativeBinding, NativeExecutable};
+    use achbit_host_connection::plugin_artifact::NativePlugin;
+    let dir = tempfile::tempdir().unwrap();
+    for selected in [false, true] {
+        let mut product = crate::local_agent_product_tools::test_product_tools();
+        if selected {
+            let installed = NativeExecutable {
+                executable: dir.path().join("program"),
+                binding: NativeBinding {
+                    plugin: NativePlugin::Documents,
+                    generation: 0,
+                    sha256: "a".repeat(64),
+                    _lease: crate::managed_plugins::ReaderLease::acquire(dir.path().to_owned())
+                        .unwrap(),
+                },
+            };
+            Arc::get_mut(&mut product).unwrap().document_instance =
+                Some(("plugin-instance:documents".into(), installed));
+        }
+        let catalog = ToolCatalogSnapshot::prepare(
+            "guide",
+            KernelExecutorConfig::default(),
+            Arc::new(EmptySecretProvider),
+            McpRuntime::default(),
+            false,
+            product,
+            &ToolSelection::default(),
+        )
+        .unwrap();
+        let binding = catalog.binding_for_name("skill.read").unwrap();
+        let input = binding
+            .canonicalize(json!({"name":"achbit-documents","path":"SKILL.md"}))
+            .unwrap();
+        assert_eq!(binding.starts_document_process(&input), selected);
         catalog.dispose().unwrap();
     }
 }
@@ -440,6 +544,9 @@ fn document_archive_failure_keeps_the_written_file_and_original_error() {
         "extension:docs",
         vec![Box::new(DocumentToolProvider {
             instance: "plugin-instance:docs".into(),
+            renderer: crate::local_agent_cli::NativeExecutable::documents()
+                .unwrap()
+                .unwrap(),
         })],
     )
     .unwrap();

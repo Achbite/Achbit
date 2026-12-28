@@ -26,6 +26,8 @@ struct CatalogSources {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Artifact {
+    id: String,
+    version: String,
     kind: String,
     download_url: String,
     install: InstallMetadata,
@@ -45,6 +47,16 @@ pub(crate) struct Download {
 }
 
 impl Download {
+    // These are the fields resolved against the built-in directory, never
+    // metadata supplied by an imported package or an install request.
+    pub(super) fn source(&self) -> super::receipt::Source {
+        super::receipt::Source {
+            id: self.artifact.id.clone(),
+            version: self.artifact.version.clone(),
+            sha256: self.artifact.install.sha256.to_ascii_lowercase(),
+        }
+    }
+
     pub(super) fn verify_manifest(&self, inspection: &Value) -> Result<(), String> {
         if inspection["kind"] != self.artifact.kind
             || inspection["id"] != self.artifact.install.manifest_id
@@ -342,7 +354,7 @@ async fn stage(
     })
 }
 
-pub(super) async fn download(request: Selection) -> Result<Download, String> {
+pub(crate) async fn public_catalog() -> Result<(Client, Value), String> {
     let sources: CatalogSources = serde_json::from_str(include_str!(
         "../../../../userspace/protocol/src/pluginMarketplaceSources.json"
     ))
@@ -356,7 +368,13 @@ pub(super) async fn download(request: Selection) -> Result<Download, String> {
         .timeout(Duration::from_secs(300))
         .build()
         .map_err(describe)?;
-    let artifact = select(catalog(&client, &sources).await?, &request)?;
+    let directory = catalog(&client, &sources).await?;
+    Ok((client, directory))
+}
+
+pub(super) async fn download(request: Selection) -> Result<Download, String> {
+    let (client, directory) = public_catalog().await?;
+    let artifact = select(directory, &request)?;
     let url = download_url(&artifact.download_url)?;
     acquire(&client, &artifact, &url).await
 }
@@ -459,6 +477,37 @@ mod tests {
             .unwrap()
             .detail()
             .contains("SHA-256 mismatch"));
+    }
+
+    #[tokio::test]
+    async fn installed_copy_keeps_verified_directory_identity_until_a_resource_changes() {
+        use super::super::receipt::{attach_marketplace, record};
+        use achbit_host_connection::plugin_artifact::copy_plugin;
+
+        let request = selection();
+        let artifact = select(listing(&request), &request).unwrap();
+        let url = download_url(&artifact.download_url).unwrap();
+        let response = Response::from(axum::http::Response::new(ZIP));
+        let download = stage(&artifact, &url, response).await.unwrap();
+        let prepared = prepare_plugin(download.path.to_str().unwrap()).unwrap();
+        let packages = tempfile::tempdir().unwrap();
+        let root = packages.path().join("a".repeat(32)).join("theme");
+        std::fs::create_dir(root.parent().unwrap()).unwrap();
+        let mut plugin = copy_plugin(&prepared.inspection, &root).unwrap();
+        download.verify_manifest(&plugin).unwrap();
+        plugin["registrationId"] = json!("ui:example-theme");
+        record(packages.path(), &mut plugin, &download.source()).unwrap();
+        drop(download);
+        drop(prepared);
+        let expected = json!({"id":"display-id","version":"1","sha256":request.sha256});
+        assert_eq!(plugin["marketplace"], expected);
+        plugin["enabled"] = json!(false);
+        attach_marketplace(packages.path(), &mut plugin);
+        assert_eq!(plugin["marketplace"], expected);
+        std::fs::write(root.join("index.js"), "changed").unwrap();
+        attach_marketplace(packages.path(), &mut plugin);
+        assert!(plugin.get("marketplace").is_none());
+        assert_eq!(plugin["enabled"], false);
     }
 
     #[tokio::test]

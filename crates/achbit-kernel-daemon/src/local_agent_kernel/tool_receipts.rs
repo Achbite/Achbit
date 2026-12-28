@@ -291,6 +291,21 @@ pub(super) fn validate_record_replay(
     record: &Value,
     request: &LocalToolExecutionRequest,
 ) -> Result<(), LocalAgentKernelError> {
+    if !record_matches_call(record, request, &request.call_id, &request.attempt_id) {
+        return Err(LocalAgentKernelError::new(
+            "tool_call_identity_conflict",
+            "callId is already bound to another tool call.",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn record_matches_call(
+    record: &Value,
+    request: &LocalToolExecutionRequest,
+    call_id: &str,
+    attempt_id: &str,
+) -> bool {
     let exact = [
         ("sessionId", request.session_id.as_str()),
         ("runId", request.run_id.as_str()),
@@ -303,19 +318,13 @@ pub(super) fn validate_record_replay(
             request.kernel_catalog_snapshot_ref.as_str(),
         ),
         ("toolBindingRef", request.tool_binding_ref.as_str()),
-        ("callId", request.call_id.as_str()),
-        ("attemptId", request.attempt_id.as_str()),
+        ("callId", call_id),
+        ("attemptId", attempt_id),
         ("toolName", request.tool_name.as_str()),
     ]
     .into_iter()
     .all(|(field, expected)| record.get(field).and_then(Value::as_str) == Some(expected));
-    if !exact || record.get("input") != Some(&request.input) {
-        return Err(LocalAgentKernelError::new(
-            "tool_call_identity_conflict",
-            "callId is already bound to another tool call.",
-        ));
-    }
-    Ok(())
+    exact && record.get("input") == Some(&request.input)
 }
 
 pub(super) fn required_record_string<'a>(

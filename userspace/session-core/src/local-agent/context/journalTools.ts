@@ -1,9 +1,31 @@
 import type { FileAddresses } from '../fileAddresses.js';
-import type { SessionEvent } from '@achbit/protocol';
+import type { SessionEvent, ToolExecutionRecord } from '@achbit/protocol';
 import type { JournalReplay } from './journalIndex.js';
 import { attachToolCall, requiredProviderCallId, providerReasoning } from './providerMessages.js';
 import { rejectionContent, toolResultContent, processResult } from '../modelToolResult.js';
+import { isRecord } from '../controls/validation.js';
 
+/** Compare the model-visible page, never the query, and leave each execution receipt intact. */
+function searchPage(record: ToolExecutionRecord, content: string, pages: Map<string, string>): string {
+  if (record.outcome !== 'completed' || record.toolName !== 'plugin.search'
+    || record.preparedEffect.origin !== 'coreBuiltin' || record.preparedEffect.operation !== 'plugin.search'
+    || record.input.offset || record.input.limit !== undefined) return content;
+  const { output } = record;
+  if (!isRecord(output) || output.details !== undefined || output.nextOffset != null
+    || !Array.isArray(output.plugins) || !output.plugins.length || output.total !== output.plugins.length) return content;
+  // The Host issues a fresh output.revision for every search, even in one Kernel snapshot.
+  const scope = JSON.stringify([record.extensionGenerationRef, record.kernelCatalogSnapshotRef,
+    record.toolBindingRef, record.preparedEffect.providerRef, record.authority]);
+  if (pages.get(content) !== scope) {
+    pages.set(content, scope);
+    return content;
+  }
+  // Keep every URI and the current activation alias even when a later view omits its sibling.
+  const page: unknown = JSON.parse(content);
+  if (!isRecord(page) || !Array.isArray(page.plugins)
+    || !page.plugins.every(p => isRecord(p) && typeof p.uri === 'string' && p.uri)) return content;
+  return JSON.stringify({ ...page, plugins: page.plugins.map(({ uri }) => ({ uri })) });
+}
 
 export function appendToolUpdate(
   event: Extract<SessionEvent, { type: 'tool.requested' |
@@ -66,6 +88,9 @@ export function appendToolUpdate(
     });
   } else if (event.type === 'tool.completed') {
     const approval = approvalsByCallId.get(event.callId);
+    const content = toolResultContent(event.payload.record, approval, resultHandles(event.callId), callCodecs?.get(event.callId)?.codingTools,
+      resourceGuidance.get(`tool-result:${event.callId}`), reader, addresses);
+    const pages = !approval && replay.searchPagesByCall?.get(event.callId);
     messages.push({
       contributionId: `tool-result:${event.callId}`,
       contributionKind: 'journalMessages',
@@ -75,8 +100,7 @@ export function appendToolUpdate(
         toolCallId: event.callId,
         providerCallId: requiredProviderCallId(providerCallIdByLogicalCallId, event.callId),
         toolOutcome: event.payload.record.outcome,
-        content: toolResultContent(event.payload.record, approval, resultHandles(event.callId), callCodecs?.get(event.callId)?.codingTools,
-          resourceGuidance.get(`tool-result:${event.callId}`), reader, addresses),
+        content: pages ? searchPage(event.payload.record, content, pages) : content,
       },
     });
   } else if (event.type === 'process.updated') {
@@ -109,6 +133,17 @@ export function appendProviderTurn(
 ): void {
   const { resultHandles, messages, completionResults, callCodecs, completedTurns } = replay;
   if (event.type === 'provider.turn.settled' && event.payload.outcome !== 'cancelled') {
+    const turn = event.payload;
+    if (!replay.includeReviewEvidence && turn.outcome === 'completed' && turn.purpose === 'agent' && turn.orderedCallIds.length > 1) {
+      const calls = turn.toolCallInputs ?? turn.orderedOutputBlocks?.filter(block => block.kind === 'toolCall');
+      const searches = calls?.filter(call => call.toolName === 'plugin.search');
+      if (searches && searches.length > 1 && replay.reader?.tools?.some(t =>
+        t.canonicalName === 'plugin.search' && t.origin === 'coreBuiltin' && t.availability === 'callable')) {
+        const pages = new Map<string, string>();
+        const byCall = replay.searchPagesByCall ??= new Map();
+        for (const call of searches) byCall.set(call.callId, pages);
+      }
+    }
     if (event.payload.toolCallInputs) {
       messages.push({
         contributionId: `provider-inputs:${event.payload.providerRequestId}`,

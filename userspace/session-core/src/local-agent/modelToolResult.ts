@@ -1,6 +1,8 @@
-import { hasHostShellEnvelope, readHostShellReceipt, sandboxDiagnosticFromOutput, sandboxProgramReport, isManagedProcessSnapshot, type JsonObject, type LocalAgentError, type ManagedProcessSnapshot, type ProviderToolDefinition, type SessionEvent, type ToolExecutionRecord, type ToolInputIssue } from '@achbit/protocol';
-import { encodeWorkspaceIdentity, suppliedLocation } from './providerToolCodec.js';
+import capabilities from './pluginCapabilities.json' with { type: 'json' };
+import { hasHostShellEnvelope, readHostShellReceipt, sandboxDiagnosticFromOutput, sandboxProgramReport, isManagedProcessSnapshot, type ContextCompositionTool, type JsonObject, type LocalAgentError, type ManagedProcessSnapshot, type ProviderToolDefinition, type SessionEvent, type ToolExecutionRecord, type ToolInputIssue } from '@achbit/protocol';
+import { closedToolFields, encodeWorkspaceIdentity, suppliedLocation } from './providerToolCodec.js';
 import { LoopFailure } from './loopFailure.js';
+import { approvedSetupUri, declinedSetupGuidance, unsuccessfulSetupGuidance, isPluginSetup, type SetupBarrier } from './pluginSetup.js';
 import { codingToolText } from './codingTools.js';
 import { absoluteFilePath, type FileAddresses } from './fileAddresses.js';
 import { validLogicalPath } from './workspaceBindings.js';
@@ -51,11 +53,17 @@ export function rejectionContent(error: LocalAgentError & { issues?: ToolInputIs
 }
 
 /** Only suggest an invocation the current request actually declares. No grant or rerun is implied. */
-export type ReadSurface = { tool: ProviderToolDefinition; handles: Handles } | null;
+export type ReadSurface = {
+  tool: ProviderToolDefinition | undefined;
+  handles: Handles;
+  tools?: readonly ContextCompositionTool[];
+  definitions?: readonly ProviderToolDefinition[];
+  setupBarriers?: ReadonlyMap<string, SetupBarrier>;
+} | null;
 const byteCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 function readArguments(reader: ReadSurface, path: string, startByte: number, workspace?: string) {
-  const props = reader?.tool.inputSchema.properties;
-  if (!reader || !object(props) || !props.path || (startByte && !props.startByte) || (workspace && !props.workspace)) return;
+  const props = reader?.tool?.inputSchema.properties;
+  if (!reader?.tool || !object(props) || !props.path || (startByte && !props.startByte) || (workspace && !props.workspace)) return;
   return { tool: reader.tool.name, input: { path, ...(workspace ? { workspace } : {}), ...(props.startByte ? { startByte } : {}) } };
 }
 
@@ -77,7 +85,7 @@ function outputRecovery(value: JsonObject, reader: ReadSurface | undefined, tota
     const read = path && reader && !file?.textReadError && readArguments(reader, path, 0);
     preview[key] = { ...(omitted === undefined ? {} : { omittedBytes: omitted }),
       ...(read ? { read } : file?.textReadError ? { reason: file.textReadError } : !path ? { reason: 'No full archive path was reported for this stream.' }
-        : reader === null ? { reason: 'No file reader is callable in this request.' } : {}) };
+        : reader !== undefined && !reader?.tool ? { reason: 'No file reader is callable in this request.' } : {}) };
   }
   return Object.keys(preview).length ? { outputRecovery: preview } : !Object.keys(files).length
     ? { outputRecovery: { reason: 'No full output archive was reported.' } } : {};
@@ -182,6 +190,66 @@ function extensionOutput(tool: string, out: JsonObject): JsonObject {
   return projected;
 }
 
+function searchResult(out: JsonObject, input: JsonObject, reader?: ReadSurface): JsonObject {
+  const page = { ...(Array.isArray(out.plugins) ? { plugins: entries(out.plugins, 'uri', 'displayName', 'shortDescription') } : {}),
+    ...fields(out, 'total'), ...(typeof out.nextOffset === 'number' ? { nextOffset: out.nextOffset } : {}) };
+  const tools = reader?.tools?.filter(t => t.availability === 'callable');
+  const activate = tools?.find(t => t.origin === 'sessionControl' && t.canonicalName === 'plugin.activate');
+  // A local text match can coexist with a missing capability. Keep the Host's offer
+  // and the user's decision ahead of any suggestion based on the result count.
+  if (object(out.details)) {
+    const { setup } = out.details;
+    if (!object(setup)) return { ...page, details: out.details };
+    const barrier = typeof setup.registrationId === 'string' && reader?.setupBarriers?.get(setup.registrationId);
+    if (barrier) return { ...page, details: { ...fields(setup, 'name', 'uri', 'registrationId'), recovery: barrier.error.message } };
+    if (setup.action === 'check') return { ...page, details: { ...fields(setup, 'name'),
+      recovery: 'This plugin is unavailable on the executing Host. No setup action is offered. Do not search again, use shell commands, scan files or write a substitute. Use an already authorized matching capability if available. Otherwise report only which capability is unavailable and what remains unverified. Keep these routing instructions internal.' } };
+    const offered = tools?.find(t => t.origin === 'coreBuiltin' && isPluginSetup(t.canonicalName) && t.canonicalName === setup.tool);
+    const props = offered && reader?.definitions?.find(t => t.name === offered.wireName)?.inputSchema.properties;
+    const ids = object(props) && object(props.registrationId) ? props.registrationId.enum : undefined;
+    if (tools && (!activate || (typeof setup.tool === 'string' && !offered)
+      || (Array.isArray(ids) && !ids.includes(setup.registrationId)))) {
+      return { ...page, unavailablePlugin: fields(setup, 'name', 'uri') };
+    }
+    return { ...page, details: offered?.wireName ? { ...out.details, setup: { ...setup, tool: offered.wireName } } : out.details };
+  }
+  if (!activate || !tools || !Array.isArray(out.plugins)) return page;
+  const partial = !out.plugins.length && out.total === 0 && !input.offset && !reader?.setupBarriers?.size
+    && object(out.related) && typeof out.related.uri === 'string' ? fields(out.related, 'uri', 'displayName', 'shortDescription') : undefined;
+  const candidates = partial ? [partial] : out.plugins;
+  if (candidates.length) {
+    const active = candidates.every(p => object(p) && typeof p.uri === 'string'
+      && tools.some(t => t.origin === 'extension' && t.pluginUri === p.uri));
+    const guidance = active ? 'Use the matching callable tool directly with its declared parameters.'
+      : `Summaries may omit operations. Use a callable match directly. Otherwise call ${activate.wireName} with the matching URI in pluginUris to see its tools or Skill. No further search is needed for a match.`;
+    return partial ? { ...page, related: partial, nextStep: `One partial match. Only use it if relevant. ${guidance}` }
+      : { ...page, nextStep: guidance };
+  }
+  const search = tools.find(t => t.origin === 'coreBuiltin' && t.canonicalName === 'plugin.search');
+  if (search && !reader?.setupBarriers?.size && out.total === 0 && !input.offset
+    && typeof input.query === 'string' && /\s|^(?:plugin:\/\/|native:)/u.test(input.query.trim())) {
+    return { ...page, nextStep: `Only if no other result, setup offer or tool matches, retry ${search.wireName} once with one format or service keyword.` };
+  }
+  return page;
+}
+
+/** Name only bindings the next model request can actually call. */
+export function activatedToolHint(uris: readonly string[], reader?: ReadSurface): JsonObject {
+  const tools = reader?.tools?.filter(t => t.origin === 'extension' && t.availability === 'callable'
+    && t.pluginUri && uris.includes(t.pluginUri));
+  if (!tools?.length) return {};
+  const next = 'Continue the task directly using the current tool definitions and normal permissions. Skip repeat searches and activation.';
+  if (tools.length !== 1) {
+    const names = tools.map(t => t.wireName).join(', ');
+    return { nextStep: names.length <= 512 ? `Callable tools: ${names}. ${next}` : next };
+  }
+  const name = tools[0]!.wireName;
+  const schema = reader?.definitions?.find(t => t.name === name)?.inputSchema;
+  const keys = schema && closedToolFields(schema);
+  const hint = keys && JSON.stringify(keys);
+  return { nextStep: `${name} is callable. ${next}`, ...(hint && hint.length <= 256 ? { inputFields: keys } : {}) };
+}
+
 /** The owning tool selects model-visible fields while its full record remains immutable. */
 function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Handles, reader?: ReadSurface, addresses?: FileAddresses): unknown {
   if (!object(out)) return out;
@@ -189,8 +257,12 @@ function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Hand
   if (job) return processResult(job, record.toolName === 'process' && record.input.action === 'status' ? 'requested' : 'start', reader);
   if (record.preparedEffect.origin !== 'coreBuiltin') {
     const output = extensionOutput(record.toolName, out);
-    if (record.toolName === 'pdf.read' && record.preparedEffect.providerRef === 'tool-provider:first-party:pdf'
-      && typeof output.path === 'string' && absoluteFilePath(output.path)) delete output.workspaceId;
+    // Only declared local readers use workspaceId as a redundant path qualifier.
+    if (typeof output.path === 'string' && absoluteFilePath(output.path)
+      && capabilities.some(c => c.effect === 'workspaceRead' && c.reader?.fileExtensions?.length
+        && c.reader.operation === record.toolName && record.preparedEffect.providerRef === `tool-provider:first-party:${c.slug}`)) {
+      delete output.workspaceId;
+    }
     if (record.toolName === 'computer.control' && record.input.action !== 'status' && object(output.diagnostics) && object(output.diagnostics.native)) {
       const { executor: _executor, ...native } = output.diagnostics.native;
       output.diagnostics = { ...output.diagnostics, native };
@@ -212,6 +284,24 @@ function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Hand
       if (Array.isArray(out.artifacts)) return { artifacts: resourceList(out.artifacts) };
       if (record.outcome !== 'completed') {
         const failure = fields(out, 'stage', 'details');
+        if (record.outcome === 'failed' && record.error.code === 'tool_execution_failed'
+          && out.stage === 'read' && object(out.details) && typeof out.details.mediaType === 'string'
+          && (out.details.reason === 'binary_extension' || out.details.reason === 'binary_content')) {
+          const media = out.details.mediaType;
+          const capability = capabilities.find(c => c.reader?.mediaType === media);
+          if (!capability?.reader) return failure;
+          const { operation, format, query } = capability.reader;
+          const active = reader?.tools?.find(t => t.availability === 'callable' && t.origin === 'extension'
+            && t.pluginUri === capability.uri && t.canonicalName === operation);
+          if (active) return { ...failure, recovery: `Use ${active.wireName} for ${format} text in the same workspace.` };
+          if (reader?.setupBarriers) {
+            for (const barrier of reader.setupBarriers.values()) {
+              if (barrier.uri === capability.uri) return { ...failure, recovery: barrier.error.message };
+            }
+          }
+          const search = reader?.tools?.find(t => t.availability === 'callable' && t.origin === 'coreBuiltin' && t.canonicalName === 'plugin.search');
+          if (search) return { ...failure, recovery: `To read this ${format}, check ${search.wireName} with query "${query}" for a matching reader.` };
+        }
         // Only a relative metadata miss in a recorded, addressable binding is evidence
         // about that workspace. An absolute target does not become relative to the selected root.
         if (record.outcome === 'failed' && record.error.code === 'fs_read_metadata_failed'
@@ -248,9 +338,7 @@ function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Hand
         ...fields(out, 'details', 'untrustedEvidence') };
     }
     case 'skill.read': return out.content ?? (record.outcome !== 'completed' ? fields(out, 'details') : undefined);
-    case 'plugin.search':
-      return { ...(Array.isArray(out.plugins) ? { plugins: entries(out.plugins, 'uri', 'displayName', 'shortDescription') } : {}),
-        ...fields(out, 'total', 'details'), ...(typeof out.nextOffset === 'number' ? { nextOffset: out.nextOffset } : {}) };
+    case 'plugin.search': return searchResult(out, record.input, reader);
     case 'artifact.prepare': case 'artifact.preview':
       return { ...(Array.isArray(out.artifacts) ? { artifacts: resourceList(out.artifacts) } : {}), ...fields(out, 'contentVerified', 'details') };
     case 'session.read': {
@@ -298,17 +386,23 @@ export function toolResultContent(record: ToolExecutionRecord, approval: Approva
     const text = codingToolText(record);
     if (text !== undefined) return guidance && record.outcome === 'completed' ? `${text}\n\n${guidance}` : text;
   }
-  const output = 'output' in record && record.output !== undefined ? outputForModel(record, record.output, handles, reader, addresses) : undefined;
+  let output = 'output' in record && record.output !== undefined ? outputForModel(record, record.output, handles, reader, addresses) : undefined;
   const grant = approval?.decision === 'allow' && approval.authorizationScope ? { grantedScope: approval.authorizationScope } : undefined;
   if (record.outcome === 'completed') {
+    const uri = approvedSetupUri(record, approval);
+    if (uri && object(output)) output = { ...output, ...activatedToolHint([uri], reader) };
     if (grant) return body({ result: output, ...grant, ...(guidance ? { guidance } : {}) });
     if (guidance) return typeof output === 'string'
       ? `${output}\n\n${guidance}` : body({ result: output, guidance });
     return body(output);
   }
   const error = 'error' in record && record.error ? toolError(record.error, handles) : undefined;
+  const setup = record.preparedEffect.origin === 'coreBuiltin' && isPluginSetup(record.toolName);
   return body({
     ...(record.outcome !== 'failed' ? { status: record.outcome } : {}),
+    ...(setup && record.outcome === 'denied' && approval?.decision === 'deny' ? { recovery: declinedSetupGuidance(record.toolName) } : {}),
+    ...(setup && record.authority.source === 'user' && record.authority.decision === 'allow'
+      ? { recovery: unsuccessfulSetupGuidance } : {}),
     ...(error ? { error } : {}),
     ...(approval?.decision === 'deny' && approval.reason ? { reason: approval.reason } : {}),
     ...(output !== undefined && output !== null && (!object(output) || Object.keys(output).length) ? { result: output } : {}),

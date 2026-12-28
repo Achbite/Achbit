@@ -215,9 +215,9 @@ test('only a bound directory exposes the selector required for a relative Plan t
 
 test('PDF paths keep exact spelling in results and legacy relative targets keep their workspace', () => {
   const handles = new Map([['scope','workspace2']]);
-  const render = (path, providerRef = 'tool-provider:first-party:pdf') => {
+  const render = (path, providerRef = 'tool-provider:first-party:pdf', toolName = 'pdf.read') => {
     const output = {path,workspaceId:'scope',text:'observed'};
-    const record = {toolName:'pdf.read',preparedEffect:{origin:'extension',providerRef},input:{path},output,outcome:'completed'};
+    const record = {toolName,preparedEffect:{origin:'extension',providerRef},input:{path},output,outcome:'completed'};
     const projected = JSON.parse(toolResultContent(record,undefined,handles));
     assert.deepEqual(output,{path,workspaceId:'scope',text:'observed'});
     return projected;
@@ -225,6 +225,8 @@ test('PDF paths keep exact spelling in results and legacy relative targets keep 
   assert.deepEqual(render('/ext/ 预算.pdf '),{path:'/ext/ 预算.pdf ',text:'observed'});
   assert.equal(render(' 预算.pdf ').workspace,'workspace2');
   assert.equal(render('/ext/example.pdf','other').workspace,'workspace2');
+  assert.equal(render('/ext/example.pdf',undefined,'pdf.other').workspace,'workspace2');
+  assert.equal(render('/ext/example.pdf','tool-provider:first-party:arxiv','arxiv.read').workspace,'workspace2');
 });
 
 test('an absent catalog entry revokes stale routing hints without changing the original file selection', async () => {

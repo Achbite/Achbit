@@ -26,7 +26,8 @@ pub(super) fn render_approval(
             "shell.labelValue",
             &[
                 language.text(label).to_owned(),
-                approval.preview.summary.to_string(),
+                crate::terminal_approval::plugin_setup_summary(language, &approval.preview)
+                    .unwrap_or_else(|| approval.preview.summary.clone()),
             ]
         )
     )?;

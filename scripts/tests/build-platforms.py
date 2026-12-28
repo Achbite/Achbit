@@ -23,6 +23,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import macos_signing
+import preinstall
 import windows_signing
 
 spec = importlib.util.spec_from_file_location('package_runtime', ROOT / 'scripts/package-runtime.py')
@@ -78,6 +79,24 @@ def write(root, name, data):
 
 def files(root):
     return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob('*') if p.is_file()}
+
+
+# Exercise real Host receipt verification and launcher generation with probe programs.
+# The signed export itself is covered by scripts/tests/preinstall.py.
+PRELOAD_PROGRAMS = {'pdf': 'achbit-plugin-pdf', 'arxiv': 'achbit-arxiv',
+                    'documents': 'achbit-documents', 'github': 'achbit-github'}
+PROBE_RECEIPT = json.dumps(PRELOAD_PROGRAMS).encode()
+PROBE_DIGEST = hashlib.sha256(PROBE_RECEIPT).hexdigest()
+
+
+def install_probe_programs(destination, target):
+    write(destination, 'preinstall.json', PROBE_RECEIPT)
+    for slug, program in PRELOAD_PROGRAMS.items():
+        binary = destination / slug / program
+        binary.parent.mkdir()
+        shutil.copyfile(destination.parent / 'achbit-kernel', binary)
+        binary.chmod(0o555)
+    return PROBE_DIGEST
 
 
 class DevelopmentLanguageTests(unittest.TestCase):
@@ -284,7 +303,7 @@ class ProgramCleanupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='achbit-clean-dry-run-') as directory:
             root = Path(directory)
             (root / 'scripts').mkdir()
-            for name in ('clean-caches.sh', 'package-runtime.py', 'gui_assets.py', 'macos_signing.py', 'computer_use_package.py',
+            for name in ('clean-caches.sh', 'package-runtime.py', 'native_plugins.py', 'gui_assets.py', 'macos_signing.py', 'computer_use_package.py',
                          'windows_signing.py', 'version.py'):
                 shutil.copy2(ROOT / 'scripts' / name, root / 'scripts' / name)
             write(root, 'bin/macos-arm64/achbit-cli', b'program')
@@ -380,7 +399,8 @@ class SharedResourcesTests(unittest.TestCase):
             native.mkdir()
             # Link only _exit, avoiding a dependency on the builder's startup symbol versions.
             subprocess.run(['cc', '-x', 'c', '-nostartfiles', '-', '-o', native / 'probe'],
-                           input=b'#include <unistd.h>\nvoid _start(void) { _exit(0); }', check=True)
+                           input=(f'const char receipt[] = "{PROBE_DIGEST}";\n'.encode()
+                                  + b'#include <unistd.h>\nvoid _start(void) { _exit(0); }'), check=True)
             for program in [*package.HOST_PROGRAMS, 'Achbit', 'achbit-tui', 'node']:
                 shutil.copyfile(native / 'probe', native / program)
             for name in ('session-core', 'protocol'):
@@ -396,8 +416,12 @@ class SharedResourcesTests(unittest.TestCase):
             for name in ('LICENSE', 'docs/distribution.md', 'skills/achbit-documents/THIRD_PARTY_NOTICES.md',
                          'scripts/installers/linux-cli.sh', 'scripts/installers/linux-cli.md'):
                 write(root, name, (ROOT / name).read_bytes())
-            with patch.object(package, 'build_version', return_value='1.2.3'):
+            with patch.object(package, 'build_version', return_value='1.2.3'), \
+                    patch.object(preinstall, 'install', side_effect=install_probe_programs) as install:
                 package.linux_cli(root, native, root / 'out', os.uname().machine)
+            install.assert_called_once()
+            platform = 'linux-arm64' if os.uname().machine == 'aarch64' else 'linux-x64'
+            self.assertEqual(install.call_args.args[1], platform)
             archive, = (root / 'out').glob('*.tar.xz')
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             self.assertEqual(archive.with_suffix('.xz.sha256').read_text(), f'{digest}  {archive.name}\n')
@@ -409,8 +433,17 @@ class SharedResourcesTests(unittest.TestCase):
                     bundle.extract(member, root)
             folder = root / archive.name.removesuffix('.tar.xz')
             names = {p.name for p in folder.iterdir()}
-            self.assertEqual(names, {'achbit-cli', 'achbit-cli.bin', 'achbit-kernel', 'achbit-first-party-provider',
-                                     'achbit-host-web', 'README.md', 'session-core', 'node_modules', 'docs', 'licenses', 'LICENSE'})
+            self.assertEqual(names, {'achbit-cli', 'achbit-cli.bin', 'achbit-kernel', 'preinstalled',
+                                     'achbit-host-web', 'README.md', 'session-core', 'node_modules', 'docs', 'licenses', 'LICENSE',
+                                     'BUILDINFO.json'})
+            metadata = json.loads((folder / 'BUILDINFO.json').read_text())
+            self.assertEqual(metadata['version'], '1.2.3')
+            self.assertEqual(metadata['platform'], platform)
+            self.assertEqual(metadata['preinstallSha256'], PROBE_DIGEST)
+            self.assertEqual((folder / 'preinstalled/preinstall.json').read_bytes(), PROBE_RECEIPT)
+            self.assertCountEqual(metadata['bundledNativePlugins'], [
+                'plugin://pdf@first-party', 'plugin://arxiv@first-party',
+                'plugin://documents@builtin', 'plugin://github@first-party'])
             self.assertFalse((folder / 'session-core/dist/debug').exists())
             state = root / 'unused'
             def run(node, *args):
@@ -427,9 +460,52 @@ class SharedResourcesTests(unittest.TestCase):
             checked = run(shutil.which('node'), '--check-env')
             self.assertEqual(checked.returncode, 0, checked.stderr)
             self.assertIn('glibc', checked.stdout)
+            for slug, program in PRELOAD_PROGRAMS.items():
+                with self.subTest(plugin=slug):
+                    relative = f'preinstalled/{slug}/{program}'
+                    binary = folder / relative
+                    binary.chmod(0o444)
+                    for missing in (False, True):
+                        if missing:
+                            binary.unlink()
+                        failure = run(shutil.which('node'), '--check-env')
+                        self.assertNotEqual(failure.returncode, 0)
+                        self.assertIn(f'Missing or non-executable {relative}', failure.stderr)
+                    shutil.copy2(native / 'probe', binary)
+            self.assertEqual(run(shutil.which('node'), '--check-env').returncode, 0)
             (folder / 'achbit-host-web').unlink()
             self.assertNotEqual(run(shutil.which('node'), '--check-env').returncode, 0)
             self.assertFalse(state.exists())
+            write(root, 'userspace/protocol/src/bundledSkills.json', b'{"uninstalled": {}}')
+            write(root, 'userspace/protocol/dist/bundledSkills.json', b'{"uninstalled": {}}')
+            write(root, 'skills/uninstalled/SKILL.md', b'not bundled')
+            with patch.dict(os.environ, ACHBIT_BUNDLED_PLUGINS='none'), \
+                    patch.object(package, 'build_version', return_value='1.2.3'):
+                package.linux_cli(root, native, root / 'core', os.uname().machine)
+            with tarfile.open(root / 'core' / archive.name) as bundle:
+                for member in bundle:
+                    self.assertTrue(member.isdir() or member.isfile())
+                    self.assertFalse(Path(member.name).is_absolute())
+                    self.assertNotIn('..', Path(member.name).parts)
+                    bundle.extract(member, root / 'core')
+            folder = root / 'core' / folder.name
+            self.assertEqual({p.name for p in folder.iterdir()}, names - {'preinstalled', 'licenses'})
+            metadata = json.loads((folder / 'BUILDINFO.json').read_text())
+            self.assertEqual(metadata['bundledNativePlugins'], [])
+            self.assertNotIn('preinstallSha256', metadata)
+            self.assertFalse(metadata['bundledSkills'])
+            self.assertFalse((folder / 'docs/plugins/uninstalled').exists())
+            self.assertEqual(json.loads((folder / 'node_modules/@achbit/protocol/dist/bundledSkills.json').read_text()), {})
+            self.assertEqual(run(shutil.which('node'), '--check-env').returncode, 0)
+            (folder / 'achbit-host-web').unlink()
+            self.assertIn('achbit-host-web', run(shutil.which('node'), '--check-env').stderr)
+            self.assertFalse(state.exists())
+            with patch.object(package, 'build_version', return_value='1.2.3'), \
+                    patch.object(preinstall, 'install', return_value='0' * 64), \
+                    self.assertRaisesRegex(ValueError, 'compiled for a different preinstall'):
+                package.linux_cli(root, native, root / 'out', os.uname().machine)
+            self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), digest)
+            self.assertEqual(archive.with_suffix('.xz.sha256').read_text(), f'{digest}  {archive.name}\n')
             (root / 'userspace/session-core/dist/sessionServiceBridge.js').unlink()
             with patch.object(package, 'build_version', return_value='1.2.3'), self.assertRaisesRegex(ValueError, 'sessionServiceBridge'):
                 package.linux_cli(root, native, root / 'out', os.uname().machine)
@@ -485,7 +561,9 @@ class CodeCompilationTests(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory(prefix='achbit-code-build-')
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
-        for name in ('build.sh', 'scripts/source-identity.sh', 'scripts/dev-language.sh', 'scripts/build-platforms.sh'):
+        for name in ('build.sh', 'scripts/source-identity.sh', 'scripts/dev-language.sh',
+                     'scripts/build-readers.sh', 'scripts/build-platforms.sh', 'scripts/native_plugins.py',
+                     'userspace/session-core/src/local-agent/pluginCapabilities.json'):
             destination = self.root / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, destination)
@@ -498,7 +576,9 @@ root=Path(__file__).resolve().parents[1]
 name=Path(__file__).name
 args=sys.argv[1:]
 with (root/'calls.jsonl').open('a') as log:
-    log.write(json.dumps({'name':name,'args':args,'sourceCommit':os.environ.get('ACHBIT_BUILD_COMMIT')})+'\n')
+    selection={slug:os.environ.get('ACHBIT_BUNDLED_'+slug) for slug in ('PDF','ARXIV','DOCUMENTS','GITHUB')}
+    log.write(json.dumps({'name':name,'args':args,'sourceCommit':os.environ.get('ACHBIT_BUILD_COMMIT'),
+                          'selection':selection})+'\n')
 if os.environ.get('FAIL_COMPILER')==name:
     sys.exit(47)
 def emit(relative):
@@ -515,7 +595,7 @@ if name=='pnpm':
 elif '--manifest-path' in args:
     emit('target/release/Achbit')
 elif '--workspace' in args:
-    for binary in ('achbit-kernel-daemon','achbit-first-party-provider','achbit-host-web','achbit-cli','achbit-tui'):
+    for binary in ('achbit-kernel-daemon','achbit-host-web','achbit-cli','achbit-tui'):
         emit('target/release/'+binary)
 else: sys.exit('Expected workspace compilation: '+str(args))
 '''
@@ -532,10 +612,43 @@ else: sys.exit('Expected workspace compilation: '+str(args))
             'CARGO_TARGET_DIR': str(self.root / 'target'),
             'PNPM_STORE_DIR': str(self.root / 'store'),
         }
+        for key in list(self.environment):
+            if key.startswith(('ACHBIT_BUNDLED_', 'ACHBIT_PREINSTALL_')):
+                del self.environment[key]
 
     def build(self, *arguments):
         return subprocess.run(['bash', str(self.root / 'build.sh'), *arguments],
                               env=self.environment, text=True, capture_output=True, timeout=20)
+
+    def assert_host_selection(self, settings, expected):
+        calls = self.root / 'calls.jsonl'
+        calls.write_text('')
+        with patch.dict(self.environment, settings):
+            result = self.build('--stage', 'code')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        host, gui = [call for call in commands if call['name'] == 'cargo']
+        self.assertEqual(host['args'], ['build', '--release', '--workspace'])
+        self.assertEqual(host['selection'], expected)
+        self.assertEqual(gui['args'], ['build', '--release', '--manifest-path',
+                                       str(self.root / 'shells/achbit-gui/src-tauri/Cargo.toml')])
+        self.assertEqual(gui['selection'], {slug: settings.get('ACHBIT_BUNDLED_' + slug) for slug in expected})
+
+    def test_code_build_honors_reader_selection_only_for_host(self):
+        for pdf, arxiv in [('1', '1'), ('0', '1'), ('1', '0'), ('0', '0')]:
+            with self.subTest(pdf=pdf, arxiv=arxiv):
+                self.assert_host_selection(
+                    {'ACHBIT_BUNDLED_PDF': pdf, 'ACHBIT_BUNDLED_ARXIV': arxiv},
+                    {'PDF': pdf, 'ARXIV': arxiv, 'DOCUMENTS': '1', 'GITHUB': '1'})
+
+    def test_core_and_optional_preinstalls_share_the_host_selection(self):
+        for settings, expected in [
+            ({'ACHBIT_BUNDLED_PLUGINS': 'none'}, {'PDF': '0', 'ARXIV': '0', 'DOCUMENTS': '0', 'GITHUB': '0'}),
+            ({'ACHBIT_BUNDLED_DOCUMENTS': '0', 'ACHBIT_BUNDLED_GITHUB': '0'},
+             {'PDF': '1', 'ARXIV': '1', 'DOCUMENTS': '0', 'GITHUB': '0'}),
+        ]:
+            with self.subTest(settings=settings):
+                self.assert_host_selection(settings, expected)
 
     def test_explicit_code_compiles_without_touching_packages(self):
         write(self.root, 'bin/macos-arm64/running-product', b'existing macOS')
@@ -552,9 +665,10 @@ else: sys.exit('Expected workspace compilation: '+str(args))
                 for package_name in ('protocol', 'session-core'):
                     self.assertTrue((self.root / f'userspace/{package_name}/dist/index.js').is_file())
                 self.assertTrue((self.root / 'userspace/gui/dist-achbit-gui/index.html').is_file())
-                for binary in ('achbit-kernel-daemon', 'achbit-first-party-provider', 'achbit-host-web',
+                for binary in ('achbit-kernel-daemon', 'achbit-host-web',
                                'achbit-cli', 'achbit-tui', 'Achbit'):
                     self.assertTrue((self.root / 'target/release' / binary).is_file())
+                self.assertFalse((self.root / 'target/release/achbit-first-party-provider').exists())
         calls = [json.loads(line) for line in (self.root / 'calls.jsonl').read_text().splitlines()]
         self.assertFalse(any('--target' in call['args'] for call in calls))
         self.assertFalse(any('list' in call['args'] for call in calls))
@@ -953,9 +1067,9 @@ class LinuxPackageTests(unittest.TestCase):
             root = Path(directory)
             native, shared = root / 'native', root / 'shared'
             shared.mkdir()
-            for name in ('achbit-kernel-daemon', 'achbit-first-party-provider', 'achbit-host-web',
-                         'achbit-cli', 'achbit-tui', 'Achbit'):
+            for name in ('achbit-host-web', 'achbit-cli', 'achbit-tui', 'Achbit'):
                 write(native, name, name.encode())
+            write(native, 'achbit-kernel-daemon', PROBE_DIGEST.encode())
             for name in ('node', 'LICENSE', 'bwrap'):
                 write(root, name, name.encode())
             for platform in ('linux-arm64', 'linux-x64'):
@@ -966,6 +1080,7 @@ class LinuxPackageTests(unittest.TestCase):
                                            node_license=root / 'LICENSE')
                     with patch.object(package.subprocess, 'run'), \
                             patch.object(package.shutil, 'which', return_value=str(root / 'bwrap')), \
+                            patch.object(preinstall, 'install', side_effect=install_probe_programs) as install, \
                             patch.dict(os.environ, {'ACHBIT_BUILD_KIND': 'normal', 'ACHBIT_BUILD_TIME': 'fixture'}):
                         package.assemble(args)
                     names = [entry.name for entry in stage.iterdir()]
@@ -973,7 +1088,13 @@ class LinuxPackageTests(unittest.TestCase):
                                      'Linux package filenames must not collide on a host-mounted filesystem')
                     for name in ('Achbit', 'achbit-cli', 'achbit-tui'):
                         self.assertEqual((stage / name).read_bytes(), name.encode())
-                    self.assertEqual(json.loads((stage / 'BUILDINFO.json').read_text())['platform'], platform)
+                    install.assert_called_once_with(stage / 'preinstalled', platform)
+                    metadata = json.loads((stage / 'BUILDINFO.json').read_text())
+                    self.assertEqual(metadata['platform'], platform)
+                    self.assertEqual(metadata['preinstallSha256'], PROBE_DIGEST)
+                    self.assertFalse((stage / 'achbit-first-party-provider').exists())
+                    for slug, program in PRELOAD_PROGRAMS.items():
+                        self.assertTrue(os.access(stage / 'preinstalled' / slug / program, os.X_OK))
 
 
 class WindowsDebugPackageTests(unittest.TestCase):
@@ -982,7 +1103,7 @@ class WindowsDebugPackageTests(unittest.TestCase):
             root = Path(directory)
             native, shared = root / 'native', root / 'shared'
             shared.mkdir()
-            for name in ('achbit-kernel-daemon', 'achbit-first-party-provider', 'achbit-host-web',
+            for name in ('achbit-kernel-daemon', 'achbit-host-web',
                          'achbit-cli', 'achbit-tui', 'Achbit', 'Achbit-Computer-Use'):
                 write(native, name + '.exe', name.encode())
             for name in ('node.exe', 'LICENSE', 'WebView2Loader.dll'):
@@ -1055,6 +1176,9 @@ class NativeMacArgumentsTests(unittest.TestCase):
             (root / 'commands').mkdir()
             (root / 'shared').mkdir()
             shutil.copy2(ROOT / 'scripts/package-macos.sh', root / 'scripts/package-macos.sh')
+            for name in ('scripts/build-readers.sh', 'scripts/native_plugins.py',
+                         'userspace/session-core/src/local-agent/pluginCapabilities.json'):
+                write(root, name, (ROOT / name).read_bytes())
             shutil.copy2(ROOT / 'scripts/package-updates.py', root / 'scripts/package-updates.py')
             shutil.copy2(ROOT / 'scripts/version.py', root / 'scripts/version.py')
             write(root, 'Cargo.toml', b'[workspace.package]\nversion = "0.0.0"\n')
@@ -1068,6 +1192,11 @@ with (root/'calls.jsonl').open('a') as log:
     log.write(json.dumps({'name':name,'argv':sys.argv[1:],'tauriConfig':os.environ.get('TAURI_CONFIG')})+'\n')
 if name=='uname': print('Darwin' if sys.argv[1]=='-s' else 'arm64')
 if name=='node' and sys.argv[1:]==['--version']: print(os.environ.get('STUB_NODE_VERSION','v22.12.0'))
+if name=='dev-preinstall.py':
+    target=Path(sys.argv[sys.argv.index('--output')+1])
+    target.mkdir()
+    (target/'preinstall.env').write_text('export ACHBIT_DEV_PREINSTALL=1 ACHBIT_PREINSTALL_DIR=/local ACHBIT_PREINSTALL_SHA256=probe\n')
+if name=='preinstall.py': print('probe')
 if name=='xcrun' and sys.argv[1]=='clang' and '-o' in sys.argv:
     output=Path(sys.argv[sys.argv.index('-o')+1]); output.write_text('#!/bin/sh\nexit 0\n'); output.chmod(0o755)
 if name=='package-runtime.py' and sys.argv[1]=='assemble':
@@ -1078,7 +1207,7 @@ if name=='package-runtime.py' and sys.argv[1]=='assemble':
                 write(root, 'commands/' + name, stub.encode())
                 (root / 'commands' / name).chmod(0o755)
             (root / 'commands/python3').symlink_to(sys.executable)
-            for name in ('macos_signing.py', 'package-runtime.py', 'package-installers.py'):
+            for name in ('macos_signing.py', 'package-runtime.py', 'package-installers.py', 'dev-preinstall.py', 'preinstall.py'):
                 write(root, 'scripts/' + name, stub.encode())
             environment = {
                 **os.environ,
@@ -1089,6 +1218,7 @@ if name=='package-runtime.py' and sys.argv[1]=='assemble':
                 'ACHBIT_MACOS_CARGO_TARGET_DIR': str(root / 'target'),
             }
             environment.pop('TAURI_CONFIG', None)
+            environment.pop('ACHBIT_PREINSTALL_DIR', None)
             for version, supported in [('v20.18.9', False), ('v20.19.0', True), ('v21.7.0', False),
                                        ('v22.11.1', False), ('v22.12.0', True), ('v23.0.0', True), ('?', False)]:
                 with self.subTest(version=version):
@@ -1100,7 +1230,7 @@ if name=='package-runtime.py' and sys.argv[1]=='assemble':
                     self.assertEqual(preflight.returncode == 0, supported, preflight.stderr)
                     if not supported:
                         self.assertIn('ACHBIT_MACOS_NODE_BIN', preflight.stderr)
-            packages = ['-p', 'achbit-kernel-daemon', '-p', 'achbit-first-party-tools',
+            packages = ['-p', 'achbit-kernel-daemon',
                         '-p', 'achbit-host-web', '-p', 'achbit-cli', '-p', 'achbit-tui',
                         '-p', 'achbit-computer-use']
             for kind, options in (('normal', []), ('debug', []), ('normal', ['--runtime'])):
@@ -1116,6 +1246,12 @@ if name=='package-runtime.py' and sys.argv[1]=='assemble':
                     calls = [json.loads(line) for line in (root / 'calls.jsonl').read_text().splitlines()]
                     native_tests = [call for call in calls if call['name'] == 'xcrun' and 'plugins/computer-use/native/tests/sharing-stop.m' in call['argv']]
                     self.assertEqual(len(native_tests), 1 if kind == 'debug' else 0)
+                    dev_inputs = [call['argv'] for call in calls if call['name'] == 'dev-preinstall.py']
+                    self.assertEqual(len(dev_inputs), int(kind == 'debug' or bool(options)))
+                    for argv in dev_inputs:
+                        self.assertEqual(argv[argv.index('--target') + 1], 'macos-arm64')
+                        self.assertEqual(argv[argv.index('--cargo') + 1], environment['ACHBIT_MACOS_CARGO'])
+                        self.assertFalse(Path(argv[argv.index('--output') + 1]).exists())
                     cargo = [call for call in calls if call['name'] == 'cargo']
                     features = ['--features', 'achbit-kernel-daemon/debug-control,achbit-cli/debug-control'] if kind == 'debug' else []
                     gui_features = ['--features', 'debug-control'] if kind == 'debug' else []
@@ -1246,7 +1382,8 @@ class BridgeCleanupTests(unittest.TestCase):
             with patch.object(bridge, 'ROOT', root), patch.object(bridge, 'BRIDGE', channel), \
                     patch.object(bridge, 'WORKER', worker), \
                     patch.object(bridge, 'write_json', side_effect=accept_request), \
-                    patch.dict(os.environ, {'ACHBIT_BUILD_COMMIT': 'current-source', 'ACHBIT_BUILD_TIME': 'current-time'}):
+                    patch.dict(os.environ, {'ACHBIT_BUILD_COMMIT': 'current-source', 'ACHBIT_BUILD_TIME': 'current-time',
+                                            'ACHBIT_BUNDLED_ARXIV': '0', 'ACHBIT_BUNDLED_PDF': '1'}):
                 self.assertEqual(bridge.request_host('runtime', shared, root / 'bin'), 0)
             request, = captured
             self.assertEqual(request['operation'], 'runtime')
@@ -1254,7 +1391,17 @@ class BridgeCleanupTests(unittest.TestCase):
             self.assertEqual(request['output'], 'bin')
             self.assertEqual(request['commit'], 'current-source')
             self.assertEqual(request['builtAt'], 'current-time')
+            self.assertEqual(request['omitReaders'], ['ACHBIT_BUNDLED_ARXIV'])
             self.assertFalse((shared.parent / 'macos-request').exists())
+            with patch.object(bridge, 'ROOT', root), patch.object(bridge, 'BRIDGE', channel), \
+                    patch.object(bridge, 'WORKER', worker), patch.object(bridge, 'write_json', side_effect=accept_request), \
+                    patch.dict(os.environ, {'ACHBIT_BUILD_COMMIT': 'source', 'ACHBIT_BUILD_TIME': 'time',
+                                            'ACHBIT_BUNDLED_PLUGINS': 'none', 'ACHBIT_BUNDLED_GITHUB': '0',
+                                            'ACHBIT_BUNDLED_DOCUMENTS': '0', 'PRIVATE_KEY': 'private'}, clear=True):
+                self.assertEqual(bridge.request_host('runtime', shared, root / 'bin'), 0)
+            self.assertEqual(set(captured[-1]['omitReaders']), {'ACHBIT_BUNDLED_GITHUB', 'ACHBIT_BUNDLED_DOCUMENTS'})
+            self.assertEqual(captured[-1]['bundledPlugins'], 'none')
+            self.assertNotIn('private', json.dumps(captured[-1]))
 
     def test_request_forwards_explicit_signing_selection(self):
         with tempfile.TemporaryDirectory(prefix='achbit-signing-request-') as directory:
@@ -1407,7 +1554,7 @@ class MacosSigningTests(unittest.TestCase):
             stub = b"""#!/bin/sh
 exec "$ACHBIT_TEST_PYTHON" -c 'import json,sys; print(json.dumps(sys.argv[1:])); sys.exit(23)' "$@"
 """
-            for name in ['achbit-kernel-daemon', 'achbit-first-party-provider', 'achbit-host-web',
+            for name in ['achbit-kernel-daemon', 'achbit-host-web',
                          'achbit-cli', 'achbit-tui', 'Achbit']:
                 write(native, name, stub)
                 (native / name).chmod(0o755)
@@ -1758,6 +1905,11 @@ class PublicationTests(unittest.TestCase):
         write(self.destination, 'web-achbit-gui/assets/obsolete.js', b'old chunk')
         write(self.destination, 'web/index.html', b'retired editor')
         write(self.destination, 'achbit-cli', b'previous CLI')
+        write(self.stage, 'preinstalled/pdf/achbit-plugin-pdf', b'current plugin')
+        write(self.destination, 'preinstalled/pdf/achbit-plugin-pdf', b'old plugin')
+        write(self.destination, 'preinstalled/pdf/obsolete', b'old plugin file')
+        write(self.destination, 'achbit-first-party-provider', b'legacy')
+        write(self.destination, 'achbit-first-party-provider.exe', b'legacy')
         write(self.destination, 'config/settings.json', b'user settings')
         write(self.destination, 'runtime/session.sqlite3', b'user history')
 
@@ -1767,6 +1919,9 @@ class PublicationTests(unittest.TestCase):
         package.publish(self.stage, self.destination)
         for name, data in expected.items():
             self.assertEqual((self.destination / name).read_bytes(), data)
+        self.assertFalse((self.destination / 'preinstalled/pdf/obsolete').exists())
+        self.assertFalse((self.destination / 'achbit-first-party-provider').exists())
+        self.assertFalse((self.destination / 'achbit-first-party-provider.exe').exists())
         self.assertFalse((self.destination / 'web').exists())
         self.assertFalse((self.destination / 'web-achbit-gui/assets/obsolete.js').exists())
         self.assertEqual((self.destination / 'config/settings.json').read_bytes(), b'user settings')
@@ -1803,6 +1958,9 @@ class PublicationTests(unittest.TestCase):
         package.publish(self.stage, self.destination, self.archive)
         for name, data in expected.items():
             self.assertEqual((self.destination / name).read_bytes(), data)
+        self.assertFalse((self.destination / 'preinstalled/pdf/obsolete').exists())
+        self.assertFalse((self.destination / 'achbit-first-party-provider').exists())
+        self.assertFalse((self.destination / 'achbit-first-party-provider.exe').exists())
         self.assertFalse((self.destination / 'web').exists())
         self.assertFalse((self.destination / 'web-achbit-gui/assets/obsolete.js').exists())
         self.assertEqual((self.destination / 'config/settings.json').read_bytes(), b'user settings')
@@ -2080,7 +2238,7 @@ class WindowsSigningTests(unittest.TestCase):
             subprocess.run(['x86_64-w64-mingw32-gcc', '-x', 'c', '-', '-o', pe],
                            input=b'int main(void) { return 0; }', check=True)
             sources = ('Achbit', 'achbit-cli', 'achbit-tui', 'achbit-kernel-daemon', 'achbit-host-web',
-                       'achbit-first-party-provider', 'Achbit-Computer-Use')
+                       'Achbit-Computer-Use')
             for source in sources:
                 shutil.copy2(pe, native / (source + '.exe'))
             write(root, 'license', b'Third-party license')

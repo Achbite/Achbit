@@ -97,6 +97,8 @@ export interface PluginCatalogItem {
 export interface PluginCatalogProjection {
   revision: string;
   plugins: PluginCatalogItem[];
+  /** The executing Host can request reader setup during the turn for these unbound file types. */
+  setupMediaTypes?: string[];
 }
 
 export interface GuidanceReference {

@@ -1,6 +1,7 @@
 import type { EffectPreview, JsonObject } from '@achbit/protocol';
 import { DisclosureSummary } from '../../ui-components';
 import { t, type UiLanguage } from '../../i18n';
+import { nativePlugins, type NativeId } from '../../services/managedNative';
 import { isRecord } from '../../services/local-agent/shape';
 import { computerActivitySummary } from './ComputerActivity';
 
@@ -67,11 +68,28 @@ function serviceCommand(args: JsonObject) {
   return argv.map(arg => /^[\w@%+=:,./-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(' ');
 }
 
+export function pluginSetupSummary(preview: EffectPreview, language: UiLanguage) {
+  const op = preview.operation;
+  if (!op || (op.toolName !== 'plugin.install' && op.toolName !== 'plugin.enable')) return;
+  const install = op.toolName === 'plugin.install';
+  const id = op.arguments.registrationId;
+  if (typeof id !== 'string' || !Object.hasOwn(nativePlugins, id) || Object.keys(op.arguments).length !== 1
+    || op.executionScope || preview.effects.length !== 1 || preview.effects[0] !== 'external'
+    || preview.authorizationScope || preview.authorizationScopes?.length || preview.authorizationContext) return;
+  const target = (install ? 'official-market:' : 'official-plugin:') + id;
+  if (preview.logicalTargets.length !== 1 || preview.logicalTargets[0] !== target
+    || preview.summary !== t('en-US', 'agent.approval.runTarget', { 0: op.toolName, 1: target })) return;
+  const name = t(language, 'plugins.builtin.' + nativePlugins[id as NativeId].slug + '.name');
+  return t(language, install ? 'agent.approval.installPlugin' : 'agent.approval.enablePlugin', { 0: name });
+}
+
 // Never discard a custom warning or translate command text. Only the exact
 // Kernel summary can be reconstructed safely from the structured operation.
 function standardSummary(preview: EffectPreview, language: UiLanguage): string | undefined {
   const op = preview.operation;
   if (!op) return;
+  const setup = pluginSetupSummary(preview, language);
+  if (setup) return setup;
   const { toolName, arguments: args } = op;
   if (toolName === 'container' && isRecord(args.request) && isRecord(args.target))
     return containerSummary(preview.summary, args.request, args.target, language);

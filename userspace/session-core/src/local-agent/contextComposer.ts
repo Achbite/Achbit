@@ -15,6 +15,7 @@ import { modelContextStart } from './modelContext.js';
 import { LoopFailure } from './loopFailure.js';
 import { requestResourceBindings, inputReferenceMessages } from './workspaceBindings.js';
 import { sessionReadScope, sessionReadTool } from './sessionReading.js';
+import { setupBarriers, isPluginSetup } from './pluginSetup.js';
 import { activeSessionControls, RESPONSE_PHASE_INSTRUCTION } from './sessionControls.js';
 import { applyToolGuidance, hostedToolGuidance } from './toolPromptContributions.js';
 import { journalModelViews } from './modelView.js';
@@ -107,17 +108,19 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   const readScope = historyReader ? sessionReadScope(input.sessionId, input.historyEvents ?? modelViewEvents,
     Boolean((historyReader.inputSchema.properties as JsonObject | undefined)?.query)) : undefined;
   const selectedUris = new Set(input.runtime.selectedPlugins.plugins.map(plugin => plugin.uri));
-  const runtimeTools = surface.tools.filter(tool => tool.availability === 'callable'
+  const availableTools = surface.tools.filter(tool => tool.availability === 'callable'
     && (tool.origin !== 'extension' || (input.runtime.toolSelection?.plugins !== false
       && tool.pluginUri !== undefined && selectedUris.has(tool.pluginUri)))
     && (hasWorkspaceBindings || !tool.possibleEffects.some(effect =>
       effect === 'workspaceRead' || effect === 'workspaceMutation' || effect === 'process')))
     .flatMap(tool => tool.name === 'session.read' && readScope ? sessionReadTool(tool, readScope) : [tool]);
-  const hasPluginDiscovery = runtimeTools.some(tool => tool.name === 'plugin.search');
+  const hasPluginDiscovery = availableTools.some(tool => tool.name === 'plugin.search' && tool.origin === 'coreBuiltin');
   const hostedTools: ProviderRequest['hostedTools'] = surface.webSearch.owner === 'providerHosted'
     ? [{ type: 'webSearch', providerToolType: surface.webSearch.providerToolType }]
     : [];
   const controlTools = activeSessionControls(input.runtime, input.events, input.toolStage, input.optionalControlTools, hasWorkspaceBindings, hasPluginDiscovery);
+  const runtimeTools = controlTools.some(control => control.name === 'plugin.activate')
+    ? availableTools : availableTools.filter(tool => tool.origin !== 'coreBuiltin' || !isPluginSetup(tool.name));
   const productUsage = input.toolGuidance?.flatMap(contribute => contribute({
     runtime: input.runtime, runId: input.runId, events: input.events, tools: runtimeTools, controls: controlTools,
   })) ?? [];
@@ -145,8 +148,10 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
     resourceGuidance.set(usage.contributionId, [...new Set([previous, usage.text].filter(Boolean))].join('\n\n'));
   }
   const readAlias = toolCodec.receiptTools.find(t => t.origin === 'coreBuiltin' && t.canonicalName === 'fs.read')?.wireName;
-  const readTool = readAlias && toolCodec.kernelDefinitions.find(t => t.name === readAlias);
-  const reader = readTool ? { tool: readTool, handles: toolCodec.workspaceHandleById } : null;
+  const readTool = toolCodec.kernelDefinitions.find(t => t.name === readAlias);
+  const barriers = input.purpose === 'agent' ? setupBarriers(input.historyEvents ?? input.events, input.runId) : undefined;
+  const reader = { tool: readTool, handles: toolCodec.workspaceHandleById, tools: toolCodec.receiptTools,
+    definitions: toolCodec.kernelDefinitions, setupBarriers: barriers };
   const inputRuntimes = new Map(input.events.flatMap(event => event.type === 'run.started'
     ? [[event.payload.inputMessageId, event.payload.runtimeSnapshot] as const] : []));
   for (const event of input.events) {
@@ -227,6 +232,21 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
       label: coordinator.id, message: { role: 'system', content: coordinator.text },
     });
   }
+  if (barriers?.size) instructions.push({
+    contributionId: 'session:plugin-decision',
+    contributionKind: 'sessionControls',
+    label: 'Plugin setup decision',
+    message: { role: 'system', content: [
+      'Each listed plugin decision is final for this task and overrides earlier setup instructions.',
+      ...Array.from(barriers, ([id, { error, uri }]) => JSON.stringify(id) + (uri ? ' (' + uri + ')' : '') + (error.code === 'plugin_setup_declined'
+        ? ' declined by the user.' : ' approved, no success receipt. Preserve the original outcome and error.')),
+      'For these registrations do not repeat discovery, retry, seek reauthorization, ask for materials or give manual steps.',
+      'Other plugins and independent file and network permissions still follow their own rules.',
+      'Only use a known, available and authorized alternative, such as a declared web tool for a public URL. Otherwise stop work on the blocked part.',
+      'Do not probe for alternatives via shell or file scans, write a substitute or install dependencies.',
+      'Briefly explain the actual blocker and what remains unverified. Use the plugin display name. Omit registration IDs, plugin URIs and local paths unless requested. User-supplied locations remain known. Do not attribute your strategy to the user.',
+    ].join(' ') },
+  });
   if (reassessing && input.purpose === 'agent') instructions.push({
     contributionId: 'session:reassess', contributionKind: 'sessionControls', label: 'Task reassessment',
     message: { role: 'system', content: 'The user requested a fresh assessment after a Host restart. Continue the original task from the recorded results. The pending operations were cancelled without execution. Recheck current targets and permissions. Do not repeat completed or uncertain actions.' },

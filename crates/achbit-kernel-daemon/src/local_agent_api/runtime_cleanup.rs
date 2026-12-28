@@ -219,14 +219,16 @@ impl LocalAgentRuntime {
         session_id: &str,
     ) -> Result<usize, LocalAgentStoreError> {
         self.with_deletable_archives([session_id], || {
-            self.kernel.delete_cold_archive(session_id, |resources| {
+            let removed = self.kernel.delete_cold_archive(session_id, |resources| {
                 self.journal.delete_archive(
                     self.session_store_path.as_ref(),
                     self.tool_record_store_path.as_ref(),
                     session_id,
                     resources,
                 )
-            })
+            })?;
+            self.reader_resources.remove_session(session_id);
+            Ok(removed)
         })
     }
 }

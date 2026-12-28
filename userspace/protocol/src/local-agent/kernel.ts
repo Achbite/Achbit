@@ -56,6 +56,8 @@ export interface ToolExecutionRequest {
   input: JsonObject;
   workspaceBindings: string[];
   planAuthorities?: PlanAuthority[];
+  /** Scheduling hint only. Kernel checks batch membership and admits this attempt independently. */
+  sameBatchReadOf?: string;
   nonWorkspaceAuthority?: {
     authorityId: string;
     decision: 'allow' | 'deny';

@@ -1133,6 +1133,64 @@ fn fs_edit_rejections_name_the_failing_edit_index_and_shape() {
 }
 
 #[test]
+fn fs_read_identifies_rejected_pdf_inputs_without_changing_resource_errors() {
+    let workspace = TempWorkspace::new("read-pdf");
+    let registry = KernelExecutorRegistry::from_executors(builtin_executors(
+        &KernelToolRegistry::default(),
+        KernelExecutorConfig::default(),
+        Arc::new(EmptySecretProvider),
+    ));
+    let read = |path: &str| {
+        registry.invoke(
+            invocation(
+                "invocation:read",
+                "fs.read",
+                serde_json::json!({"path":path}),
+            ),
+            context_with_target(&workspace.0, path),
+        )
+    };
+    for (path, reason) in [
+        ("report.PDF", "binary_extension"),
+        ("report", "binary_content"),
+    ] {
+        let file = workspace.0.join(path);
+        fs::write(&file, "%PDF-1.7").unwrap();
+        let original =
+            achbit_kernel_tools::text_range::read_text_range(&file, 1, None, 10, 1024).unwrap_err();
+        assert_eq!(original, format!("unsupported_file_content: {reason}"));
+        let KernelError::Structured {
+            code,
+            stage,
+            message,
+            details,
+        } = read(path).unwrap_err()
+        else {
+            panic!("expected a classified PDF read failure");
+        };
+        assert_eq!(code, "tool_execution_failed");
+        assert_eq!(stage, "read");
+        assert_eq!(message, format!("invalid command: {original}"));
+        assert_eq!(
+            details,
+            serde_json::json!({"mediaType":"application/pdf","reason":reason})
+        );
+    }
+    fs::write(workspace.0.join("data.bin"), [0, 1]).unwrap();
+    assert!(matches!(
+        read("data.bin"),
+        Err(KernelError::InvalidCommand(_))
+    ));
+    assert!(matches!(
+        read("missing.pdf"),
+        Err(KernelError::Structured {
+            code: "fs_read_metadata_failed",
+            ..
+        })
+    ));
+}
+
+#[test]
 fn fs_read_lists_bound_directories_and_preserves_missing_file_errors() {
     let workspace = TempWorkspace::new("read-directory");
     fs::create_dir(workspace.0.join("nested")).unwrap();

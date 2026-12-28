@@ -80,6 +80,7 @@ impl TuiApp {
         );
         if consumes_plugins && self.input.draft.files().next().is_some() {
             if let Err(error) = crate::terminal_mentions::attach(
+                self.host.language,
                 &self.client,
                 target,
                 &self.input.draft,

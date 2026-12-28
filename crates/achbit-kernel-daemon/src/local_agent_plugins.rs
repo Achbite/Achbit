@@ -3,6 +3,7 @@ mod project_skill_tests;
 mod project_skills;
 pub(crate) use project_skills::SkillScope;
 
+use crate::local_agent_cli::NativeExecutable;
 use crate::local_agent_mcp::McpServerSource;
 use achbit_host_connection::plugin_artifact::skill_metadata;
 use achbit_kernel_runtime::file_access::{process_visible_path, SkillReadScope};
@@ -119,6 +120,12 @@ impl PluginCatalogEntry {
         }
     }
 
+    // First filter on registration. A lazy Skill may still fail to load when
+    // preparing the selected sources, where we know if it was explicitly chosen.
+    fn may_inherit(&self) -> bool {
+        self.public().enabled && !matches!(self, Self::Unavailable(_))
+    }
+
     fn into_public(self) -> PublicPluginCatalogItem {
         match self {
             Self::Skill(locator) if !locator.public.enabled => locator.public,
@@ -146,7 +153,7 @@ enum PluginContribution {
     },
     Host,
     Container,
-    Document,
+    Document(NativeExecutable),
     SessionDiagnostics,
     Mcp {
         plugin_uri: String,
@@ -171,7 +178,9 @@ impl PluginSource {
     // disclose its schemas, instructions or internal handles in the result.
     fn operation_names(&self) -> &'static str {
         match self.contribution {
-            PluginContribution::Document => crate::local_agent_tool_catalog::DOCUMENT_RENDER_TOOL,
+            PluginContribution::Document(_) => {
+                crate::local_agent_tool_catalog::DOCUMENT_RENDER_TOOL
+            }
             PluginContribution::Host => {
                 static NAMES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
                     crate::browser_tools::definitions()
@@ -305,11 +314,15 @@ impl ResolvedPluginSelection {
             .map(|plugin| plugin.plugin_instance_ref.clone())
     }
 
-    pub(crate) fn document_instance(&self) -> Option<String> {
+    pub(crate) fn document_instance(&self) -> Option<(String, NativeExecutable)> {
         self.plugins
             .iter()
-            .find(|plugin| matches!(plugin.contribution, PluginContribution::Document))
-            .map(|plugin| plugin.plugin_instance_ref.clone())
+            .find_map(|plugin| match &plugin.contribution {
+                PluginContribution::Document(binding) => {
+                    Some((plugin.plugin_instance_ref.clone(), binding.clone()))
+                }
+                _ => None,
+            })
     }
 
     pub(crate) fn diagnostics_instance(&self) -> Option<String> {
@@ -355,7 +368,7 @@ pub(crate) fn plugin_catalog_projection(settings: &Value) -> Result<Value, Strin
                         source.contribution,
                         PluginContribution::Host
                             | PluginContribution::Container
-                            | PluginContribution::Document
+                            | PluginContribution::Document(_)
                             | PluginContribution::SessionDiagnostics
                     ) =>
                 {
@@ -390,6 +403,9 @@ pub(crate) fn plugin_catalog_projection(settings: &Value) -> Result<Value, Strin
 }
 
 pub(crate) const SESSION_DIAGNOSTICS_URI: &str = "plugin://session-diagnostics@builtin";
+mod discovery;
+use achbit_host_connection::plugin_artifact::NativePlugin;
+use discovery::{Capability, Setup};
 
 pub(crate) fn plugin_allowed_for_session(uri: &str, is_child_agent: bool) -> bool {
     !is_child_agent || uri != "plugin://computer-use@builtin"
@@ -423,7 +439,37 @@ pub(crate) fn search_scoped(
     is_child_agent: bool,
 ) -> Result<Value, String> {
     let (revision, sources, _) = plugin_catalog(settings, scope)?;
+    Ok(search_catalog(
+        revision,
+        sources,
+        query,
+        limit,
+        offset,
+        is_child_agent,
+    ))
+}
+
+fn search_catalog(
+    revision: String,
+    sources: BTreeMap<String, PluginCatalogEntry>,
+    query: &str,
+    limit: usize,
+    offset: usize,
+    is_child_agent: bool,
+) -> Value {
     let query = query.trim().to_lowercase();
+    let intent = Capability::search_query(&query);
+    let capability = Capability::for_query(intent);
+    let native = capability.and_then(Capability::native);
+    let exact = native.filter(|p| [p.uri(), p.id(), p.registration_id()].contains(&query.as_str()));
+    let mut setup = native
+        .filter(|_| offset == 0 && !is_child_agent)
+        .and_then(|plugin| {
+            Setup::for_plugin(
+                plugin,
+                sources.get(plugin.uri()).map(PluginCatalogEntry::public),
+            )
+        });
     // Alternate search terms stay out of the model's plugin descriptions.
     static SEARCH_TERMS: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
     let search_terms = SEARCH_TERMS.get_or_init(|| {
@@ -435,13 +481,33 @@ pub(crate) fn search_scoped(
         .split_whitespace()
         .map(|term| (term, term.contains('_').then(|| term.replace('_', "."))))
         .collect::<Vec<_>>();
+    // A single near match may help a free-text search. Keep it outside exact
+    // results, paging, provider selection and setup eligibility.
+    let allow_related = offset == 0
+        && limit > 0
+        && capability.is_none()
+        && (3..=8).contains(&terms.len())
+        && terms.iter().enumerate().all(|(i, (term, _))| {
+            term.chars().count() >= 2
+                && term.chars().all(char::is_alphanumeric)
+                && !terms[..i].iter().any(|(other, _)| other == term)
+        });
+    let mut related = Vec::new();
     let mut matches = Vec::new();
     for entry in sources.into_values() {
         let item = entry.public();
+        let matches_uri = if let Some(plugin) = exact {
+            item.uri == plugin.uri()
+        } else {
+            !uri_query || item.uri.to_lowercase().contains(&query)
+        };
+        let alternative = capability
+            .and_then(Capability::media)
+            .is_some_and(|media| item.activation_media_types.iter().any(|m| m == media));
         if !item.enabled
             || item.uri == SESSION_DIAGNOSTICS_URI
             || !plugin_allowed_for_session(&item.uri, is_child_agent)
-            || (uri_query && !item.uri.to_lowercase().contains(&query))
+            || (!matches_uri && !alternative && !matches!(entry, PluginCatalogEntry::Loaded(_)))
         {
             continue;
         }
@@ -457,7 +523,18 @@ pub(crate) fn search_scoped(
         if !item.available || source.manual_only() {
             continue;
         }
-        if !terms.is_empty() && !uri_query {
+        // An alternative reader can be a lazily loaded Skill. Check it only
+        // after ordinary discovery has validated its availability and scope.
+        let provides = capability.is_some_and(|c| c.provider(&source, intent));
+        if provides {
+            setup = None;
+        }
+        // Exact identity lookups never substitute another plugin. A capability
+        // query can still offer it before requesting an installation.
+        if !matches_uri {
+            continue;
+        }
+        if !terms.is_empty() && !uri_query && !provides {
             let searchable = format!(
                 "{} {} {} {} {} {}",
                 search_terms[&item.uri].as_str().unwrap_or_default(),
@@ -468,10 +545,18 @@ pub(crate) fn search_scoped(
                 source.operation_names()
             )
             .to_lowercase();
-            if !terms.iter().all(|(term, alias)| {
-                searchable.contains(*term)
-                    || alias.as_ref().is_some_and(|name| searchable.contains(name))
-            }) {
+            let mut missing = terms.iter().filter(|(term, alias)| {
+                !searchable.contains(*term)
+                    && !alias.as_ref().is_some_and(|name| searchable.contains(name))
+            });
+            if missing.next().is_some() {
+                if allow_related
+                    && matches.is_empty()
+                    && related.len() < 2
+                    && missing.next().is_none()
+                {
+                    related.push(source.public);
+                }
                 continue;
             }
         }
@@ -494,15 +579,23 @@ pub(crate) fn search_scoped(
     // Keep catalog order for browsing and ties. Page only after exact matches.
     matches.sort_by_key(|(rank, _)| *rank);
     let total = matches.len();
+    let summary = |item: &PublicPluginCatalogItem| json!({"uri":item.uri,"displayName":item.display_name,"shortDescription":item.short_description});
     let plugins: Vec<_> = matches
         .into_iter()
         .skip(offset)
         .take(limit)
-        .map(|(_, item)| json!({"uri":item.uri,"displayName":item.display_name,"shortDescription":item.short_description}))
+        .map(|(_, item)| summary(&item))
         .collect();
     let end = offset.saturating_add(plugins.len());
     let next_offset = (end < total).then_some(end);
-    Ok(json!({"revision":revision,"plugins":plugins,"total":total,"nextOffset":next_offset}))
+    let mut page =
+        json!({"revision":revision,"plugins":plugins,"total":total,"nextOffset":next_offset});
+    if let Some(setup) = setup {
+        page["details"] = setup.details();
+    } else if total == 0 && related.len() == 1 {
+        page["related"] = summary(&related[0]);
+    }
+    page
 }
 
 /// Settings inspects text Skills through the same loader used for run preparation.
@@ -522,26 +615,144 @@ pub(crate) fn skill_settings_projection(settings: &Value) -> Result<Value, Strin
     Ok(json!({ "skills": skills }))
 }
 
+// A setup hint allows ordinary file references to reach discovery. It does
+// not attach the file bytes to the model or select an unavailable reader.
+fn can_request_setup(plugin: NativePlugin, disabled: bool) -> bool {
+    if disabled {
+        crate::managed_plugins::can_offer_enable(plugin)
+    } else {
+        !plugin.bundled() && crate::managed_plugins::can_offer_install(plugin)
+    }
+}
+
+pub(crate) fn setup_media_types(catalog: &Value) -> Vec<&'static str> {
+    let Some(items) = catalog["plugins"].as_array() else {
+        return vec![];
+    };
+    NativePlugin::ALL
+        .into_iter()
+        .filter_map(|p| {
+            let media = Capability::for_query(p.uri())?.media()?;
+            if items.iter().any(|i| {
+                i["enabled"] == true
+                    && i["activationMediaTypes"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|m| m == media))
+            }) {
+                return None;
+            }
+            let existing = items.iter().find(|i| i["uri"] == p.uri());
+            if existing.is_some_and(|i| i["enabled"] != false || !i["error"].is_null()) {
+                return None;
+            }
+            can_request_setup(p, existing.is_some()).then_some(media)
+        })
+        .collect()
+}
+
 pub(crate) fn plugin_uri_for_activation_media_type(
     settings: &Value,
     media_type: &str,
-) -> Result<Option<String>, String> {
-    let (_, sources, _) = plugin_catalog(settings, &SkillScope::default())?;
-    for entry in sources.into_values() {
-        let source = entry.public();
-        if source.enabled
-            && source
-                .activation_media_types
-                .iter()
-                .any(|candidate| candidate == media_type)
+    selected: &HashSet<&str>,
+) -> Result<Option<String>, (&'static str, String)> {
+    let (_, sources, _) = plugin_catalog(settings, &SkillScope::default())
+        .map_err(|message| ("plugin_catalog_unavailable", message))?;
+    let capability = Capability::for_query(media_type).filter(|c| c.media() == Some(media_type));
+    let recovery = capability.and_then(Capability::native).and_then(|plugin| {
+        Setup::for_plugin(
+            plugin,
+            sources.get(plugin.uri()).map(PluginCatalogEntry::public),
+        )
+    });
+    let mut owners = sources
+        .into_values()
+        .filter(|entry| {
+            entry.public().enabled
+                && entry
+                    .public()
+                    .activation_media_types
+                    .iter()
+                    .any(|candidate| candidate == media_type)
+        })
+        .collect::<Vec<_>>();
+    // A sole registration still owns the declaration. Execution readiness
+    // remains the responsibility of request preparation.
+    if owners.len() == 1 {
+        return Ok(owners.pop().map(|entry| entry.public().uri.clone()));
+    }
+    let available = owners
+        .into_iter()
+        .map(PluginCatalogEntry::into_public)
+        .filter(|item| item.available)
+        .map(|item| item.uri)
+        .collect::<Vec<_>>();
+    if let Some(format) = capability
+        .and_then(Capability::format)
+        .filter(|_| available.is_empty())
+    {
+        if capability.and_then(Capability::native).is_some_and(|p| {
+            !selected.contains(p.uri()) && recovery.as_ref().is_some_and(|s| s.eligible(p))
+        }) {
+            return Ok(None);
+        }
+        let mut message = format!(
+            "{format} references require an available plugin declaring {media_type} activation."
+        );
+        if let Some(setup) = recovery {
+            message.push(' ');
+            message.push_str(&setup.message);
+        }
+        return Err(("plugin_selection_unavailable", message));
+    }
+    if available.len() < 2 {
+        return Ok(available.into_iter().next());
+    }
+    let mut explicit = available
+        .into_iter()
+        .filter(|uri| selected.contains(uri.as_str()));
+    match (explicit.next(), explicit.next()) {
+        (Some(owner), None) => Ok(Some(owner)),
+        _ => Err((
+            "plugin_selection_ambiguous",
+            format!("Choose one plugin for {media_type}."),
+        )),
+    }
+}
+
+/// Older terminals reject the entire catalog when two entries mention the
+/// same MIME type, even if one is disabled. Omit ambiguous automatic claims
+/// in that view only; explicit selection and unrelated tools still work.
+pub(crate) fn project_legacy_media_types(catalog: &mut Value) {
+    let Some(plugins) = catalog["plugins"].as_array_mut() else {
+        return;
+    };
+    let mut counts = BTreeMap::<String, (usize, usize)>::new();
+    for item in plugins.iter() {
+        for mime in item["activationMediaTypes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
         {
-            // Attachment selection depends on the declared activation owner.
-            // Readiness is checked by resolve_plugin_selection before preparation;
-            // looking up the owner must not launch or require its executable.
-            return Ok(Some(source.uri.clone()));
+            let counts = counts.entry(mime.to_owned()).or_default();
+            counts.0 += 1;
+            if item["enabled"] == true && item["available"] == true {
+                counts.1 += 1;
+            }
         }
     }
-    Ok(None)
+    for item in plugins {
+        let ready = item["enabled"] == true && item["available"] == true;
+        if let Some(types) = item["activationMediaTypes"].as_array_mut() {
+            types.retain(
+                |value| match value.as_str().and_then(|mime| counts.get(mime)) {
+                    Some((1, _)) => true,
+                    Some((_, 1)) => ready,
+                    _ => false,
+                },
+            );
+        }
+    }
 }
 
 /// Registration inputs that may change between model requests. Do not refresh
@@ -654,7 +865,7 @@ pub(crate) fn resolve_with_history(
             lookup(&selection.uri)
                 .ok()
                 .flatten()
-                .is_some_and(|entry| entry.public().enabled)
+                .is_some_and(PluginCatalogEntry::may_inherit)
         });
     }
     let mut active_uris = BTreeSet::new();
@@ -665,9 +876,11 @@ pub(crate) fn resolve_with_history(
             }
         }
     }
+    // Refresh replays a saved selection. Only new choices must report load errors.
+    let explicit_count = if refresh { 0 } else { selections.len() };
     for selection in inherited {
         if let Ok(Some(entry)) = lookup(&selection.uri) {
-            if entry.public().enabled && active_uris.insert(entry.public().uri.as_str()) {
+            if entry.may_inherit() && active_uris.insert(entry.public().uri.as_str()) {
                 selections.push(selection);
             }
         }
@@ -676,7 +889,8 @@ pub(crate) fn resolve_with_history(
     let mut uris = BTreeSet::new();
     let mut plugins = Vec::new();
     let mut mcp_plugin_instances = BTreeMap::new();
-    for selection in selections {
+    let mut stale_skills = HashSet::new();
+    for (index, selection) in selections.iter().enumerate() {
         if !valid_identifier(&selection.selection_id)
             || !valid_selection_label(&selection.label)
             || !selection_ids.insert(selection.selection_id.clone())
@@ -688,10 +902,17 @@ pub(crate) fn resolve_with_history(
             );
         }
         let entry = lookup(&selection.uri)?.cloned().ok_or_else(|| {
-            format!(
+            let mut message = format!(
                 "plugin_selection_unavailable: Explicitly selected plugin unavailable: {}",
                 selection.uri
-            )
+            );
+            if let Some(setup) =
+                NativePlugin::from_uri(&selection.uri).and_then(|p| Setup::for_plugin(p, None))
+            {
+                message.push(' ');
+                message.push_str(&setup.message);
+            }
+            message
         })?;
         if matches!(&entry, PluginCatalogEntry::Skill(locator) if !locator.public.enabled) {
             return Err(format!(
@@ -700,15 +921,27 @@ pub(crate) fn resolve_with_history(
             ));
         }
         let mut source = match entry {
-            PluginCatalogEntry::Skill(locator) => {
-                skill_plugin(&locator).map_err(|message| format!("skill_load_failed: {message}"))?
-            }
+            PluginCatalogEntry::Skill(locator) => match skill_plugin(&locator) {
+                Ok(source) => source,
+                Err(_) if index >= explicit_count => {
+                    stale_skills.insert(selection.selection_id.clone());
+                    continue;
+                }
+                Err(message) => return Err(format!("skill_load_failed: {message}")),
+            },
             PluginCatalogEntry::Loaded(source) => source,
             PluginCatalogEntry::Unavailable(public) => {
-                return Err(match public.error {
+                let mut message = match &public.error {
                     Some(error) => format!("{}: {}", error.code, error.message),
                     None => format!("plugin_selection_disabled: Plugin disabled: {}", public.uri),
-                });
+                };
+                if let Some(setup) = NativePlugin::from_uri(&public.uri)
+                    .and_then(|p| Setup::for_plugin(p, Some(&public)))
+                {
+                    message.push(' ');
+                    message.push_str(&setup.message);
+                }
+                return Err(message);
             }
         };
         if !source.public.enabled || !source.public.available {
@@ -725,6 +958,9 @@ pub(crate) fn resolve_with_history(
             mcp_plugin_instances.insert(plugin_uri.clone(), source.plugin_instance_ref.clone());
         }
         plugins.push(source);
+    }
+    if !stale_skills.is_empty() {
+        selections.retain(|selection| !stale_skills.contains(&selection.selection_id));
     }
     plugins.sort_by(|left, right| left.public.uri.cmp(&right.public.uri));
     Ok(ResolvedPluginSelection {
@@ -833,6 +1069,51 @@ pub(crate) fn selected_plugin_snapshot(
     })
 }
 
+fn documents_source(disabled: &[String]) -> Result<Option<PluginCatalogEntry>, String> {
+    let plugin = NativePlugin::Documents;
+    let uri = plugin.uri();
+    let selected = NativeExecutable::documents().and_then(|binding| {
+        let enabled = if cfg!(test) {
+            !disabled.iter().any(|id| id == uri)
+        } else {
+            crate::managed_plugins::enabled(plugin)?
+        };
+        Ok((binding, enabled))
+    });
+    let enabled = matches!(selected, Ok((Some(_), true)));
+    let mut public = PublicPluginCatalogItem {
+        uri: uri.into(),
+        display_name: plugin.name().into(),
+        short_description: "Create and render HTML, PDF or Markdown documents with optional layout templates and font guidance.".into(),
+        icon_ref: None,
+        management: Some(json!({"key":"plugins.disabled","id":uri})),
+        activation_media_types: vec![],
+        enabled, available: enabled, error: None,
+    };
+    let executable = match selected {
+        Ok((None, _)) => return Ok(None),
+        Ok((Some(executable), _)) => executable,
+        Err(message) => {
+            public.error = Some(PluginCatalogError {
+                code: crate::local_agent_cli::unavailable_code(plugin),
+                message,
+            });
+            return Ok(Some(PluginCatalogEntry::Unavailable(public)));
+        }
+    };
+    Ok(Some(PluginCatalogEntry::Loaded(PluginSource {
+        public,
+        plugin_artifact_ref: crate::new_runtime_ref("plugin-artifact")?,
+        plugin_instance_ref: String::new(),
+        capability_refs: vec!["host:documents".into()],
+        capability_summary: "Create and deliver new HTML, PDF or Markdown documents.".into(),
+        tool_prompt_provider: None,
+        implementation: json!({"host":"native","plugin":plugin.slug(),"renderer":executable}),
+        contribution: PluginContribution::Document(executable),
+        content: Arc::from([]),
+    })))
+}
+
 fn plugin_catalog(
     settings: &Value,
     scope: &SkillScope,
@@ -845,19 +1126,21 @@ fn plugin_catalog(
     String,
 > {
     let mut sources = BTreeMap::new();
-    let uri = "plugin://computer-use@builtin";
     let disabled_plugins = disabled_plugin_ids(settings)?;
-    let disabled = disabled_plugins.iter().any(|value| value == uri);
-    // Capture the source guides as part of the plugin identity; callable declarations carry model guidance.
-    #[cfg(windows)]
-    let desktop = include_str!("../../../plugins/computer-use/AGENT_GUIDE.windows.md");
-    #[cfg(not(windows))]
-    let desktop = include_str!("../../../plugins/computer-use/AGENT_GUIDE.macos.md");
-    let guide = format!(
-        "{}\n{desktop}",
-        include_str!("../../../plugins/computer-use/AGENT_GUIDE.md")
-    );
-    insert_plugin_source(
+    #[cfg(not(achbit_minimal))]
+    {
+        let uri = "plugin://computer-use@builtin";
+        let disabled = disabled_plugins.iter().any(|value| value == uri);
+        // Capture the source guides as part of the plugin identity; callable declarations carry model guidance.
+        #[cfg(windows)]
+        let desktop = include_str!("../../../plugins/computer-use/AGENT_GUIDE.windows.md");
+        #[cfg(not(windows))]
+        let desktop = include_str!("../../../plugins/computer-use/AGENT_GUIDE.macos.md");
+        let guide = format!(
+            "{}\n{desktop}",
+            include_str!("../../../plugins/computer-use/AGENT_GUIDE.md")
+        );
+        insert_plugin_source(
         &mut sources,
         PluginCatalogEntry::Loaded(PluginSource {
             public: PublicPluginCatalogItem {
@@ -882,9 +1165,9 @@ fn plugin_catalog(
             content: Arc::from(guide.as_bytes()),
         }),
     )?;
-    let uri = "plugin://containers@builtin";
-    let guide = include_str!("../../../plugins/containers/README.md");
-    insert_plugin_source(
+        let uri = "plugin://containers@builtin";
+        let guide = include_str!("../../../plugins/containers/README.md");
+        insert_plugin_source(
         &mut sources,
         PluginCatalogEntry::Loaded(PluginSource {
             public: PublicPluginCatalogItem {
@@ -908,60 +1191,37 @@ fn plugin_catalog(
             content: Arc::from(guide.as_bytes()),
         }),
     )?;
-    let uri = "plugin://documents@builtin";
-    let guide = include_str!("../../../skills/achbit-documents/SKILL.md");
-    insert_plugin_source(
-        &mut sources,
-        PluginCatalogEntry::Loaded(PluginSource {
-            public: PublicPluginCatalogItem {
-                uri: uri.into(),
-                display_name: "Documents".into(),
-                short_description:
-                    "Create and render HTML, PDF or Markdown documents with optional layout templates and font guidance.".into(),
-                icon_ref: None,
-                management: Some(json!({"key":"plugins.disabled","id":uri})),
-                activation_media_types: vec![],
-                enabled: !disabled_plugins.iter().any(|id| id == uri),
-                available: !disabled_plugins.iter().any(|id| id == uri),
-                error: None,
-            },
-            plugin_artifact_ref: crate::new_runtime_ref("plugin-artifact")?,
-            plugin_instance_ref: String::new(),
-            capability_refs: vec!["host:documents".into()],
-            capability_summary: "Create and deliver new HTML, PDF or Markdown documents.".into(),
-            tool_prompt_provider: None,
-            contribution: PluginContribution::Document,
-            implementation: json!({"host":"native","plugin":"documents"}),
-            content: Arc::from(guide.as_bytes()),
-        }),
-    )?;
-    let uri = SESSION_DIAGNOSTICS_URI;
-    let description = "Read run summaries, context and reasoning diagnostics for this session.";
-    let enabled = !disabled_plugins.iter().any(|id| id == uri);
-    insert_plugin_source(
-        &mut sources,
-        PluginCatalogEntry::Loaded(PluginSource {
-            public: PublicPluginCatalogItem {
-                uri: uri.into(),
-                display_name: "Session Diagnostics".into(),
-                short_description: description.into(),
-                icon_ref: None,
-                management: Some(json!({"key":"plugins.disabled","id":uri})),
-                activation_media_types: vec![],
-                enabled,
-                available: enabled,
-                error: None,
-            },
-            plugin_artifact_ref: crate::new_runtime_ref("plugin-artifact")?,
-            plugin_instance_ref: String::new(),
-            capability_refs: vec!["host:session-diagnostics".into()],
-            capability_summary: description.into(),
-            tool_prompt_provider: None,
-            contribution: PluginContribution::SessionDiagnostics,
-            implementation: json!({"host":"native","plugin":"session-diagnostics"}),
-            content: Arc::from(description.as_bytes()),
-        }),
-    )?;
+        let uri = SESSION_DIAGNOSTICS_URI;
+        let description = "Read run summaries, context and reasoning diagnostics for this session.";
+        let enabled = !disabled_plugins.iter().any(|id| id == uri);
+        insert_plugin_source(
+            &mut sources,
+            PluginCatalogEntry::Loaded(PluginSource {
+                public: PublicPluginCatalogItem {
+                    uri: uri.into(),
+                    display_name: "Session Diagnostics".into(),
+                    short_description: description.into(),
+                    icon_ref: None,
+                    management: Some(json!({"key":"plugins.disabled","id":uri})),
+                    activation_media_types: vec![],
+                    enabled,
+                    available: enabled,
+                    error: None,
+                },
+                plugin_artifact_ref: crate::new_runtime_ref("plugin-artifact")?,
+                plugin_instance_ref: String::new(),
+                capability_refs: vec!["host:session-diagnostics".into()],
+                capability_summary: description.into(),
+                tool_prompt_provider: None,
+                contribution: PluginContribution::SessionDiagnostics,
+                implementation: json!({"host":"native","plugin":"session-diagnostics"}),
+                content: Arc::from(description.as_bytes()),
+            }),
+        )?;
+    }
+    if let Some(documents) = documents_source(&disabled_plugins)? {
+        insert_plugin_source(&mut sources, documents)?;
+    }
     let (registered, claims) = skill_catalog_entries(settings, &disabled_plugins)?;
     for source in registered {
         insert_plugin_source(&mut sources, source)?;
@@ -1007,21 +1267,6 @@ fn plugin_catalog(
         };
         insert_plugin_source(&mut sources, entry)?;
     }
-    let mut activation_owners = BTreeMap::new();
-    for source in sources
-        .values()
-        .map(PluginCatalogEntry::public)
-        .filter(|source| source.enabled)
-    {
-        for media_type in &source.activation_media_types {
-            if let Some(previous) = activation_owners.insert(media_type, &source.uri) {
-                return Err(format!(
-                    "Duplicate plugin activationMediaTypes: {media_type} belongs to both {previous} and {}",
-                    source.uri
-                ));
-            }
-        }
-    }
     Ok((
         crate::new_runtime_ref("plugin-catalog")?,
         sources,
@@ -1040,7 +1285,7 @@ fn insert_plugin_source(
     Ok(())
 }
 
-fn disabled_plugin_ids(settings: &Value) -> Result<Vec<String>, String> {
+pub(crate) fn disabled_plugin_ids(settings: &Value) -> Result<Vec<String>, String> {
     serde_json::from_str(settings["plugins.disabled"].as_str().unwrap_or("[]"))
         .map_err(|error| format!("plugin_config_invalid: {error}"))
 }
@@ -1052,6 +1297,7 @@ struct BundledSkill {
     terms: String,
 }
 
+#[cfg(not(achbit_minimal))]
 fn bundled_skills() -> &'static BTreeMap<&'static str, BundledSkill> {
     static CATALOG: std::sync::LazyLock<BTreeMap<&str, BundledSkill>> =
         std::sync::LazyLock::new(|| {
@@ -1063,7 +1309,16 @@ fn bundled_skills() -> &'static BTreeMap<&'static str, BundledSkill> {
     &CATALOG
 }
 
+#[cfg(achbit_minimal)]
+fn bundled_skills() -> &'static BTreeMap<&'static str, BundledSkill> {
+    static EMPTY: BTreeMap<&str, BundledSkill> = BTreeMap::new();
+    &EMPTY
+}
+
 fn bundled_skill_entries(disabled: &[String]) -> Result<Vec<PluginCatalogEntry>, String> {
+    if bundled_skills().is_empty() {
+        return Ok(Vec::new());
+    }
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let runtime = achbit_host_connection::runtime_root(
         executable

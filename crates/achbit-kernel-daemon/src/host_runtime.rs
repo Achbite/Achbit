@@ -19,7 +19,35 @@ pub(crate) struct HostRuntime {
     cleanup_failed: Arc<AtomicBool>,
 }
 
+// A tool catalog is retained by LocalAgentRuntime. Keep its reverse link weak.
+#[derive(Clone)]
+pub(crate) struct PluginHost {
+    services: std::sync::Weak<OnceLock<Result<ExecutionServices, SessionServiceError>>>,
+    stopping: Arc<AtomicBool>,
+    pub(crate) gui: Arc<Mutex<GuiState>>,
+}
+
+impl PluginHost {
+    pub(crate) fn runtime(&self) -> Result<LocalAgentRuntime, String> {
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err("Host is stopping".into());
+        }
+        self.services
+            .upgrade()
+            .and_then(|r| r.get()?.as_ref().ok().map(|s| s.local_agent.clone()))
+            .ok_or_else(|| "Plugin management is unavailable".into())
+    }
+}
+
 impl HostRuntime {
+    pub(crate) fn plugin_host(&self, gui: Arc<Mutex<GuiState>>) -> PluginHost {
+        PluginHost {
+            services: Arc::downgrade(&self.result),
+            stopping: self.stopping.clone(),
+            gui,
+        }
+    }
+
     pub(crate) fn publish(&self, result: Result<ExecutionServices, SessionServiceError>) {
         assert!(
             self.result.set(result).is_ok(),

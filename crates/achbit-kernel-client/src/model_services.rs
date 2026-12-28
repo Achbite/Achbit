@@ -46,6 +46,8 @@ pub struct ModelParameters {
     pub hosted_web_search: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_input: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_input_media_types: Vec<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -135,6 +137,19 @@ impl HttpKernelClient {
             _ => (reqwest::Method::GET, ACCOUNT),
         };
         self.model_service(method, route, None).await
+    }
+    pub async fn plugin_pilot(
+        &self,
+        operation: &str,
+        body: Option<&Value>,
+    ) -> KernelClientResult<Value> {
+        let method = if body.is_some() {
+            reqwest::Method::POST
+        } else {
+            reqwest::Method::GET
+        };
+        self.model_service(method, &format!("/api/host/plugins/v2/{operation}"), body)
+            .await
     }
     pub async fn installed_plugins(&self) -> KernelClientResult<Value> {
         self.model_service(reqwest::Method::GET, "/api/host/plugins", None)

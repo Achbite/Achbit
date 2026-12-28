@@ -116,11 +116,11 @@ pub(super) fn provider_schema_for_tool(tool: KernelToolKind) -> Value {
                 },
                 "requestFileAccess": {
                     "type": "object",
-                    "description": "Request read or write access to the listed external absolute paths. Approved read-only runFiles scopes can be reused in the same task and file environment. File access retains existing workspace bindings; writes, network and Host execution have separate permissions.",
+                    "description": "External absolute paths only. Reuse approved read-only runFiles only in this task and file environment. Writes, network and Host require separate grants.",
                     "properties": {
-                        "reason": { "type": "string", "minLength": 1, "maxLength": 1024, "description": "Explain why the external paths are needed." },
+                        "reason": { "type": "string", "minLength": 1, "maxLength": 1024, "description": "Why these paths are needed." },
                         "read": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-                        "write": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "External paths only. Select the owning workspace for project writes; this field does not grant them." },
+                        "write": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "External only. Select the owning workspace for project writes. No project grant." },
                         "gitMetadataWrite": { "type": "array", "minItems": 1, "maxItems": crate::kernel_internal::WINDOWS_GIT_METADATA_AREAS.len(), "uniqueItems": true,
                             "items": { "type": "string", "enum": crate::kernel_internal::WINDOWS_GIT_METADATA_AREAS },
                             "description": "Windows LPAC only: request one-call user approval to create or replace tag entries in the bound repository's existing .git/refs/tags. Supply a reason. Does not grant other Git metadata, the worktree, Host, or network." }

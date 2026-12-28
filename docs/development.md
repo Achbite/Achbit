@@ -149,6 +149,21 @@ Publication first uploads the complete requested asset set to a draft, compares 
 
 ## Build and update
 
+Daily builds (`make build`, `bash ./build.sh`, Debug and the development Host)
+build independent plugins with temporary signing keys when no distribution
+inputs are configured. Linux ARM64 includes PDF Reader, arXiv, Documents and
+GitHub. Other local targets omit GitHub with a build notice because its
+sandbox requires Linux ARM64. Explicitly requiring it on an unsupported Host
+fails. Local keys authenticate only that build's plugins. Use an isolated
+profile when testing to keep user-installed versions and preferences separate.
+
+For a [signed desktop distribution](plugins/pdf-reader-pilot.md#signing-and-validation),
+supply both trusted public keys and a locked marketplace export visible to
+the builder. The Host and final package must use the same receipt. Signed
+desktop preinstalls for distribution currently require Linux ARM64. An
+incomplete or invalid configuration fails the build. A regular `package`
+stage never creates temporary signing inputs.
+
 Inside the container:
 
 ```bash
@@ -203,7 +218,7 @@ bash scripts/prepare-linux-cli.sh
 bash ./build.sh --stage package-linux-cli
 ```
 
-This stage shares the protocol and Session outputs and builds the same four Host programs for x64 and ARM64 with a glibc 2.28 target. It checks each binary's architecture and required glibc versions before writing the archive and SHA-256 file. The desktop compiler, Node.js bundle and AppImage updater are unchanged. A Linux release checks for the SDK before merging and selects both `package-linux` and `package-linux-cli`. Include both minimal archives, their checksums and the [server prerequisites](distribution.md#linux-cli-and-ssh-host) in both languages in the release notes.
+This stage shares the protocol and Session outputs and builds the CLI, Kernel and SSH Web Host for x64 and ARM64 with a glibc 2.28 target. It defaults to the core profile with no preinstalled native plugins or bundled Skills. It checks each binary's architecture and required glibc versions before writing the archive and SHA-256 file. The desktop compiler, Node.js bundle and AppImage updater are unchanged. A Linux release checks for the SDK before merging and selects both `package-linux` and `package-linux-cli`. Include both minimal archives, their checksums and the [server prerequisites](distribution.md#linux-cli-and-ssh-host) in both languages in the release notes.
 
 For each architecture, verify the checksum and archive contents on a clean glibc 2.28 system. Exercise missing and old Node.js before allowing any session writes. Run the SSH connection in the installation guide, open a remote file, change it on the server and reconnect. Check both the updated preview and the earlier conversation. Record the operating system, CPU, Node.js version and provider used.
 

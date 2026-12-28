@@ -58,7 +58,7 @@ class Provider(h.MockProviderHandler):
                 # Compare all four schemas and every other description byte for byte.
                 guide = str(Path(state.product_docs) / 'external-agent-setup.md')
                 require(Path(guide).is_file(), 'Declared product setup guide does not exist')
-                hint = 'To set up an external Agent CLI, read the installed guide at ' + json.dumps(guide, ensure_ascii=False) + '.'
+                hint = 'For Settings → Agent management, role templates or external Agent CLI setup, read the installed guide at ' + json.dumps(guide, ensure_ascii=False) + '.'
                 expected = [{**expected[0], 'description': expected[0]['description'] + '\n' + hint}, *expected[1:]]
             require(defs[:4] == expected, 'core tool definitions changed beyond the selected installed-guide hint')
             if state.turn == 1 and state.capture:

@@ -3,8 +3,9 @@ use crate::i18n::Language;
 use crate::terminal_editor::{Binding, Draft, Editor, FileTarget};
 use achbit_kernel_abi::MAX_MESSAGE_FILESYSTEM_REFERENCES;
 use achbit_kernel_client::{
-    FilesystemReference, FilesystemReferencePathInput, HttpKernelClient, PluginCatalogProjection,
-    PluginSelectionInput, SessionProjection,
+    FilesystemReference, FilesystemReferencePathInput, HttpKernelClient, ModelProfiles,
+    PluginCatalogItem, PluginCatalogProjection, PluginSelectionInput, RunProjection,
+    SessionProjection,
 };
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -283,52 +284,181 @@ impl Mentions {
 }
 /// Apply Host-issued references and the same MIME registration rules used by one-shot ask.
 pub async fn attach(
+    language: Language,
     c: &HttpKernelClient,
     p: &SessionProjection,
     d: &Draft,
     cmd: &mut serde_json::Value,
 ) -> Result<(), String> {
     let refs = resolve_files(c, p, d).await?;
-    if refs.is_empty() {
+    if !refs.is_empty() {
+        attach_readers(language, c, p, &refs, cmd).await?;
+        cmd["filesystemReferences"] = serde_json::json!(refs);
+    }
+    Ok(())
+}
+
+const PDF: &str = "application/pdf";
+pub(crate) const PDF_URI: &str = "plugin://pdf@first-party";
+
+pub(crate) fn reader_help(
+    language: Language,
+    plugin: achbit_host_connection::plugin_artifact::NativePlugin,
+    reader: Option<&PluginCatalogItem>,
+) -> String {
+    let key = match reader {
+        None => "shell.readerInstall",
+        Some(item) if !item.enabled && item.error.is_none() => "shell.readerEnable",
+        Some(_) => "shell.readerCheck",
+    };
+    language.format(key, &[plugin.id().to_string(), plugin.name().to_string()])
+}
+
+// Queued messages keep their run's frozen capabilities even after a profile edit.
+fn queued_pdf_input(command: &serde_json::Value, run: Option<&RunProjection>) -> Option<bool> {
+    run.filter(|run| {
+        command["type"] == "message.submit" && matches!(run.status.as_str(), "running" | "waiting")
+    })
+    .map(|run| run.file_input_media_types.iter().any(|mime| mime == PDF))
+}
+
+fn profile_pdf_input(profiles: &ModelProfiles, profile_id: Option<&str>) -> bool {
+    let id = profile_id.or(profiles.default_profile_id.as_deref());
+    profiles.profiles.iter().any(|profile| {
+        Some(profile.id.as_str()) == id
+            && profile.parameters.kind == "openaiCompatible"
+            && profile
+                .parameters
+                .file_input_media_types
+                .iter()
+                .any(|mime| mime == PDF)
+    })
+}
+
+pub async fn attach_readers(
+    language: Language,
+    client: &HttpKernelClient,
+    target: &SessionProjection,
+    refs: &[FilesystemReference],
+    command: &mut serde_json::Value,
+) -> Result<(), String> {
+    let mut files = refs.iter().filter(|r| r.kind == "file").collect::<Vec<_>>();
+    if files.iter().any(|r| r.media_type.is_none()) {
+        return Err(language.text("cli.fileMediaType").into());
+    }
+    if files.iter().any(|r| r.media_type.as_deref() == Some(PDF)) {
+        let native = match queued_pdf_input(command, target.run.as_ref()) {
+            Some(frozen) => frozen,
+            None => {
+                let profiles = client
+                    .model_profiles()
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let profile_id = command["profileId"].as_str().or_else(|| {
+                    target
+                        .model_settings
+                        .as_ref()
+                        .map(|settings| settings.profile_id.as_str())
+                });
+                profile_pdf_input(&profiles, profile_id)
+            }
+        };
+        if native {
+            files.retain(|r| r.media_type.as_deref() != Some(PDF));
+        }
+    }
+    if files.is_empty() {
         return Ok(());
     }
-    let catalog = c
+    let catalog = client
         .conversation_plugin_catalog()
         .await
         .map_err(|e| e.to_string())?;
-    let mut selections = cmd["pluginSelections"]
+    let mut selections = command["pluginSelections"]
         .as_array()
         .cloned()
         .unwrap_or_default();
-    for r in &refs {
-        let mime = r.media_type.as_deref().unwrap_or("");
-        let matches: Vec<_> = catalog
-            .plugins
-            .iter()
-            .filter(|item| item.activation_media_types.iter().any(|s| s == mime))
-            .collect();
-        if mime == "application/pdf" && matches.len() != 1 {
-            return Err("plugin_selection_unavailable:application/pdf".into());
-        }
-        if let [item] = matches.as_slice() {
-            if !item.available || !item.enabled {
-                return Err(item
-                    .error
-                    .as_ref()
-                    .map(|e| format!("{}: {}", e.code, e.message))
-                    .unwrap_or_else(|| format!("plugin_selection_unavailable:{}", item.uri)));
-            }
+    for r in files {
+        let mime = r.media_type.as_deref().unwrap_or_default();
+        if let Some(item) = choose_reader(language, &catalog, mime, &selections)? {
             if !selections.iter().any(|v| v["uri"] == item.uri) {
-                selections.push(serde_json::json!({"selectionId":format!("plugin-selection:{}",r.reference_id),"uri":item.uri,"label":item.display_name}))
+                selections.push(serde_json::json!({
+                    "selectionId":format!("plugin-selection:{}",r.reference_id),
+                    "uri":item.uri,
+                    "label":item.display_name
+                }));
             }
         }
     }
     if !selections.is_empty() {
-        cmd["pluginSelections"] = serde_json::Value::Array(selections)
+        command["pluginSelections"] = serde_json::Value::Array(selections);
     }
-    cmd["filesystemReferences"] = serde_json::json!(refs);
     Ok(())
 }
+
+fn choose_reader<'a>(
+    language: Language,
+    catalog: &'a PluginCatalogProjection,
+    mime: &str,
+    selections: &[serde_json::Value],
+) -> Result<Option<&'a PluginCatalogItem>, String> {
+    let matches = catalog
+        .plugins
+        .iter()
+        .filter(|item| item.activation_media_types.iter().any(|s| s == mime))
+        .collect::<Vec<_>>();
+    let available = matches
+        .iter()
+        .copied()
+        .filter(|item| item.available && item.enabled)
+        .collect::<Vec<_>>();
+    match available.as_slice() {
+        [] if catalog.setup_media_types.iter().any(|m| m == mime)
+            && !matches
+                .iter()
+                .any(|reader| selections.iter().any(|s| s["uri"] == reader.uri))
+            && !(mime == PDF && selections.iter().any(|s| s["uri"] == PDF_URI)) =>
+        {
+            Ok(None)
+        }
+        [] if mime != PDF && matches.is_empty() => Ok(None),
+        [] => {
+            let detail = matches.iter().find_map(|item| item.error.as_ref());
+            let hint = if mime == PDF {
+                let reader = matches.iter().copied().find(|item| item.uri == PDF_URI);
+                format!(
+                    "{} {}",
+                    language.text("shell.readerMissing"),
+                    reader_help(
+                        language,
+                        achbit_host_connection::plugin_artifact::NativePlugin::Pdf,
+                        reader
+                    )
+                )
+            } else {
+                language.format("cli.pluginUnavailable", &[mime.to_owned()])
+            };
+            Err(match detail {
+                Some(error) => format!("{hint} ({}: {})", error.code, error.message),
+                None => format!("{hint} (plugin_selection_unavailable:{mime})"),
+            })
+        }
+        [only] => Ok(Some(only)),
+        _ => {
+            let mut explicit = available
+                .into_iter()
+                .filter(|item| selections.iter().any(|s| s["uri"] == item.uri));
+            match (explicit.next(), explicit.next()) {
+                (Some(reader), None) => Ok(Some(reader)),
+                _ => Err(format!(
+                    "{} (plugin_selection_ambiguous:{mime})",
+                    language.format("shell.readerAmbiguous", &[mime.to_owned()])
+                )),
+            }
+        }
+    }
+}
+
 fn fuzzy(s: &str, q: &str) -> bool {
     let mut chars = s.chars();
     q.chars().all(|c| chars.by_ref().any(|v| v == c))
@@ -496,4 +626,114 @@ pub async fn resolve_files(
     c.resolve_conversation_filesystem_references(&p.session_id, paths)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn native_pdf_uses_the_selected_profile_or_frozen_queue_capabilities() {
+        let mut profile = json!({
+            "id":"native","name":"native","connectionId":"c","model":"model",
+            "kind":"openaiCompatible","providerFlavor":"openai","enabled":true,
+            "fileInputMediaTypes":[PDF]
+        });
+        let mut legacy = profile.clone();
+        legacy["id"] = json!("legacy");
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("fileInputMediaTypes");
+        let profiles: ModelProfiles = serde_json::from_value(json!({
+            "profiles":[profile,legacy],"defaultProfileId":"native"
+        }))
+        .unwrap();
+        assert!(profile_pdf_input(&profiles, None));
+        assert!(!profile_pdf_input(&profiles, Some("legacy")));
+        profile["kind"] = json!("anthropicMessages");
+        let profiles = serde_json::from_value(json!({"profiles":[profile]})).unwrap();
+        assert!(!profile_pdf_input(&profiles, Some("native")));
+
+        let submit = json!({"type":"message.submit","profileId":"native"});
+        let mut run: RunProjection = serde_json::from_value(json!({
+            "status":"waiting","runId":"r","profileId":"legacy","workspaceBindings":[]
+        }))
+        .unwrap();
+        assert_eq!(queued_pdf_input(&submit, Some(&run)), Some(false));
+        run.file_input_media_types.push(PDF.to_string());
+        run.status = "running".into();
+        assert_eq!(queued_pdf_input(&submit, Some(&run)), Some(true));
+        assert_eq!(
+            queued_pdf_input(&json!({"type":"context.focus"}), Some(&run)),
+            None
+        );
+        run.status = "completed".into();
+        assert_eq!(queued_pdf_input(&submit, Some(&run)), None);
+    }
+
+    #[test]
+    fn missing_pdf_points_to_an_explicit_install_preview_on_the_executing_host() {
+        let catalog: PluginCatalogProjection =
+            serde_json::from_value(json!({"revision":"r","plugins":[]})).unwrap();
+        for lang in [Language::EnUs, Language::ZhCn] {
+            let message = choose_reader(lang, &catalog, PDF, &[]).unwrap_err();
+            assert!(message.contains("install --market achbit-pdf --plan"));
+            assert!(choose_reader(lang, &catalog, "text/plain", &[])
+                .unwrap()
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn readers_with_the_same_media_type_require_one_unambiguous_choice() {
+        let item = |uri: &str| {
+            json!({
+                "uri":uri,"displayName":"Reader","shortDescription":"Read PDF documents.",
+                "source":"cli","category":"tool","contributionKind":"cli","discovery":"default",
+                "activationMediaTypes":[PDF],"enabled":true,"available":true
+            })
+        };
+        let a = "plugin://pdf@first-party";
+        let b = "plugin://alternate@cli";
+        let mut catalog: PluginCatalogProjection = serde_json::from_value(json!({
+            "revision":"r","plugins":[item(a),item(b)]
+        }))
+        .unwrap();
+        catalog.validate().unwrap();
+        let lang = Language::EnUs;
+        assert!(choose_reader(lang, &catalog, PDF, &[])
+            .unwrap_err()
+            .contains("plugin_selection_ambiguous"));
+        assert_eq!(
+            choose_reader(lang, &catalog, PDF, &[json!({"uri":b})])
+                .unwrap()
+                .unwrap()
+                .uri,
+            b
+        );
+        assert!(choose_reader(lang, &catalog, PDF, &[json!({"uri":a}), json!({"uri":b})]).is_err());
+        assert!(choose_reader(lang, &catalog, "text/plain", &[])
+            .unwrap()
+            .is_none());
+        catalog.plugins[1].enabled = false;
+        assert_eq!(
+            choose_reader(lang, &catalog, PDF, &[])
+                .unwrap()
+                .unwrap()
+                .uri,
+            a
+        );
+        catalog.plugins[0].available = false;
+        for lang in [Language::EnUs, Language::ZhCn] {
+            let error = choose_reader(lang, &catalog, PDF, &[]).unwrap_err();
+            assert!(error.contains("plugin_selection_unavailable"));
+            assert!(error.contains(lang.text("shell.readerMissing")));
+        }
+        catalog.plugins[0]
+            .activation_media_types
+            .push(PDF.to_owned());
+        assert!(catalog.validate().is_err());
+    }
 }

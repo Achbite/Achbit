@@ -7,7 +7,7 @@ import type { JournalReplay } from './journalIndex.js';
 import { attachToolCall, requiredProviderCallId } from './providerMessages.js';
 import { LoopFailure } from '../loopFailure.js';
 import { confirmedPlanResult, cancelledPlanResult } from '../planStage.js';
-import { toolError, rejectionContent } from '../modelToolResult.js';
+import { activatedToolHint, toolError, rejectionContent } from '../modelToolResult.js';
 import { mountedSkillEntries } from '../skillPlugins.js';
 import type { ContextMessageContribution } from '../plugins.js';
 
@@ -197,7 +197,7 @@ export function appendSessionUpdate(
     const view = prepared.payload.toolView;
     const activatedTools = view.tools.filter(tool => tool.pluginUri && event.payload.pluginUris.includes(tool.pluginUri));
     const skillEntries = mountedSkillEntries(view.selectedPlugins.plugins.filter(plugin => event.payload.pluginUris.includes(plugin.uri)),
-      view.tools, replay.reader?.tool.name);
+      view.tools, replay.reader?.tool?.name);
     const guidance = resourceGuidance.get(`plugin-activation:${event.callId}`);
 
     // Previously a standalone success registered the call before its Provider turn settled.
@@ -212,6 +212,7 @@ export function appendSessionUpdate(
       message: { role: 'tool', toolCallId: event.callId, providerCallId: event.payload.providerCallId,
         ...(registered ? { toolOutcome: 'completed' } : {}),
         content: JSON.stringify({ activated: event.payload.pluginUris, tools: activatedTools.filter(tool => tool.availability === 'callable').map(tool => ({ name: tool.name })),
+          ...activatedToolHint(event.payload.pluginUris, replay.reader),
           ...(skillEntries.length ? { skillEntries } : {}), ...(guidance ? { guidance } : {}) }) },
     };
     if (registered) messages.push(result);

@@ -144,6 +144,7 @@ pub(super) fn kernel_with_workspaces(
     (kernel, request, catalog)
 }
 
+mod batch_reads;
 mod deleted_resources;
 mod execution;
 mod plans;

@@ -328,6 +328,7 @@ print(json.dumps({{'content':[{{'type':'image','path':'screen.png','mimeType':'i
 "#
                 ),
             ],
+            reader: None,
             entry: None,
         };
         let mut result = client

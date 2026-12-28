@@ -75,7 +75,8 @@ fn conversation_effort_survives_replay_of_a_committed_key() {
     let previous = gui.llm_profiles.usable().unwrap();
     let mut expected = previous.clone();
     expected["profiles"][0]["reasoningEffort"] = json!("high");
-    persist_conversation_defaults(&gui, previous, &expected, &gui.user_settings).unwrap();
+    let (raw, _) = crate::managed_plugins::preference_snapshot(&gui.paths.settings_path).unwrap();
+    persist_conversation_defaults(&gui, previous, &expected, &raw, &json!({})).unwrap();
     drop(gui);
     assert_reopened(root.path(), &expected);
 }
@@ -86,7 +87,8 @@ fn unchanged_defaults_cannot_acknowledge_a_blocked_install() {
     let mut gui = pending_install(root.path());
     assert!(select_default_profile(&mut gui, "model:fixture").is_err());
     let previous = gui.llm_profiles.usable().unwrap();
-    assert!(persist_conversation_defaults(&gui, previous, previous, &gui.user_settings).is_err());
+    let (raw, _) = crate::managed_plugins::preference_snapshot(&gui.paths.settings_path).unwrap();
+    assert!(persist_conversation_defaults(&gui, previous, previous, &raw, &json!({})).is_err());
 }
 
 #[test]
@@ -100,7 +102,7 @@ fn failed_second_file_restores_the_committed_profile() {
     gui.paths.settings_path = root.path().join("blocked-settings");
     fs::create_dir(&gui.paths.settings_path).unwrap();
     let settings = json!({"agent.subagents.enabled":true});
-    persist_conversation_defaults(&gui, &previous, &next, &settings).unwrap_err();
+    persist_conversation_defaults(&gui, &previous, &next, &json!({}), &settings).unwrap_err();
     assert_eq!(
         read_optional_json_file(&gui.paths.llm_profiles_path)
             .unwrap()
@@ -127,4 +129,57 @@ fn selection_still_repairs_an_invalid_default() {
         Some(&profiles)
     );
     assert_eq!(gui.llm_profiles.usable().unwrap(), &profiles);
+}
+
+#[test]
+fn concurrent_plugin_disable_rolls_back_the_model_and_preserves_the_new_preference() {
+    let root = tempfile::tempdir().unwrap();
+    let gui = pending_install(root.path());
+    unblock(&gui);
+    let previous = gui.llm_profiles.usable().unwrap();
+    let mut next = previous.clone();
+    next["defaultProfileId"] = json!("model:second");
+    let path = &gui.paths.settings_path;
+    let (raw, _) = crate::managed_plugins::preference_snapshot(path).unwrap();
+    let mut external = raw.clone();
+    external["plugins.disabled"] =
+        json!(r#"["plugin://documents@builtin","plugin://arxiv@first-party"]"#);
+    atomic_write_json(path, &external).unwrap();
+
+    for changes in [json!({"agent.subagents.maxConcurrent":2}), json!({})] {
+        let error =
+            persist_conversation_defaults(&gui, previous, &next, &raw, &changes).unwrap_err();
+        assert!(error.contains("Preferences changed"), "{error}");
+        assert_eq!(
+            read_optional_json_file(path).unwrap().as_ref(),
+            Some(&external)
+        );
+        assert_eq!(
+            read_optional_json_file(&gui.paths.llm_profiles_path)
+                .unwrap()
+                .as_ref(),
+            Some(previous)
+        );
+    }
+    let expected = previous.clone();
+    drop(gui);
+    assert_reopened(root.path(), &expected);
+}
+
+#[test]
+fn model_only_save_leaves_legacy_preferences_untouched() {
+    let root = tempfile::tempdir().unwrap();
+    let gui = pending_install(root.path());
+    unblock(&gui);
+    let previous = gui.llm_profiles.usable().unwrap();
+    let mut next = previous.clone();
+    next["defaultProfileId"] = json!("model:second");
+    let path = &gui.paths.settings_path;
+    let raw = json!({"plugins.disabled":r#"["plugin://documents@builtin"]"#});
+    let bytes = serde_json::to_vec(&raw).unwrap();
+    fs::write(path, &bytes).unwrap();
+    persist_conversation_defaults(&gui, previous, &next, &raw, &json!({})).unwrap();
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    drop(gui);
+    assert_reopened(root.path(), &next);
 }

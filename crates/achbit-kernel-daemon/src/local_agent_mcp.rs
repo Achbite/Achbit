@@ -3,6 +3,8 @@
 mod client;
 mod discovery;
 mod frame;
+mod reader_resources;
+pub(crate) use reader_resources::ReaderResources;
 mod sources;
 mod transport;
 mod worker;
@@ -86,6 +88,7 @@ pub(crate) struct McpTool {
     pub(crate) effect_scope: McpToolEffectScope,
     pub(crate) binding_requirement: McpToolBindingRequirement,
     instance: Arc<ToolInstance>,
+    reader: Option<reader_resources::Reader>,
 }
 
 #[derive(Debug)]
@@ -133,27 +136,24 @@ impl McpTool {
                 }))
             }
         };
-        if self.plugin_uri == "plugin://github@first-party" || self.instance.paper_cache.is_some() {
-            let dirs = achbit_host_connection::UserDirectories::resolve()
-                .map_err(|e| McpRuntimeError::new("plugin_directory_unavailable", e.to_string()))?;
-            let private = metadata.get_or_insert_with(|| json!({}));
-            if let Some(cache) = &self.instance.paper_cache {
-                private["achbit"]["arxivPaperCache"] = json!(cache.path());
-                private["achbit"]["arxivRateDirectory"] = json!(dirs.cache_dir.join("arxiv"));
-            } else {
-                private["achbit"]["githubAccountFile"] = json!(
-                    achbit_first_party_tools::github_account::binding_path(&dirs.config_dir)
-                );
-            }
-        }
-        let mut result = match &self.instance.client {
+        let resource = self
+            .reader
+            .as_ref()
+            .map(|reader| reader.prepare(&mut input, metadata.get_or_insert_with(|| json!({}))))
+            .transpose()?
+            .flatten();
+        let result = match &self.instance.client {
             ToolClient::Mcp(client) => {
                 client.call_tool(&self.remote_name, input, metadata, &context.cancellation)
             }
             ToolClient::Cli(client) => {
                 client.call(&self.remote_name, input, metadata, context, cleanup)
             }
-        }?;
+        };
+        if let Some(resource) = resource {
+            resource.finish(result.as_ref().is_ok_and(|reply| reply.failure.is_none()));
+        }
+        let mut result = result?;
         if self.plugin_uri == "plugin://chrome-devtools@builtin" {
             if let Some(content) = result.output["content"].as_array_mut() {
                 for block in content {
@@ -287,7 +287,6 @@ pub(crate) fn session_workdir_for_run(
 #[derive(Debug)]
 struct ToolInstance {
     client: ToolClient,
-    paper_cache: Option<tempfile::TempDir>,
     views: AtomicUsize,
 }
 
@@ -494,6 +493,9 @@ impl McpRuntime {
     ) -> Result<Self, McpRuntimeError> {
         let mut sources_by_uri = BTreeMap::new();
         for server in servers {
+            if let Some(error) = server.descriptor.error {
+                return Err(error);
+            }
             validate_server(&server.setting)?;
             let uri = server.descriptor.uri.clone();
             if sources_by_uri.insert(uri.clone(), server).is_some() {
@@ -516,13 +518,8 @@ impl McpRuntime {
                 .get(&server.descriptor.uri)
                 .expect("selected server has a plugin instance")
                 .clone();
-            let paper_cache = (server.descriptor.uri == "plugin://arxiv@first-party")
-                .then(|| tempfile::tempdir())
-                .transpose()
-                .map_err(|e| McpRuntimeError::new("arxiv_cache_unavailable", e.to_string()))?;
             let instance = Arc::new(ToolInstance {
                 client,
-                paper_cache,
                 views: AtomicUsize::new(0),
             });
             append_tools(

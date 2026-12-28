@@ -58,11 +58,15 @@ run_required() {
   dev_printf '[test] Rust workspace\n' '[test] Rust 工作区\n'
   cargo fmt --all -- --check
   cargo test --workspace
+  for native in pdf-reader arxiv documents github; do
+    cargo test --locked --manifest-path "plugins/$native/Cargo.toml"
+  done
   dev_printf '[test] Debug control contracts\n' '[test] Debug 控制专用合同\n'
   cargo test -p achbit-kernel-daemon -p achbit-cli --features achbit-kernel-daemon/debug-control,achbit-cli/debug-control debug
   dev_printf '[test] Build orchestration and program publishing\n' '[test] 构建编排与程序发布\n'
   python3 -I -S ./scripts/tests/version.py
   python3 -I -S ./scripts/tests/build-platforms.py
+  python3 -I -S ./scripts/tests/preinstall.py
   python3 -I -S ./scripts/tests/release.py
   dev_printf '[test] GUI asset publishing\n' '[test] GUI 资源发布\n'
   python3 -I -S ./scripts/tests/ui-update.py
@@ -143,6 +147,10 @@ run_cli_e2e() {
   python3 -I -S ./scripts/tests/large-journal-cli.py
 }
 
+build_test_host() {
+  bash scripts/build-dev-host.sh -p achbit-cli -p achbit-tui "$@"
+}
+
 # E2E scripts consume the outputs selected here; direct calls must supply these paths.
 if [ "$profile" = cli ] || [ "$profile" = full ]; then
   test_target_dir="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
@@ -158,13 +166,13 @@ case "$profile" in
   cli)
     run_required
     dev_printf '[test] CLI and daemon entrypoints\n' '[test] CLI 与 daemon 正式入口\n'
-    cargo build -p achbit-first-party-tools -p achbit-kernel-daemon -p achbit-cli -p achbit-tui
+    build_test_host
     run_cli_e2e
     ;;
   full)
     run_required
     dev_printf '[test] Packaged CLI, TUI and GUI entrypoints\n' '[test] CLI、TUI 与 GUI 正式包入口\n'
-    cargo build -p achbit-first-party-tools -p achbit-kernel-daemon -p achbit-cli -p achbit-tui -p achbit-host-web
+    build_test_host -p achbit-host-web
     pnpm --filter @achbit/client build:web
     run_cli_e2e
     python3 -I -S ./scripts/tests/local-agent-e2e.py

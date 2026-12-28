@@ -123,16 +123,21 @@ pub struct CommandReply {
 pub struct PluginCatalogProjection {
     pub revision: String,
     pub plugins: Vec<PluginCatalogItem>,
+    #[serde(default)]
+    pub setup_media_types: Vec<String>,
 }
 
 impl PluginCatalogProjection {
     pub fn validate(&self) -> Result<(), String> {
+        if self.setup_media_types.iter().any(|m| !valid_media_type(m)) {
+            return Err("invalid setup media type".to_string());
+        }
         if self.revision.is_empty() {
             return Err("plugin catalog revision is invalid".to_string());
         }
         let mut uris = HashSet::new();
-        let mut activation_media_types = HashSet::new();
         if self.plugins.iter().any(|plugin| {
+            let mut activation_media_types = HashSet::new();
             !valid_plugin_uri(&plugin.uri)
                 || plugin.display_name.trim().is_empty()
                 || plugin.short_description.trim().is_empty()

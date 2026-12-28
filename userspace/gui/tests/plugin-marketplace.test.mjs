@@ -341,3 +341,107 @@ test('desktop exports stay in the native save panel on cancellation and errors',
   window.__ACHBIT_BROWSER_PREVIEW__ = true;
   assert.equal(await saveNativePluginText('SKILL.md','preview'), false);
 });
+
+test('v1 tag filters cross kinds and never become installation metadata', async t => {
+  const { decodePluginMarketplace, fetchPluginMarketplace } = await loadGuiModule(t, '/src/services/pluginMarketplace.ts');
+  const shared = { id: 'text', name: 'Text', nameZhCN: '文本' };
+  const extra = { id: 'theme', name: 'Theme', nameZhCN: '主题' };
+  const skill = { ...plugin, tags: [shared] };
+  const theme = { ...plugin, id: 'ui', kind: 'ui', tags: [extra, shared] };
+  const directory = index(skill, { ...plugin, id: 'older' }, theme);
+  assert.deepEqual(decodePluginMarketplace(directory, ['text']), [skill, theme]);
+  assert.deepEqual(decodePluginMarketplace(directory, ['text', 'theme']), [theme]);
+  assert.deepEqual(decodePluginMarketplace(directory, ['other']), []);
+  assert.equal(decodePluginMarketplace(directory).length, 3);
+  t.mock.method(globalThis, 'fetch', async () => Response.json(directory));
+  assert.deepEqual(await fetchPluginMarketplace(undefined, ['theme']), [theme]);
+  for (const tags of [[shared, shared], [{ ...shared, id: '../' }], [{ ...shared, nameZhCN: ' ' }], null]) {
+    assert.throws(() => decodePluginMarketplace(index({ ...plugin, tags })));
+  }
+  assert.throws(() => decodePluginMarketplace(index(skill, { ...theme, tags: [{ ...shared, name: 'Other' }] })));
+  assert.throws(() => decodePluginMarketplace(directory, ['text', 'text']));
+  assert.throws(() => decodePluginMarketplace(directory, ['']));
+  assert.throws(() => decodePluginMarketplace(index(skill, skill), ['unknown']));
+});
+
+const reading = { id: 'reading', name: 'Reading', nameZhCN: '阅读' };
+const nativeListing = {
+  id: 'achbit-pdf', name: 'PDF Reader', kind: 'cli', description: 'Read documents', descriptionZhCN: '阅读文档',
+  registrationId: 'native:achbit-pdf', tags: [reading],
+  versions: [{ version: '1.2.3', bytes: 45, sha256: 'e'.repeat(64) }],
+};
+const desktopMarket = {
+  target: 'test-host', revision: 'v2:3',
+  entries: [{ ...plugin, install: { manifestId: 'example', sha256: 'd'.repeat(64) }, tags: [reading] }],
+  native: [nativeListing],
+};
+
+test('desktop uses one Host catalog for ordinary details, matching topic labels and eligible native releases', async t => {
+  const { fetchDesktopMarketplace } = await loadGuiModule(t, '/src/services/pluginMarketplace.ts');
+  const projected = { ...desktopMarket, native: [{ ...nativeListing, downloadUrl: 'ignored', install: 'ignored' }] };
+  const request = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(new URL(url).pathname, '/api/host/plugins/v2/market/catalog');
+    assert.equal(init.method, 'GET');
+    assert.equal(init.signal, signal);
+    assert.equal(init.cache, 'no-store');
+    assert.equal(init.redirect, 'error');
+    return Response.json({ ok: true, data: projected });
+  });
+  assert.deepEqual(await fetchDesktopMarketplace(signal), desktopMarket);
+  assert.equal(request.mock.callCount(), 1);
+  const legacy = { target: 'test-host', revision: 'v1:opaque', entries: [plugin], native: [] };
+  request.mock.mockImplementation(() => Response.json({ ok: true, data: legacy }));
+  assert.deepEqual(await fetchDesktopMarketplace(signal), legacy);
+});
+
+test('only absent Host catalog routes permit old browsing, never transport, access or signing failures', async t => {
+  const { fetchDesktopMarketplace } = await loadGuiModule(t, '/src/services/pluginMarketplace.ts');
+  let reply;
+  const request = t.mock.method(globalThis, 'fetch', async () => reply);
+  reply = new Response(null, { status: 404 });
+  assert.equal(await fetchDesktopMarketplace(signal), null);
+  reply = Response.json({ ok: false, error: 'host_proxy_route_forbidden' }, { status: 404 });
+  assert.equal(await fetchDesktopMarketplace(signal), null);
+  for (const status of [200, 401, 404, 405, 500]) {
+    reply = Response.json({ ok: false, error: 'plugin_market_failed', message: 'Invalid signature' }, { status });
+    await assert.rejects(fetchDesktopMarketplace(signal), /Invalid signature/);
+  }
+  reply = new Response('unavailable', { status: 404 });
+  await assert.rejects(fetchDesktopMarketplace(signal), /404/);
+  request.mock.mockImplementation(() => { throw new TypeError('transport error'); });
+  await assert.rejects(fetchDesktopMarketplace(signal), /transport error/);
+  assert.equal(request.mock.callCount(), 9);
+});
+
+test('desktop rejects crossed identities, broken details and conflicting labels across ordinary and native entries', async t => {
+  const { fetchDesktopMarketplace } = await loadGuiModule(t, '/src/services/pluginMarketplace.ts');
+  let data;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, data }));
+  for (const change of [
+    { target: '' }, { revision: 'v1:opaque' }, { entries: [plugin, plugin] },
+    { entries: [{ ...plugin, id: nativeListing.id }] }, { entries: [{ ...plugin, sourceUrl: base }] },
+    { entries: [{ ...plugin, tags: [{ ...reading, name: 'Other' }] }] },
+    { native: [nativeListing, nativeListing] },
+    ...[{ registrationId: 'native:achbit-arxiv' }, { kind: 'ui' }, { versions: null }, { tags: [reading, reading] },
+      { versions: [{ ...nativeListing.versions[0], sha256: 'short' }] },
+    ].map(changes => ({ native: [{ ...nativeListing, ...changes }] })),
+  ]) {
+    data = { ...desktopMarket, ...change };
+    await assert.rejects(fetchDesktopMarketplace(signal));
+  }
+});
+
+test('untagged native listings survive upgrades and a cancelled fetch cannot switch to old browsing', async t => {
+  const { fetchDesktopMarketplace } = await loadGuiModule(t, '/src/services/pluginMarketplace.ts');
+  const { tags, ...untagged } = nativeListing;
+  const data = { ...desktopMarket, native: [untagged, { ...untagged, id: 'new', registrationId: 'native:new' }] };
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true, data }));
+  assert.deepEqual((await fetchDesktopMarketplace(signal)).native, [{ ...untagged, tags: [] }]);
+  const owner = new AbortController();
+  fetch.mock.mockImplementation(() => {
+    owner.abort();
+    return new Response(null, { status: 404 });
+  });
+  await assert.rejects(fetchDesktopMarketplace(owner.signal), { name: 'AbortError' });
+  assert.equal(fetch.mock.callCount(), 2);
+});
