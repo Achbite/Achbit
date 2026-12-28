@@ -80,15 +80,21 @@ export function readerGuidance(text: string, media: readonly string[], runtime: 
       notes.push(`${task}, use ${active.wireName} directly.`);
       continue;
     }
-    if (!search || !activate) continue;
     const required = capability.operations && Object.entries(capability.operations).find(([, aliases]) => aliases.includes(query))?.[0];
     if (runtime.selectedPlugins.plugins.some(plugin => plugin.capabilityRefs.some(ref =>
       required ? ref === required : capability.capabilities.includes(ref))
-      && available.some(tool => tool.origin === 'extension' && tool.pluginUri === plugin.uri))) continue;
+      && available.some(tool => tool.origin === 'extension' && tool.pluginUri === plugin.uri))) {
+      notes.push(`${task}, use the selected reader if it fits.`);
+      continue;
+    }
+    if (!search || !activate) continue;
     notes.push(`${task}, first call ${search.wireName} with query "${query}" exactly.`);
     discover = true;
   }
   if (notes.length && suffixes?.size) notes.push('For output filenames only, skip reader lookup and reader setup.');
+  if (notes.length) {
+    notes.push('Read content directly. Use one locator type and only relevant fields. Set both bounds to the same value for a single page in an inclusive range. Keep distant ranges separate. Copy continuation-only fields from results. Expand only for gaps. For whole documents follow continuations to completion.');
+  }
   if (discover) {
     notes.push('For reading, make that lookup first, without parallel shell probes, file scans or creation guides. Use the reader with the supplied path or link.');
     if (setup) notes.push('Only for a required reader, use the official setup offer directly without searching again, even if the local result count is zero. Its approval card is the only question. Respect a refusal.');

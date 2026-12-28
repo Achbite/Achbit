@@ -130,6 +130,7 @@ for (const [options, reason] of [[{ decision: 'deny' }, /user declined/i], [{ un
     if (options.decision === 'deny') {
       const denied = result(last, 'native:setup');
       assert.match(denied.recovery, /declined.*installation/i);
+      assert.match(denied.recovery, /unverified.*untried/i);
       assert.match(denied.recovery, /do not.*paste.*upload/i);
       assert.equal(repeated.details.recovery, denied.recovery);
     }
@@ -277,5 +278,6 @@ test('denial of enable uses the actual action in both result and retry barrier',
   const { requests, events } = await setup(t, { action: 'enable', decision: 'deny' });
   const denied = JSON.parse(requests.at(-1).messages.find(m => m.role === 'tool' && m.providerCallId === 'native:setup').content);
   assert.match(denied.recovery, /declined.*enabling/i);
+  assert.match(denied.recovery, /unverified.*untried/i);
   assert.equal(setupBarrier(events, events.find(e => e.type === 'tool.completed').runId, registrationId).message, denied.recovery);
 });

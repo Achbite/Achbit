@@ -96,3 +96,52 @@ test('a local filename can suggest discovery for reading without selecting or at
     assert.doesNotMatch((await compose({ text, files: [] })).content, /find_plugins/);
   }
 });
+
+test('reading scope follows the task for both discovery and active readers', async () => {
+  const uri = 'plugin://pdf@first-party';
+  for (const input of [
+    { text: link, files: [] },
+    { text: 'Read pages 2 and 9.' },
+    { tools: [tool('pdf.read', uri)], selected: [{ uri, capabilityRefs: ['pdf:paged-text-read'] }] },
+  ]) {
+    const { content } = await compose(input);
+    assert.match(content, /both bounds.*same.*single/i);
+    assert.match(content, /whole.*continuation/i);
+    assert.match(content, /one locator type/i);
+    assert.match(content, /continuation-only fields.*results/i);
+    assert.doesNotMatch(content, /startPage|endPage|htmlRevision/);
+  }
+  const combined = await compose({ text: link });
+  assert.equal(combined.content.match(/both bounds/gi)?.length, 1);
+  assert.doesNotMatch((await compose({ tools: [] })).content, /both bounds/i);
+});
+
+test('a named plugin request keeps its discovery binding without altering the user message', async () => {
+  for (const text of ['Use the Ledger plugin to inspect balances.', '请用账本插件核实余额。', 'Use the Ledger Reader plugin.']) {
+    const { content, receipt } = await compose({ text, files: [] });
+    assert.equal(receipt.tools.filter(t => t.canonicalName === 'plugin.search' && t.wireName === 'find_plugins').length, 1);
+    assert.equal(content, text);
+    assert.equal(content.split(text).length, 2);
+    assert.doesNotMatch(content, /both bounds|approval card|registrationId/);
+    for (const extra of [{ controls: [] }, { tools: [] }, { policy: { allowExternalTools: false } }]) {
+      assert.doesNotMatch((await compose({ text, files: [], ...extra })).content, /find_plugins/);
+    }
+  }
+  assert.doesNotMatch((await compose({ text: 'Check the balance.', files: [] })).content, /find_plugins/);
+});
+
+test('an already selected alternative receives scope guidance without a redundant lookup', async () => {
+  const uri = 'plugin://other@local';
+  const { content } = await compose({ tools: [search, tool('other.extract', uri)],
+    selected: [{ uri, capabilityRefs: ['pdf:paged-text-read'] }] });
+  assert.match(content, /both bounds/i);
+  assert.doesNotMatch(content, /find_plugins|approval card|pdf_read/);
+});
+
+test('general discussion and development of plugins preserve the original user message', async () => {
+  for (const text of ['Develop and use a plugin in this task.', 'What is a plugin?', 'How do plugins work?',
+    '介绍一下插件机制。', '请帮我开发一个插件。', '这个插件如何实现？', '用户如何安装插件？',
+    '这个应用的插件怎么做？', '请帮我开发并使用一个插件。', '不要用账本插件。', 'Do not use the Ledger plugin.']) {
+    assert.equal((await compose({ text, files: [] })).content, text);
+  }
+});

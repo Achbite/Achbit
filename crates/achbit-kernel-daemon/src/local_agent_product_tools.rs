@@ -277,9 +277,9 @@ impl ProductTools {
     fn definitions_for(guide_active: bool) -> Vec<(&'static str, String, Value)> {
         let embedded_skills = guide_ids(guide_active);
         let mut tools = vec![
-            ("plugin.search", "Use a matching callable tool directly. Otherwise search plugins and Skills once per capability before trying commands or scripts. Use one distinctive format, service or operation. Skip parallel synonyms. Check details.setup even with other matches or total zero. If needed call its tool once with its registrationId. Only the approval card asks the user. Respect denial. Search grants no permission.".into(), json!({
+            ("plugin.search", "Use a matching callable tool directly. Otherwise search plugins and Skills once per capability before trying commands or scripts. Send one query per capability per batch. Rephrase only after a miss. Check details.setup even with other matches or total zero. If needed call its tool once with its registrationId. Only the approval card asks the user. Respect denial. Search grants no permission.".into(), json!({
                 "type":"object", "additionalProperties":false, "properties":{
-                    "query":{"type":"string","maxLength":240,"description":"Prefer a single keyword. Every term must match. Omit to browse."},
+                    "query":{"type":"string","maxLength":240,"description":"For a named plugin use its name alone, omitting the word plugin and task details. Otherwise use one format or service keyword. All terms must match. Omit to browse."},
                     "limit":{"type":"integer","minimum":1,"description":"Page size; defaults to 20. More results remain accessible through nextOffset."},
                     "offset":{"type":"integer","minimum":0,"description":"Use nextOffset from the previous result with the same query; defaults to 0."}
                 }
@@ -516,6 +516,20 @@ mod tests {
                 "tool_not_found"
             );
         }
+    }
+
+    #[test]
+    fn plugin_search_guides_named_lookups_at_the_query_parameter() {
+        let (_, description, schema) = ProductTools::definitions()
+            .into_iter()
+            .find(|(name, _, _)| *name == "plugin.search")
+            .unwrap();
+        assert!(description.contains("one query per capability"));
+        let query = schema["properties"]["query"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(query.contains("name alone"));
+        assert!(query.contains("task details"));
     }
 
     #[test]
