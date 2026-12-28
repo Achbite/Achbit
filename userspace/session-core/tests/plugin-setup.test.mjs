@@ -132,6 +132,9 @@ for (const [options, reason] of [[{ decision: 'deny' }, /user declined/i], [{ un
       assert.match(denied.recovery, /declined.*installation/i);
       assert.match(denied.recovery, /unverified.*untried/i);
       assert.match(denied.recovery, /user-supplied.*location/i);
+      assert.match(denied.recovery, /already.*available.*authorized/i);
+      assert.match(denied.recovery, /no shell probes/i);
+      assert.match(denied.recovery, /permission was not granted.*your decision/i);
       assert.match(denied.recovery, /do not.*paste.*upload/i);
       assert.equal(repeated.details.recovery, denied.recovery);
     }
@@ -158,6 +161,8 @@ test('task guidance distinguishes each declined registration from approved failu
   assert.match(guidance.content, /native:second.*approved.*no success receipt/i);
   assert.match(guidance.content, /other plugins.*permissions/i);
   assert.match(guidance.content, /user-supplied.*location/i);
+  assert.match(guidance.content, /display name.*registration IDs.*paths/i);
+  assert.match(guidance.content, /do not probe.*shell/i);
 });
 
 test('a rejected setup is final for this target in the same run, including repeated and sibling calls', async t => {

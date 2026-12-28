@@ -9,7 +9,7 @@ export function isPluginSetup(name: string): boolean {
 
 export function declinedSetupGuidance(name: string) {
   const action = name === 'plugin.install' ? 'installation of this plugin' : 'enabling this plugin';
-  return `The user declined ${action}. Do not ask again, send the user to settings, or suggest they paste or upload anything. Use a ready, authorized alternative if available. Otherwise state only the declined action and what remains unverified. Keep user-supplied locations distinct from the content to verify. Do not infer that untried methods failed or that the source is unreadable.`;
+  return `The user declined ${action}. Do not ask again, send the user to settings, or suggest they paste or upload anything. Only use an already available, authorized alternative. No shell probes or improvised replacements. Otherwise say permission was not granted and what is unverified. Never present it as your decision. Distinguish user-supplied locations from content. Never claim untried methods failed.`;
 }
 
 export const unsuccessfulSetupGuidance = 'The approved change did not return a success receipt. Do not ask again, repeat discovery or retry. If no ready authorized tool can finish this task, report the original outcome and error now. Do not guess or look for unrelated files.';

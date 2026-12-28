@@ -242,9 +242,9 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
         ? ' declined by the user.' : ' approved, no success receipt. Preserve the original outcome and error.')),
       'For these registrations do not repeat discovery, retry, seek reauthorization, ask for materials or give manual steps.',
       'Other plugins and independent file and network permissions still follow their own rules.',
-      'Use a ready authorized alternative when available, such as a web tool for a public URL.',
-      'Do not probe repeatedly, implement an ad hoc replacement or install dependencies as a workaround.',
-      'If blocked, state only what could not be verified and the actual reason. User-supplied locations are known even if their contents remain unverified. Do not attribute your strategy to the user.',
+      'Only use a known, available and authorized alternative, such as a declared web tool for a public URL. Otherwise stop work on the blocked part.',
+      'Do not probe for alternatives via shell or file scans, write a substitute or install dependencies.',
+      'Briefly explain the actual blocker and what remains unverified. Use the plugin display name. Omit registration IDs, plugin URIs and local paths unless requested. User-supplied locations remain known. Do not attribute your strategy to the user.',
     ].join(' ') },
   });
   if (reassessing && input.purpose === 'agent') instructions.push({
