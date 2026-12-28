@@ -300,9 +300,9 @@ for (const action of ['install', 'enable']) test('reassessment refreshes cancell
     payload: { attemptId: old.payload.attemptId, reason: 'cancelled' } };
   const runId = 'run:reassess';
   const start = { type: 'run.started', runId, payload: { reassessedRunId: old.runId } };
-  const runtime = runtimeSnapshot(runId, { tools: [tool('plugin.search'), tool('plugin.' + action), shell] });
-  const request = async (before, after = []) => {
-    const { request } = await buildAgentProviderRequest({ sessionId: old.sessionId, runId, runtime, events: [],
+  const request = async (before, after = [], current = runId) => {
+    const runtime = runtimeSnapshot(current, { tools: [tool('plugin.search'), tool('plugin.' + action), shell] });
+    const { request } = await buildAgentProviderRequest({ sessionId: old.sessionId, runId: current, runtime, events: [],
       historyEvents: [...before, start, ...after], workspaceBindings: [workspaceBinding],
       providerRequestId: 'request:recheck', responseConstraint: 'normal' });
     assert.ok(request.tools.some(tool => tool.name === 'bash'));
@@ -326,4 +326,14 @@ for (const action of ['install', 'enable']) test('reassessment refreshes cancell
   const freshDecision = await request(pending, [{ ...denied, runId }]);
   assert.match(freshDecision, /declined by the user/);
   assert.doesNotMatch(freshDecision, /old plugin offer/i);
+  const resume = { type: 'run.started', runId: 'resume', payload: { continuation: { runId } } };
+  const again = { type: 'run.started', runId: 'again', payload: { continuation: { runId: resume.runId } } };
+  assert.match(await request(pending, [resume, again], again.runId), /old plugin offer.*plugin_search/i);
+  const { events: approved } = await setup(t, { action });
+  const success = approved.find(e => e.type === 'tool.completed');
+  assert.doesNotMatch(await request(pending, [resume, { ...success, runId: resume.runId }, again], again.runId), /old plugin offer/i);
+  const stopped = await request(pending, [{ ...denied, runId }, resume], resume.runId);
+  assert.match(stopped, /declined by the user/);
+  assert.doesNotMatch(stopped, /old plugin offer/i);
+  assert.doesNotMatch(await request(pending, [{ type: 'run.started', runId: 'next', payload: {} }], 'next'), /old plugin offer/i);
 });

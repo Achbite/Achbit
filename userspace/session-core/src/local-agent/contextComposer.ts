@@ -247,9 +247,11 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
     ].join(' ') },
   });
   const start = history.findLast(event => event.type === 'run.started' && event.runId === input.runId);
-  if (start?.type === 'run.started' && start.payload.reassessedRunId && barriers) {
+  const refreshSetup = barriers && start?.type === 'run.started' && (start.payload.reassessedRunId || start.payload.continuation)
+    && hasCancelledSetup(history, input.runId, barriers);
+  if (barriers && start?.type === 'run.started' && (start.payload.reassessedRunId || refreshSetup)) {
     const notes = ['The user requested a fresh assessment after a Host restart. Continue the original task from the recorded results. The pending operations were cancelled without execution. Recheck current targets and permissions. Do not repeat completed or uncertain actions.'];
-    if (hasCancelledSetup(history, input.runId, start.payload.reassessedRunId, barriers)) {
+    if (refreshSetup) {
       const search = toolCodec.receiptTools.find(t => t.origin === 'coreBuiltin'
         && t.canonicalName === 'plugin.search' && t.availability === 'callable');
       notes.push('The old plugin offer expired on restart. Its unanswered card was cancelled, not a user refusal or a failed attempt. Ignore pre-restart setup instructions.');

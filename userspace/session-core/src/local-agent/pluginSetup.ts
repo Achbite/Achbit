@@ -67,19 +67,27 @@ export function setupBarriers(events: readonly SessionEvent[], runId: string): R
 
 // Only a pending setup cancelled by this restart needs fresh discovery.
 // Keep the recorded offer intact for replay, but never use it as a new grant.
-export function hasCancelledSetup(events: readonly SessionEvent[], runId: string, source: string,
+export function hasCancelledSetup(events: readonly SessionEvent[], runId: string,
   barriers: ReadonlyMap<string, SetupBarrier>): boolean {
+  const settled = new Set(barriers.keys());
   const cancelled = new Map<string, string>();
   const pending = new Set<string>();
-  const settled = new Set(barriers.keys());
+  let source: string | undefined;
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i]!;
-    if (!('runId' in event)) continue;
-    if (event.runId === runId && event.type === 'tool.completed') {
-      const { record } = event.payload;
-      if (coreSetup(record) && typeof record.input.registrationId === 'string') settled.add(record.input.registrationId);
+    if (!('runId' in event) || event.runId !== (source ?? runId)) continue;
+    // Provider retries can span multiple runs before a fresh offer is used.
+    if (!source) {
+      if (event.type === 'run.started') {
+        if (event.payload.continuation) runId = event.payload.continuation.runId;
+        else if (event.payload.reassessedRunId) source = event.payload.reassessedRunId;
+        else break;
+      } else if (event.type === 'tool.completed') {
+        const { record } = event.payload;
+        if (coreSetup(record) && typeof record.input.registrationId === 'string') settled.add(record.input.registrationId);
+      }
+      continue;
     }
-    if (event.runId !== source) continue;
     if (event.type === 'run.started') break;
     if (event.type === 'tool.not-executed' && event.payload.reason === 'cancelled') {
       cancelled.set(event.callId, event.payload.attemptId);
