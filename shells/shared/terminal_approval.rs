@@ -255,7 +255,8 @@ impl ApprovalMenu {
         if let Some(recovery) = t.recovery {
             details.push(recovery_reason(l, recovery).to_owned());
         }
-        details.push(plugin_setup_summary(l, &a.preview).unwrap_or_else(|| a.preview.summary.clone()));
+        details
+            .push(plugin_setup_summary(l, &a.preview).unwrap_or_else(|| a.preview.summary.clone()));
         if t.recovery.is_none() {
             if let Some(hint) = github_connection_hint(l, &a.preview) {
                 details.push(hint.to_owned());
@@ -486,6 +487,32 @@ mod tests {
             action: Some(1),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn plugin_menu_shows_one_bound_action_without_hiding_a_warning() {
+        let mut m = menu("");
+        m.origin = m.items[0].session.clone();
+        m.items[0].approval.preview = serde_json::from_value(serde_json::json!({
+            "summary": "Run plugin.install: official-market:native:achbit-pdf",
+            "logicalTargets": ["official-market:native:achbit-pdf"], "effects": ["external"],
+            "operation": {"toolName":"plugin.install","arguments":{"registrationId":"native:achbit-pdf"}}
+        }))
+        .unwrap();
+        for (l, action) in [
+            (Language::EnUs, "Download PDF Reader"),
+            (Language::ZhCn, "下载"),
+        ] {
+            let rows = m.rows(l, 16, 72).concat();
+            assert_eq!(rows.matches(action).count(), 1, "{rows}");
+            assert!(rows.contains(l.text("terminal.allow")));
+            assert!(rows.contains(l.text("terminal.deny")));
+            assert_eq!(m.choices(l).len(), 2);
+        }
+        m.items[0].approval.preview.summary = "Changed target\nCheck before allowing".into();
+        let rows = m.rows(Language::EnUs, 16, 72).concat();
+        assert!(rows.contains("Changed target") && rows.contains("Check before allowing"));
+        assert!(!rows.contains("Download PDF Reader"));
     }
 
     #[test]

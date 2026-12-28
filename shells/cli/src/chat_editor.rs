@@ -290,6 +290,7 @@ mod tests {
         let catalog = PluginCatalogProjection {
             revision: "test".into(),
             plugins: vec![],
+            setup_media_types: vec![],
         };
         let mut p = crate::conversation_input::fixtures::approval_projection(&["local"]);
         let mut editor = ChatEditor::default();
@@ -344,6 +345,7 @@ mod tests {
         let catalog = PluginCatalogProjection {
             revision: "test".into(),
             plugins: vec![],
+            setup_media_types: vec![],
         };
         let mut sample = projection_value();
         sample["run"]["status"] = "running".into();
