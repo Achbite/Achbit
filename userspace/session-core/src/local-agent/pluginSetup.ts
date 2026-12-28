@@ -7,7 +7,10 @@ export function isPluginSetup(name: string): boolean {
   return name === 'plugin.install' || name === 'plugin.enable';
 }
 
-export const declinedSetupGuidance = 'The user declined this plugin change. Do not ask again, send the user to settings, or suggest they paste or upload anything. Use a ready, authorized alternative if available. Otherwise end with a brief statement of what could not be verified and why.';
+export function declinedSetupGuidance(name: string) {
+  const action = name === 'plugin.install' ? 'installation of this plugin' : 'enabling this plugin';
+  return `The user declined ${action}. Do not ask again, send the user to settings, or suggest they paste or upload anything. Use a ready, authorized alternative if available. Otherwise end with a brief statement of what could not be verified and why.`;
+}
 
 export const unsuccessfulSetupGuidance = 'The approved change did not return a success receipt. Do not ask again, repeat discovery or retry. If no ready authorized tool can finish this task, report the original outcome and error now. Do not guess or look for unrelated files.';
 
@@ -51,7 +54,7 @@ export function setupBarriers(events: readonly SessionEvent[], runId: string): R
     const { registrationId } = record.input;
     if (typeof registrationId !== 'string' || barriers.has(registrationId)) continue;
     if (record.outcome === 'denied' && record.authority.decision === 'deny') {
-      barriers.set(registrationId, { error: { code: 'plugin_setup_declined', message: declinedSetupGuidance } });
+      barriers.set(registrationId, { error: { code: 'plugin_setup_declined', message: declinedSetupGuidance(record.toolName) } });
     } else if (record.authority.decision === 'allow' && (record.outcome !== 'completed'
       || !isRecord(record.output) || record.output.status !== 'succeeded')) {
       barriers.set(registrationId, { error: { code: 'plugin_setup_already_attempted',
@@ -89,16 +92,16 @@ export function setupInputError(error: LocalAgentError, providerCallId: string) 
 
 // Only the pinned Kernel execution can supply the URI. Discovery, extension
 // output, stored conversation text and provider arguments are never receipts.
-function approvedUri(record: ToolExecutionRecord, events: readonly SessionEvent[]): string | undefined {
+export function approvedSetupUri(record: ToolExecutionRecord,
+  decision: Extract<SessionEvent, { type: 'approval.resolved' }>['payload'] | undefined): string | undefined {
   if (record.outcome !== 'completed' || !coreSetup(record)
     || record.authority.source !== 'user' || record.authority.decision !== 'allow') return;
   const result = record.output;
   if (!isRecord(result) || result.status !== 'succeeded' || result.action !== record.toolName.slice('plugin.'.length)
     || typeof result.registrationId !== 'string' || result.registrationId !== record.input.registrationId
     || typeof result.operationId !== 'string' || !result.operationId || typeof result.uri !== 'string') return;
-  const decision = events.findLast(e => e.type === 'approval.resolved' && e.runId === record.runId && e.callId === record.callId);
-  if (decision?.type === 'approval.resolved' && decision.payload.decision === 'allow'
-    && decision.payload.source !== 'agent' && decision.payload.authorityId === record.authority.authorityId) return result.uri;
+  if (decision?.decision === 'allow' && decision.source !== 'agent'
+    && decision.authorityId === record.authority.authorityId) return result.uri;
 }
 
 /** Only the just-drained batch can refresh its own view. Never replay an
@@ -121,7 +124,9 @@ export function approvedSetup(snapshot: LoopSnapshot, runId: string, recoveredTh
     if (e.type !== 'tool.completed' || e.runId !== runId || e.sequence <= recoveredThrough) continue;
     const record = e.payload.record;
     if (record.runId !== runId || record.callId !== e.callId || record.kernelCatalogSnapshotRef !== catalog) continue;
-    const uri = approvedUri(record, events);
+    if (!isPluginSetup(record.toolName)) continue;
+    const decision = events.findLast(item => item.type === 'approval.resolved' && item.runId === record.runId && item.callId === record.callId);
+    const uri = approvedSetupUri(record, decision?.type === 'approval.resolved' ? decision.payload : undefined);
     if (uri) {
       uris.add(uri);
       calls.push(record.callId);

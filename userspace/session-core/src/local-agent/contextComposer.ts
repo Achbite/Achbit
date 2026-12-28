@@ -150,7 +150,8 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   const readAlias = toolCodec.receiptTools.find(t => t.origin === 'coreBuiltin' && t.canonicalName === 'fs.read')?.wireName;
   const readTool = toolCodec.kernelDefinitions.find(t => t.name === readAlias);
   const barriers = input.purpose === 'agent' ? setupBarriers(input.historyEvents ?? input.events, input.runId) : undefined;
-  const reader = { tool: readTool, handles: toolCodec.workspaceHandleById, tools: toolCodec.receiptTools, setupBarriers: barriers };
+  const reader = { tool: readTool, handles: toolCodec.workspaceHandleById, tools: toolCodec.receiptTools,
+    definitions: toolCodec.kernelDefinitions, setupBarriers: barriers };
   const inputRuntimes = new Map(input.events.flatMap(event => event.type === 'run.started'
     ? [[event.payload.inputMessageId, event.payload.runtimeSnapshot] as const] : []));
   for (const event of input.events) {

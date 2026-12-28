@@ -1,8 +1,8 @@
 import capabilities from './pluginCapabilities.json' with { type: 'json' };
 import { hasHostShellEnvelope, readHostShellReceipt, sandboxDiagnosticFromOutput, sandboxProgramReport, isManagedProcessSnapshot, type ContextCompositionTool, type JsonObject, type LocalAgentError, type ManagedProcessSnapshot, type ProviderToolDefinition, type SessionEvent, type ToolExecutionRecord, type ToolInputIssue } from '@achbit/protocol';
-import { encodeWorkspaceIdentity, suppliedLocation } from './providerToolCodec.js';
+import { closedToolFields, encodeWorkspaceIdentity, suppliedLocation } from './providerToolCodec.js';
 import { LoopFailure } from './loopFailure.js';
-import { declinedSetupGuidance, unsuccessfulSetupGuidance, isPluginSetup, type SetupBarrier } from './pluginSetup.js';
+import { approvedSetupUri, declinedSetupGuidance, unsuccessfulSetupGuidance, isPluginSetup, type SetupBarrier } from './pluginSetup.js';
 import { codingToolText } from './codingTools.js';
 import { absoluteFilePath, type FileAddresses } from './fileAddresses.js';
 import { validLogicalPath } from './workspaceBindings.js';
@@ -57,6 +57,7 @@ export type ReadSurface = {
   tool: ProviderToolDefinition | undefined;
   handles: Handles;
   tools?: readonly ContextCompositionTool[];
+  definitions?: readonly ProviderToolDefinition[];
   setupBarriers?: ReadonlyMap<string, SetupBarrier>;
 } | null;
 const byteCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -189,6 +190,64 @@ function extensionOutput(tool: string, out: JsonObject): JsonObject {
   return projected;
 }
 
+function searchResult(out: JsonObject, input: JsonObject, reader?: ReadSurface): JsonObject {
+  const page = { ...(Array.isArray(out.plugins) ? { plugins: entries(out.plugins, 'uri', 'displayName', 'shortDescription') } : {}),
+    ...fields(out, 'total'), ...(typeof out.nextOffset === 'number' ? { nextOffset: out.nextOffset } : {}) };
+  const tools = reader?.tools?.filter(t => t.availability === 'callable');
+  const activate = tools?.find(t => t.origin === 'sessionControl' && t.canonicalName === 'plugin.activate');
+  // A local text match can coexist with a missing capability. Keep the Host's offer
+  // and the user's decision ahead of any suggestion based on the result count.
+  if (object(out.details)) {
+    const { setup } = out.details;
+    if (!object(setup)) return { ...page, details: out.details };
+    const barrier = typeof setup.registrationId === 'string' && reader?.setupBarriers?.get(setup.registrationId);
+    if (barrier) return { ...page, details: { ...fields(setup, 'name', 'uri', 'registrationId'), recovery: barrier.error.message } };
+    const offered = tools?.find(t => t.origin === 'coreBuiltin' && isPluginSetup(t.canonicalName) && t.canonicalName === setup.tool);
+    const props = offered && reader?.definitions?.find(t => t.name === offered.wireName)?.inputSchema.properties;
+    const ids = object(props) && object(props.registrationId) ? props.registrationId.enum : undefined;
+    if (tools && (!activate || (typeof setup.tool === 'string' && !offered)
+      || (Array.isArray(ids) && !ids.includes(setup.registrationId)))) {
+      return { ...page, unavailablePlugin: fields(setup, 'name', 'uri') };
+    }
+    return { ...page, details: offered?.wireName ? { ...out.details, setup: { ...setup, tool: offered.wireName } } : out.details };
+  }
+  if (!activate || !tools || !Array.isArray(out.plugins)) return page;
+  const partial = !out.plugins.length && out.total === 0 && !input.offset && !reader?.setupBarriers?.size
+    && object(out.related) && typeof out.related.uri === 'string' ? fields(out.related, 'uri', 'displayName', 'shortDescription') : undefined;
+  const candidates = partial ? [partial] : out.plugins;
+  if (candidates.length) {
+    const active = candidates.every(p => object(p) && typeof p.uri === 'string'
+      && tools.some(t => t.origin === 'extension' && t.pluginUri === p.uri));
+    const guidance = active ? 'Use the matching callable tool directly with its declared parameters.'
+      : `Summaries may omit operations. Use a callable match directly. Otherwise call ${activate.wireName} with the matching URI in pluginUris to see its tools or Skill. No further search is needed for a match.`;
+    return partial ? { ...page, related: partial, nextStep: `One partial match. Only use it if relevant. ${guidance}` }
+      : { ...page, nextStep: guidance };
+  }
+  const search = tools.find(t => t.origin === 'coreBuiltin' && t.canonicalName === 'plugin.search');
+  if (search && !reader?.setupBarriers?.size && out.total === 0 && !input.offset
+    && typeof input.query === 'string' && /\s|^(?:plugin:\/\/|native:)/u.test(input.query.trim())) {
+    return { ...page, nextStep: `Only if no other result, setup offer or tool matches, retry ${search.wireName} once with one format or service keyword.` };
+  }
+  return page;
+}
+
+/** Name only bindings the next model request can actually call. */
+export function activatedToolHint(uris: readonly string[], reader?: ReadSurface): JsonObject {
+  const tools = reader?.tools?.filter(t => t.origin === 'extension' && t.availability === 'callable'
+    && t.pluginUri && uris.includes(t.pluginUri));
+  if (!tools?.length) return {};
+  const next = 'Continue the task directly using the current tool definitions and normal permissions. Skip repeat searches and activation.';
+  if (tools.length !== 1) {
+    const names = tools.map(t => t.wireName).join(', ');
+    return { nextStep: names.length <= 512 ? `Callable tools: ${names}. ${next}` : next };
+  }
+  const name = tools[0]!.wireName;
+  const schema = reader?.definitions?.find(t => t.name === name)?.inputSchema;
+  const keys = schema && closedToolFields(schema);
+  const hint = keys && JSON.stringify(keys);
+  return { nextStep: `${name} is callable. ${next}`, ...(hint && hint.length <= 256 ? { inputFields: keys } : {}) };
+}
+
 /** The owning tool selects model-visible fields while its full record remains immutable. */
 function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Handles, reader?: ReadSurface, addresses?: FileAddresses): unknown {
   if (!object(out)) return out;
@@ -273,21 +332,7 @@ function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Hand
         ...fields(out, 'details', 'untrustedEvidence') };
     }
     case 'skill.read': return out.content ?? (record.outcome !== 'completed' ? fields(out, 'details') : undefined);
-    case 'plugin.search': {
-      const setup = object(out.details) && object(out.details.setup) ? out.details.setup : undefined;
-      const barrier = typeof setup?.registrationId === 'string' ? reader?.setupBarriers?.get(setup.registrationId) : undefined;
-      const tools = reader?.tools;
-      const unavailable = setup && tools && (!tools.some(t => t.origin === 'sessionControl'
-        && t.availability === 'callable' && t.canonicalName === 'plugin.activate')
-        || (typeof setup.tool === 'string' && !tools.some(t => t.origin === 'coreBuiltin'
-          && t.availability === 'callable' && t.canonicalName === setup.tool)));
-      const guidance = setup && barrier
-        ? { details: { ...fields(setup, 'name', 'uri', 'registrationId'), recovery: barrier.error.message } }
-        : unavailable ? { unavailablePlugin: fields(setup, 'name', 'uri') } : fields(out, 'details');
-      return { ...(Array.isArray(out.plugins) ? { plugins: entries(out.plugins, 'uri', 'displayName', 'shortDescription') } : {}),
-        ...fields(out, 'total'), ...guidance,
-        ...(typeof out.nextOffset === 'number' ? { nextOffset: out.nextOffset } : {}) };
-    }
+    case 'plugin.search': return searchResult(out, record.input, reader);
     case 'artifact.prepare': case 'artifact.preview':
       return { ...(Array.isArray(out.artifacts) ? { artifacts: resourceList(out.artifacts) } : {}), ...fields(out, 'contentVerified', 'details') };
     case 'session.read': {
@@ -335,9 +380,11 @@ export function toolResultContent(record: ToolExecutionRecord, approval: Approva
     const text = codingToolText(record);
     if (text !== undefined) return guidance && record.outcome === 'completed' ? `${text}\n\n${guidance}` : text;
   }
-  const output = 'output' in record && record.output !== undefined ? outputForModel(record, record.output, handles, reader, addresses) : undefined;
+  let output = 'output' in record && record.output !== undefined ? outputForModel(record, record.output, handles, reader, addresses) : undefined;
   const grant = approval?.decision === 'allow' && approval.authorizationScope ? { grantedScope: approval.authorizationScope } : undefined;
   if (record.outcome === 'completed') {
+    const uri = approvedSetupUri(record, approval);
+    if (uri && object(output)) output = { ...output, ...activatedToolHint([uri], reader) };
     if (grant) return body({ result: output, ...grant, ...(guidance ? { guidance } : {}) });
     if (guidance) return typeof output === 'string'
       ? `${output}\n\n${guidance}` : body({ result: output, guidance });
@@ -347,7 +394,7 @@ export function toolResultContent(record: ToolExecutionRecord, approval: Approva
   const setup = record.preparedEffect.origin === 'coreBuiltin' && isPluginSetup(record.toolName);
   return body({
     ...(record.outcome !== 'failed' ? { status: record.outcome } : {}),
-    ...(setup && record.outcome === 'denied' && approval?.decision === 'deny' ? { recovery: declinedSetupGuidance } : {}),
+    ...(setup && record.outcome === 'denied' && approval?.decision === 'deny' ? { recovery: declinedSetupGuidance(record.toolName) } : {}),
     ...(setup && record.authority.source === 'user' && record.authority.decision === 'allow'
       ? { recovery: unsuccessfulSetupGuidance } : {}),
     ...(error ? { error } : {}),

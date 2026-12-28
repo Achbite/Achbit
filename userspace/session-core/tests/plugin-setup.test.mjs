@@ -30,7 +30,9 @@ async function setup(t, { action = 'install', decision = 'allow', receipt = {}, 
     if (input.pluginSelections?.some(s => s.uri === uri)) {
       const runtime = prepared.runtimeSnapshot;
       runtime.kernelCatalogSnapshotRef = 'catalog:after';
-      runtime.tools.push({ ...tool('fixture.read'), origin: 'extension', pluginUri: uri });
+      runtime.tools.push({ ...tool('fixture.read'), origin: 'extension', pluginUri: uri,
+        inputSchema: { type: 'object', required: ['source'], additionalProperties: false,
+          properties: { source: { type: 'string' }, slice: { type: 'integer' } } } });
       runtime.providerToolAliases.push({ canonicalName: 'fixture.read', wireName: 'fixture_read' });
     }
     return prepared;
@@ -105,6 +107,10 @@ for (const action of ['install', 'enable']) test(action + ' refreshes bindings b
   assert.ok(requests[1].tools.some(tool => tool.name === 'fixture_read'));
   assert.match(requests[1].tools.find(tool => tool.name === 'plugin_activate').description, /already callable.*without activating/i);
   assert.deepEqual(requests[1].messages.filter(m => m.role === 'tool').map(m => m.providerCallId), ['native:setup']);
+  const result = JSON.parse(requests[1].messages.find(m => m.providerCallId === 'native:setup').content);
+  assert.match(result.nextStep, /fixture_read/);
+  assert.deepEqual(result.inputFields, { allowed: ['slice', 'source'], required: ['source'] });
+  assert.equal(events.find(e => e.type === 'tool.completed').payload.record.output.nextStep, undefined);
   assert.equal(events.filter(e => e.type === 'run.tools.prepared').length, 1);
   assert.equal(events.some(e => e.type === 'session.plugins.requested'), false);
 });
@@ -116,12 +122,14 @@ for (const [options, reason] of [[{ decision: 'deny' }, /user declined/i], [{ un
     const last = requests.at(-1);
     const first = result(requests[1], 'native:first');
     assert.equal(first.details.setup.registrationId, registrationId);
+    assert.equal(first.details.setup.tool, 'plugin_install');
     assert.deepEqual(result(last, 'native:first'), first);
     const repeated = result(last, 'native:again');
     assert.equal(repeated.details.setup, undefined);
     assert.match(repeated.details.recovery, reason);
     if (options.decision === 'deny') {
       const denied = result(last, 'native:setup');
+      assert.match(denied.recovery, /declined.*installation/i);
       assert.match(denied.recovery, /do not.*paste.*upload/i);
       assert.equal(repeated.details.recovery, denied.recovery);
     }
@@ -262,4 +270,12 @@ test('a second enable requires fresh discovery after the first change without a 
   assert.match(other.content, /plugin_setup_refresh_required/);
   assert.match(other.content, /plugin.search/);
   assert.equal(events.filter(e => e.type === 'approval.requested').length, 1);
+});
+
+test('denial of enable uses the actual action in both result and retry barrier', async t => {
+  const { setupBarrier } = await import('../dist/local-agent/pluginSetup.js');
+  const { requests, events } = await setup(t, { action: 'enable', decision: 'deny' });
+  const denied = JSON.parse(requests.at(-1).messages.find(m => m.role === 'tool' && m.providerCallId === 'native:setup').content);
+  assert.match(denied.recovery, /declined.*enabling/i);
+  assert.equal(setupBarrier(events, events.find(e => e.type === 'tool.completed').runId, registrationId).message, denied.recovery);
 });
