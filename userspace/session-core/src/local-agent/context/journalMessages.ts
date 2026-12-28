@@ -53,7 +53,7 @@ function messageContentForModel(
   }
   if (guidance) sections.push(guidance);
   if (runtime && tools) {
-    const hint = readerGuidance(payload.content, media, runtime, tools);
+    const hint = readerGuidance(payload.content, media, runtime, tools, Boolean(payload.filesystemReferences?.length));
     if (hint) sections.push(hint);
   }
   return sections.join('\n\n');

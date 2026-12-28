@@ -13,7 +13,7 @@
     "queries": ["pdf", "pdf.read", "pdf reader", "read pdf", "pdf read", "阅读 pdf", "读取 pdf", "pdf 阅读", "pdf 读取", "pdf 阅读器"],
     "qualifiedQueries": [{"query": "pdf", "required": ["pdf"], "optional": ["read", "reader", "extract", "text", "page", "pages", "阅读", "读取", "提取", "文本"]}],
     "capabilities": ["pdf:paged-text-read"],
-    "reader": {"mediaType": "application/pdf", "operation": "pdf.read", "query": "pdf", "format": "PDF"}
+    "reader": {"mediaType": "application/pdf", "fileExtensions": ["pdf"], "operation": "pdf.read", "query": "pdf", "format": "PDF"}
   },
   {
     "slug": "arxiv",

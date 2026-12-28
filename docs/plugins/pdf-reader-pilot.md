@@ -108,7 +108,9 @@ selection or offline ZIPs.
 
 The shared declarations in `userspace/session-core/src/local-agent/pluginCapabilities.json`
 map search terms, capability references, attachment media and supported links
-to stable URIs. Host-owned native descriptors bind those URIs to executable
+to stable URIs. A reader can declare lowercase `fileExtensions` without dots.
+A filename in a message without attachments can suggest a discovery query for
+reading an existing file. It neither selects a plugin nor grants file access. Host-owned native descriptors bind those URIs to executable
 names, permissions, storage and signing contracts. A third-party description
 cannot grant an installation route.
 

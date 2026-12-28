@@ -77,3 +77,22 @@ test('GitHub discovery uses the declared reader and rejects unrelated links or d
   }
   assert.doesNotMatch((await compose({ ...request, policy: { allowExternalTools: false } })).content, /find_plugins|approval card/);
 });
+
+test('a local filename can suggest discovery for reading without selecting or attaching a file', async () => {
+  for (const text of ['请检查 article.pdf 第 5 页。', 'Read `reports/Report.PDF`.', 'Read "a report.pdf".', '核对（资料.pdf）第 3 页。',
+    '核对“article.pdf”第5页', '请核对article.pdf第5页', '核对《附件.PDF》里的数据']) {
+    const request = { text, files: [] };
+    const { content, receipt } = await compose(request);
+    assert.match(content, /reading.*find_plugins.*"pdf"/i);
+    assert.match(content, /existing file/i);
+    assert.match(content, /output.*skip.*reader/i);
+    assert.doesNotMatch(content, /attached resources|native:achbit|pdf_read/);
+    assert.equal(receipt.tools.some(t => t.origin === 'extension'), false);
+    assert.doesNotMatch((await compose({ ...request, controls: [] })).content, /find_plugins/);
+    assert.doesNotMatch((await compose({ ...request, policy: { allowHostExecution: false } })).content, /find_plugins/);
+  }
+  for (const text of ['Read https://example.org/a.pdf', 'See //host/a.pdf', 'Read notes.pdf.zip', 'Review a.pdf-old',
+    'Read https://arxiv.org.bad.example/paper.pdf', 'check .pdf', 'Check a.pdf/src', 'Read file:///tmp/file.pdf']) {
+    assert.doesNotMatch((await compose({ text, files: [] })).content, /find_plugins/);
+  }
+});
