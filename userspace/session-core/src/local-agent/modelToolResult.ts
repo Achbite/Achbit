@@ -255,8 +255,12 @@ function outputForModel(record: ToolExecutionRecord, out: unknown, handles: Hand
   if (job) return processResult(job, record.toolName === 'process' && record.input.action === 'status' ? 'requested' : 'start', reader);
   if (record.preparedEffect.origin !== 'coreBuiltin') {
     const output = extensionOutput(record.toolName, out);
-    if (record.toolName === 'pdf.read' && record.preparedEffect.providerRef === 'tool-provider:first-party:pdf'
-      && typeof output.path === 'string' && absoluteFilePath(output.path)) delete output.workspaceId;
+    // Only declared local readers use workspaceId as a redundant path qualifier.
+    if (typeof output.path === 'string' && absoluteFilePath(output.path)
+      && capabilities.some(c => c.effect === 'workspaceRead' && c.reader?.fileExtensions?.length
+        && c.reader.operation === record.toolName && record.preparedEffect.providerRef === `tool-provider:first-party:${c.slug}`)) {
+      delete output.workspaceId;
+    }
     if (record.toolName === 'computer.control' && record.input.action !== 'status' && object(output.diagnostics) && object(output.diagnostics.native)) {
       const { executor: _executor, ...native } = output.diagnostics.native;
       output.diagnostics = { ...output.diagnostics, native };

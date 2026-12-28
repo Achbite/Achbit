@@ -110,6 +110,10 @@ test('reading scope follows the task for both discovery and active readers', asy
     assert.match(content, /one locator type/i);
     assert.match(content, /continuation-only fields.*results/i);
     assert.match(content, /content view.*metadata.*director/i);
+    assert.match(content, /index.*section.*table.*locator/i);
+    assert.match(content, /verify.*text/i);
+    assert.match(content, /truncat.*first incomplete.*narrow.*gap/i);
+    assert.doesNotMatch(content, /arxiv\.read.*section[=:]|tables\[|tableId/);
     assert.doesNotMatch(content, /startPage|endPage|htmlRevision/);
   }
   const combined = await compose({ text: link });
@@ -215,5 +219,14 @@ test('explicit filenames keep the same-source requirement and do not override a 
     assert.match(content, /visible.*same source.*version/i);
     assert.match(content, /fresh.*changed/i);
     assert.doesNotMatch(content, /untrusted fragment|call:read/);
+  }
+});
+
+test('content shortcuts leave explicit metadata and directory requests intact', async () => {
+  for (const text of ['Only report the metadata for https://arxiv.org/abs/2401.04088v1',
+    'List the root directory at https://github.com/owner/project']) {
+    const { content } = await compose({ text, files: [] });
+    assert.match(content, /honor.*metadata.*directory requests/i);
+    assert.match(content, /for content questions.*content view/i);
   }
 });

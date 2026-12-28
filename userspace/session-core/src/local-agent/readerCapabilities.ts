@@ -81,7 +81,7 @@ export function readerGuidance(text: string, media: readonly string[], runtime: 
   const links = text.includes('://') ? matchLinks(text) : [];
   const suffixes = !hasReferences && text.includes('.') ? localSuffixes(text) : undefined;
   const previous = history && !hasReferences && !media.length ? visibleReader(history, tools) : undefined;
-  const reuse = 'For a follow-up, use visible reader evidence for the same source and version. Answer directly if covered. Read only missing ranges. Read afresh for a requested recheck, changed source or uncertain freshness. Never infer omitted content.';
+  const reuse = 'Reuse visible reader evidence only for the same source and version. Read missing ranges only. Refresh on recheck, changed source or uncertain freshness. Never infer omitted content.';
   if (!media.length && !links.length && !suffixes?.size) {
     return previous && !text.includes('://') ? reuse : '';
   }
@@ -118,11 +118,11 @@ export function readerGuidance(text: string, media: readonly string[], runtime: 
   }
   if (notes.length && suffixes?.size) notes.push('For output filenames only, skip reader lookup and reader setup.');
   if (notes.length) {
-    notes.push('For content questions with a supplied source, select the content view directly. Skip preliminary metadata and directory probes. Use one locator type and only relevant fields. Set both bounds to the same value for a single page in an inclusive range. Keep distant ranges separate. Copy continuation-only fields from results. Expand only for gaps. For whole documents follow continuations to completion.');
+    notes.push('Honor explicit metadata and directory requests. For content questions about a supplied source, use the content view without preliminary metadata or directory probes. Use a returned index to pick the matching section, table or page locator. Verify in the text. Use one locator type. Set both bounds the same for a single page. Keep distant ranges separate. Copy continuation-only fields from results. If truncated, resume at the first incomplete position when given, narrow the range and report persistent gaps. For whole documents follow all continuations.');
   }
   if (discover) {
-    notes.push('For reading, make that lookup first, without parallel shell probes, file scans or creation guides. Use the reader with the supplied path or link.');
-    if (setup) notes.push('Only for a required reader, use the official setup offer directly without searching again, even if the local result count is zero. Its approval card is the only question. Respect a refusal.');
+    notes.push('Skip parallel shell probes, file scans and creation guides. Read the supplied path or link.');
+    if (setup) notes.push('For a required reader use the official setup offer without searching again, even at zero matches. Ask only via its approval card. Respect refusal.');
   }
   return notes.join(' ');
 }
