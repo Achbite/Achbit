@@ -62,13 +62,6 @@ impl Storage {
         linux::preflight(paths, storage)?;
         Ok(storage)
     }
-
-    // A change of preference must never turn an in-memory grant into a persistent one.
-    pub(crate) fn for_refresh(paths: &HostPaths, key: &str) -> Result<Self, String> {
-        load(&paths.llm_secrets_path)?
-            .and_then(|index| index.items.get(key).map(|item| item.storage))
-            .ok_or_else(|| "The subscription credential is missing. Sign in again.".into())
-    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -347,6 +340,11 @@ pub(crate) struct ModelStoreLock {
 /// (and hence their lifetime leases) are different. Never wait for another
 /// Host's credential prompt while holding a GUI or runtime transition lock.
 pub(crate) fn lock_model_store(paths: &HostPaths) -> Result<ModelStoreLock, String> {
+    try_lock_model_store(paths)?
+        .ok_or_else(|| "Model configuration is busy in another Host. Try again.".to_owned())
+}
+
+pub(crate) fn try_lock_model_store(paths: &HostPaths) -> Result<Option<ModelStoreLock>, String> {
     let directory = &paths.directories.config_dir;
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
     let lock = fs::OpenOptions::new()
@@ -356,14 +354,11 @@ pub(crate) fn lock_model_store(paths: &HostPaths) -> Result<ModelStoreLock, Stri
         .write(true)
         .open(directory.join("model-write.lock"))
         .map_err(|e| e.to_string())?;
-    fs2::FileExt::try_lock_exclusive(&lock).map_err(|e| {
-        if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
-            "Model configuration is busy in another Host. Try again.".to_owned()
-        } else {
-            e.to_string()
-        }
-    })?;
-    Ok(ModelStoreLock { _file: lock })
+    match fs2::FileExt::try_lock_exclusive(&lock) {
+        Ok(()) => Ok(Some(ModelStoreLock { _file: lock })),
+        Err(e) if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Clear any committed redo under the model store lock before comparing
@@ -448,7 +443,16 @@ fn read_item(paths: &HostPaths, item: &Item) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "Invalid credential encoding in system store.".into())
 }
 
+#[cfg(test)]
 fn get(paths: &HostPaths, key: &str, storage: Storage) -> Result<Option<String>, String> {
+    Ok(get_entry(paths, key, storage)?.map(|(value, _)| value))
+}
+
+fn get_entry(
+    paths: &HostPaths,
+    key: &str,
+    storage: Storage,
+) -> Result<Option<(String, String)>, String> {
     let Some(mut index) = load(&paths.llm_secrets_path)? else {
         return Ok(None);
     };
@@ -456,17 +460,31 @@ fn get(paths: &HostPaths, key: &str, storage: Storage) -> Result<Option<String>,
         return Ok(None);
     };
     let value = read_item(paths, item)?;
+    let mut revision = item.id.clone();
     if item.storage.is_system() && !storage.is_system() {
         // The old item remains authoritative until its encrypted replacement reads back.
         finish(paths, &mut index)?;
         let replacement = [(key.to_owned(), Some(value.clone()))].into();
         change(paths, index, None, replacement, storage).map_err(String::from)?;
+        revision = load(&paths.llm_secrets_path)?
+            .and_then(|mut index| index.items.remove(key))
+            .ok_or("The migrated credential is missing.")?
+            .id;
     }
-    Ok(Some(value))
+    Ok(Some((value, revision)))
 }
 
 /// A read can complete a pending migration and its associated profile install.
 pub(crate) fn read(paths: &HostPaths, key: &str) -> Result<Option<String>, String> {
+    Ok(read_with_revision(paths, key)?.map(|(value, _)| value))
+}
+
+// Capture the exact entry that supplied the token, even if another Host
+// signs in with identical values before a refresh request completes.
+pub(crate) fn read_with_revision(
+    paths: &HostPaths,
+    key: &str,
+) -> Result<Option<(String, String)>, String> {
     let legacy = &paths.llm_secrets_path;
     let has_legacy = legacy.try_exists().map_err(|e| e.to_string())?;
     let _migration = (has_legacy || !native::STORAGE.is_system())
@@ -480,7 +498,7 @@ pub(crate) fn read(paths: &HostPaths, key: &str) -> Result<Option<String>, Strin
     {
         return Err("Restore the missing legacy credential file before retrying migration.".into());
     }
-    get(paths, key, native::STORAGE)
+    get_entry(paths, key, native::STORAGE)
         .map_err(|error| format!("Cannot read credentials for the current connection: {error}"))
 }
 
@@ -755,12 +773,7 @@ impl From<UpdateError> for String {
     }
 }
 
-pub(crate) fn update(
-    paths: &HostPaths,
-    profiles: &Value,
-    changes: Changes,
-    destination: Option<Storage>,
-) -> Result<(), UpdateError> {
+fn prepare_update(paths: &HostPaths, changes: &Changes) -> Result<Index, UpdateError> {
     if !changes.is_empty() {
         let legacy = &paths.llm_secrets_path;
         if legacy.try_exists().map_err(|e| e.to_string())? {
@@ -778,6 +791,16 @@ pub(crate) fn update(
     }
     let mut index = load(&paths.llm_secrets_path)?.unwrap_or_default();
     finish(paths, &mut index)?;
+    Ok(index)
+}
+
+pub(crate) fn update(
+    paths: &HostPaths,
+    profiles: &Value,
+    changes: Changes,
+    destination: Option<Storage>,
+) -> Result<(), UpdateError> {
+    let index = prepare_update(paths, &changes)?;
     if changes.is_empty() {
         return persist_commit(&paths.llm_profiles_path, profiles);
     }
@@ -787,6 +810,26 @@ pub(crate) fn update(
         None => native::STORAGE,
     };
     change(paths, index, Some(profiles), changes, storage)
+}
+
+// Token rotation has no profile edit. Preserve both the current profile
+// document and the original store, including process-only grants.
+pub(crate) fn rotate(
+    _writer: &ModelStoreLock,
+    paths: &HostPaths,
+    key: &str,
+    revision: &str,
+    value: String,
+) -> Result<(), UpdateError> {
+    let changes = [(key.to_owned(), Some(value))].into();
+    let index = prepare_update(paths, &changes)?;
+    let item = index
+        .items
+        .get(key)
+        .filter(|item| item.id == revision)
+        .ok_or_else(|| "Authorization changed. Retry this operation.".to_owned())?;
+    let storage = item.storage;
+    change(paths, index, None, changes, storage)
 }
 
 fn write_verified(paths: &HostPaths, item: &Item, value: &str) -> Result<(), MigrationError> {

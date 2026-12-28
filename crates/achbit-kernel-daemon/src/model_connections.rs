@@ -173,7 +173,11 @@ pub(crate) fn connections(gui: &GuiState) -> Result<Vec<ModelConnection>, String
 }
 
 pub(crate) fn connection(gui: &GuiState, id: &str) -> Result<ModelConnection, String> {
-    let entry = stored_document(gui)?["connections"]
+    connection_in(stored_document(gui)?, id)
+}
+
+fn connection_in(document: &Value, id: &str) -> Result<ModelConnection, String> {
+    let entry = document["connections"]
         .as_array()
         .ok_or("connections must be an array.")?
         .iter()
@@ -210,16 +214,36 @@ pub(crate) fn begin_profile_edit(
     if changing_credentials && paths.llm_profiles_path.is_dir() {
         return Ok(lock);
     }
-    let current =
-        LlmProfileStore::load_with_secrets(&paths.llm_profiles_path, &paths.llm_secrets_path);
-    let value = match current {
-        LlmProfileStore::Ready(value) | LlmProfileStore::InvalidDefault { value, .. } => value,
-        LlmProfileStore::Unavailable(message) => return Err(message),
-    };
+    let value = persisted_document(paths)?;
     if &value != stored_document(gui)? {
         return Err("Model configuration changed. Restart this Host before saving.".into());
     }
     Ok(lock)
+}
+
+fn persisted_document(paths: &HostPaths) -> Result<Value, String> {
+    match LlmProfileStore::load_with_secrets(&paths.llm_profiles_path, &paths.llm_secrets_path) {
+        LlmProfileStore::Ready(value) | LlmProfileStore::InvalidDefault { value, .. } => Ok(value),
+        LlmProfileStore::Unavailable(message) => Err(message),
+    }
+}
+
+pub(crate) fn verify_refresh_connection(
+    _writer: &credential_vault::ModelStoreLock,
+    paths: &HostPaths,
+    bound: &ModelConnection,
+) -> Result<(), String> {
+    credential_vault::install_pending_profile(paths)?;
+    let current = connection_in(&persisted_document(paths)?, &bound.id)?;
+    if current.credential_ref != bound.credential_ref
+        || current.adapter_id != bound.adapter_id
+        || current.credential_kind != bound.credential_kind
+        || current.billing_mode != bound.billing_mode
+        || current.base_url != bound.base_url
+    {
+        return Err("Connection credentials changed. Start a new turn.".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn store(
@@ -236,11 +260,22 @@ pub(crate) fn store_locked(
     _writer: &credential_vault::ModelStoreLock,
     gui: &mut GuiState,
     next: Value,
-    changes: credential_vault::Changes,
+    mut changes: credential_vault::Changes,
     destination: Option<credential_vault::Storage>,
 ) -> Result<(), credential_vault::UpdateError> {
     validate_llm_profile_store(&next)?;
     validate_window_edits(stored_document(gui)?, &next)?;
+    // A different Host can give web search a reference after this GUI was
+    // opened. Keep the settings snapshot pinned until the vault commits.
+    let _settings = if changes.values().any(Option::is_none) {
+        let path = &gui.paths.settings_path;
+        let (guard, settings) = crate::managed_plugins::guard_preferences(path)?;
+        let shared = search_secret(&settings);
+        changes.retain(|key, value| value.is_some() || Some(key.as_str()) != shared);
+        Some(guard)
+    } else {
+        None
+    };
     let replaced: Vec<_> = changes
         .iter()
         .map(|(key, value)| (key.clone(), value.is_none()))
@@ -915,17 +950,18 @@ pub(crate) fn publish_edit(
     (response, task)
 }
 
+fn search_secret(settings: &Value) -> Option<&str> {
+    let search = settings["agent.web.search.authSecretRef"].as_str()?;
+    Some(search.strip_prefix("local-secret:").unwrap_or(search))
+}
+
 pub(crate) fn shared_secret(
     gui: &GuiState,
     connections: &[ModelConnection],
     owner: &str,
     key: &str,
 ) -> bool {
-    let search = gui.user_settings["agent.web.search.authSecretRef"]
-        .as_str()
-        .unwrap_or_default();
-    let search_key = search.strip_prefix("local-secret:").unwrap_or(search);
-    search_key == key
+    search_secret(&gui.user_settings) == Some(key)
         || connections.iter().any(|connection| {
             connection.id != owner
                 && connection
@@ -1505,6 +1541,54 @@ mod tests {
         assert!(credential_vault::keys(&gui.paths.llm_secrets_path)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn shared_config_retirement_keeps_another_hosts_web_search_key() {
+        for remove in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut gui = GuiState::open_at(root.path()).unwrap();
+            let item = json!({"id":"a","name":"Local","adapterId":"custom","billingMode":"metered",
+                "baseUrl":"http://127.0.0.1:1/v1","credentialKind":"apiKey"});
+            let edit = |body| serde_json::from_value(body).unwrap();
+            apply_edit(&mut gui, edit(json!({"connection":item,"apiKey":"shared"}))).unwrap();
+            let initial = connection(&gui, "a").unwrap();
+            let reference = initial.credential_ref.as_deref().unwrap();
+            let key = local_secret_ref_key(reference).unwrap();
+            let mut paths = gui.paths.directories.clone();
+            paths.data_dir = paths.data_dir.with_file_name("other-data");
+            let mut other = GuiState::open_in(&paths).unwrap();
+            let path = &other.paths.settings_path;
+            let (raw, _) = crate::managed_plugins::preference_snapshot(path).unwrap();
+            let patch = json!({"agent.web.search.authSecretRef": if remove {key} else {reference}});
+            crate::managed_plugins::publish_preferences(path, &raw, &patch, None, None).unwrap();
+            other.user_settings = crate::managed_plugins::preferences(path).unwrap();
+            let body = if remove {
+                json!({"removeConnectionId":"a","expectedConnection":initial})
+            } else {
+                json!({"connection":item,"expectedConnection":initial,"apiKey":"second"})
+            };
+            let (guard, _) = crate::managed_plugins::guard_preferences(path).unwrap();
+            assert!(apply_edit(&mut gui, edit(body.clone())).is_err());
+            assert_eq!(
+                read_secret(&gui, &initial).unwrap().as_deref(),
+                Some("shared")
+            );
+            drop(guard);
+            apply_edit(&mut gui, edit(body)).unwrap();
+            if remove {
+                assert!(connection(&gui, "a").is_err());
+            } else {
+                assert_eq!(
+                    read_secret(&gui, &connection(&gui, "a").unwrap())
+                        .unwrap()
+                        .as_deref(),
+                    Some("second")
+                );
+            }
+            let (_, tools) = crate::runtime_tool_configuration(&other).unwrap();
+            assert_eq!(tools.values.get(key).map(String::as_str), Some("shared"));
+        }
     }
 
     #[test]

@@ -25,6 +25,8 @@ pub(crate) struct Credential {
     pub account_id: String,
     pub label: String,
     pub plan: Option<String>,
+    #[serde(skip)]
+    revision: String,
 }
 
 pub(crate) fn decode_credential(value: &str) -> Result<Credential, String> {
@@ -239,6 +241,7 @@ fn credential_from_token(
         .unwrap_or(&account_id)
         .to_owned();
     Ok(Credential {
+        revision: String::new(),
         access_token: access.into(),
         refresh_token: refresh.into(),
         expires_at: now_ms() + expires * 1000,
@@ -304,16 +307,6 @@ fn save_login(
     credential: &Credential,
     destination: credential_vault::Storage,
 ) -> Result<(), String> {
-    write_credential(gui, id, credential, destination, None)
-}
-
-fn write_credential(
-    gui: &mut GuiState,
-    id: &str,
-    credential: &Credential,
-    destination: credential_vault::Storage,
-    refreshed_revision: Option<String>,
-) -> Result<(), String> {
     let writer = model_connections::begin_profile_edit(gui, true)?;
     let mut next = model_connections::document(gui)?;
     let item = next["connections"]
@@ -330,17 +323,9 @@ fn write_credential(
         .and_then(local_secret_ref_key)
         .unwrap_or(id)
         .to_owned();
-    let keep_epoch = if let Some(revision) = refreshed_revision {
-        if credential_vault::active_revisions(&gui.paths)?.get(&key) != Some(&revision) {
-            return Err("Authorization changed. Retry this operation.".into());
-        }
-        Some(login_epoch(gui, &key, &revision).to_owned())
-    } else {
-        if model_connections::shared_secret(gui, &model_connections::connections(gui)?, id, &key) {
-            key = new_runtime_ref("key")?;
-        }
-        None
-    };
+    if model_connections::shared_secret(gui, &model_connections::connections(gui)?, id, &key) {
+        key = new_runtime_ref("key")?;
+    }
     item["credentialRef"] = json!(format!("local-secret:{key}"));
     let value = serde_json::to_string(credential)
         .map_err(|_| "Could not save the authorization credentials.")?;
@@ -356,21 +341,7 @@ fn write_credential(
     if let Err(credential_vault::UpdateError::BeforeCommit(message)) = result {
         return Err(message);
     }
-    if let Some(epoch) = keep_epoch {
-        let updated = credential_vault::active_revisions(&gui.paths).and_then(|mut entries| {
-            entries
-                .remove(&key)
-                .ok_or_else(|| "The refreshed credentials are unavailable.".to_owned())
-        });
-        match updated {
-            Ok(id) => {
-                gui.subscription_logins.insert(key, (id, epoch));
-            }
-            Err(error) => return result.map_err(String::from).and(Err(error)),
-        }
-    } else {
-        gui.subscription_logins.remove(&key);
-    }
+    gui.subscription_logins.remove(&key);
     result.map_err(String::from)
 }
 
@@ -389,52 +360,100 @@ fn current_grant(gui: &GuiState, bound: &ModelConnection) -> Result<Credential, 
             return Err(reason.clone());
         }
     }
-    decode_credential(
-        &model_connections::read_secret(gui, &current)?
-            .ok_or("Sign in to use this subscription.")?,
-    )
+    let (raw, revision) = credential_vault::read_with_revision(&gui.paths, key)?
+        .ok_or("Sign in to use this subscription.")?;
+    let mut credential = decode_credential(&raw)?;
+    credential.revision = revision;
+    Ok(credential)
 }
 
-fn finish_refresh(
-    gui: &mut GuiState,
-    bound: &ModelConnection,
+fn refresh_target<'a>(
+    writer: &credential_vault::ModelStoreLock,
+    gui: &GuiState,
+    bound: &'a ModelConnection,
     previous: &Credential,
-    result: Result<Value, RefreshFailure>,
-) -> Result<Credential, String> {
-    // A browser sign-in can complete while the refresh is in flight. Neither a
-    // late failure nor a late success may replace the new sign-in.
+) -> Result<Option<&'a str>, String> {
     let key = bound
         .credential_ref
         .as_deref()
         .and_then(local_secret_ref_key)
         .ok_or("Missing connection credential reference.")?;
-    let revision = credential_vault::active_revisions(&gui.paths)?
-        .remove(key)
-        .ok_or("The subscription credential is missing.")?;
-    let current = current_grant(gui, bound)?;
-    if current.account_id != previous.account_id {
-        return Err("The active account binding changed. Start a new turn.".into());
-    }
-    if current.refresh_token != previous.refresh_token
-        || current.access_token != previous.access_token
-    {
+    model_connections::verify_refresh_connection(writer, &gui.paths, bound)?;
+    let current = credential_vault::active_revisions(&gui.paths)?;
+    Ok((current.get(key) == Some(&previous.revision)).then_some(key))
+}
+
+fn finish_refresh_locked(
+    writer: credential_vault::ModelStoreLock,
+    gui: &mut GuiState,
+    bound: &ModelConnection,
+    previous: &Credential,
+    result: Result<Value, RefreshFailure>,
+) -> Result<Credential, String> {
+    let Some(key) = refresh_target(&writer, gui, bound, previous)? else {
+        // A later sign-in or rotation supersedes both successes and failures.
+        // Re-reading may itself need to acquire the store for migration.
+        drop(writer);
+        let current = current_grant(gui, bound)?;
+        if current.account_id != previous.account_id {
+            return Err("The active account binding changed. Start a new turn.".into());
+        }
         return if current.expires_at > now_ms() + 60_000 {
             Ok(current)
         } else {
             Err("Authorization changed. Retry this operation.".into())
         };
-    }
+    };
     let token = result.map_err(|failure| {
         if failure.needs_login {
-            gui.rejected_subscriptions
-                .insert(key.to_owned(), (revision.clone(), failure.message.clone()));
+            gui.rejected_subscriptions.insert(
+                key.to_owned(),
+                (previous.revision.clone(), failure.message.clone()),
+            );
         }
         failure.message
     })?;
-    let refreshed = credential_from_token(token, Some(previous))?;
-    let destination = credential_vault::Storage::for_refresh(&gui.paths, key)?;
-    write_credential(gui, &bound.id, &refreshed, destination, Some(revision))?;
+    let mut refreshed = credential_from_token(token, Some(previous))?;
+    let value = serde_json::to_string(&refreshed)
+        .map_err(|_| "Could not save the authorization credentials.")?;
+    let epoch = login_epoch(gui, key, &previous.revision).to_owned();
+    let committed = credential_vault::rotate(&writer, &gui.paths, key, &previous.revision, value);
+    if let Err(credential_vault::UpdateError::BeforeCommit(message)) = committed {
+        return Err(message);
+    }
+    gui.rejected_subscriptions.remove(key);
+    refreshed.revision =
+        match credential_vault::active_revisions(&gui.paths).and_then(|mut entries| {
+            entries
+                .remove(key)
+                .ok_or_else(|| "The refreshed credentials are unavailable.".to_owned())
+        }) {
+            Ok(id) => id,
+            Err(error) => return committed.map_err(String::from).and(Err(error)),
+        };
+    gui.subscription_logins
+        .insert(key.to_owned(), (refreshed.revision.clone(), epoch));
+    committed.map_err(String::from)?;
     Ok(refreshed)
+}
+
+async fn finish_refresh(
+    gui: &Arc<Mutex<GuiState>>,
+    bound: &ModelConnection,
+    previous: &Credential,
+    result: Result<Value, RefreshFailure>,
+) -> Result<Credential, String> {
+    // The server may have invalidated the previous token. Keep the response
+    // while a writer finishes, without holding GUI state or resending it.
+    loop {
+        {
+            let mut gui = gui.lock().expect("gui state");
+            if let Some(writer) = credential_vault::try_lock_model_store(&gui.paths)? {
+                return finish_refresh_locked(writer, &mut gui, bound, previous, result);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 impl AuthService {
@@ -453,6 +472,12 @@ impl AuthService {
         if credential.expires_at > now_ms() + 60_000 {
             return Ok(credential);
         }
+        {
+            let gui = gui.lock().expect("gui state");
+            let writer = credential_vault::lock_model_store(&gui.paths)?;
+            refresh_target(&writer, &gui, bound, &credential)?
+                .ok_or("Authorization changed. Retry this operation.")?;
+        }
         let response = client
             .post(format!("{AUTH_ORIGIN}/oauth/token"))
             .form(&[
@@ -464,12 +489,7 @@ impl AuthService {
             .await
             .map_err(|e| e.without_url().to_string())?;
         let result = checked_refresh(response).await;
-        finish_refresh(
-            &mut gui.lock().expect("gui state"),
-            bound,
-            &credential,
-            result,
-        )
+        finish_refresh(gui, bound, &credential, result).await
     }
 
     // Reserve synchronously under the connection edit lock. Only joining

@@ -15,8 +15,8 @@ mod store;
 
 use crate::{ApiResponse, ReadyState};
 pub(crate) use access::{
-    enabled, launch_guard, preference_snapshot, preferences, publish_preferences, selection,
-    verify_execution, Selection,
+    enabled, guard_preferences, launch_guard, preference_snapshot, preferences,
+    publish_preferences, selection, verify_execution, Selection,
 };
 use achbit_host_connection::plugin_artifact::NativePlugin;
 use axum::Json;

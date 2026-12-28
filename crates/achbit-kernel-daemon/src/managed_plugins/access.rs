@@ -47,16 +47,33 @@ fn epoch(plugin: NativePlugin, settings: &Path) -> Result<u64, String> {
     }
 }
 
-fn lock_settings(path: &Path) -> Result<fs::File, String> {
+fn settings_lock_file(path: &Path) -> Result<fs::File, String> {
     let parent = path.parent().ok_or("Missing settings directory")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let lock = fs::OpenOptions::new()
+    fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .open(path.with_file_name("settings-write.lock"))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+}
+
+// Credential retirement already holds GUI state and the model store lock.
+pub(crate) fn guard_preferences(path: &Path) -> Result<(fs::File, Value), String> {
+    let lock = settings_lock_file(path)?;
+    fs2::FileExt::try_lock_exclusive(&lock).map_err(|e| {
+        if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
+            "Preferences are busy. Try again.".to_owned()
+        } else {
+            e.to_string()
+        }
+    })?;
+    Ok((lock, preferences(path)?))
+}
+
+fn lock_settings(path: &Path) -> Result<fs::File, String> {
+    let lock = settings_lock_file(path)?;
     fs2::FileExt::lock_exclusive(&lock).map_err(|e| e.to_string())?;
     Ok(lock)
 }

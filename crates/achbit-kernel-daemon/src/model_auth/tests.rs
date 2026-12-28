@@ -72,6 +72,16 @@ fn sign_in(gui: &mut GuiState, id: &str, credential: &Credential) {
     save_login(gui, id, credential, storage).unwrap();
 }
 
+fn apply_refresh(
+    gui: &mut GuiState,
+    bound: &ModelConnection,
+    previous: &Credential,
+    result: Result<Value, RefreshFailure>,
+) -> Result<Credential, String> {
+    let writer = credential_vault::lock_model_store(&gui.paths)?;
+    finish_refresh_locked(writer, gui, bound, previous, result)
+}
+
 fn fixture() -> (tempfile::TempDir, GuiState, ModelConnection, Credential) {
     let root = tempfile::tempdir().unwrap();
     let mut gui = GuiState::open_at(root.path()).unwrap();
@@ -84,6 +94,7 @@ fn fixture() -> (tempfile::TempDir, GuiState, ModelConnection, Credential) {
     profiles["profiles"][0]["model"] = json!("gpt-6.3-astra");
     model_connections::store(&mut gui, profiles, None).unwrap();
     let previous = Credential {
+        revision: String::new(),
         access_token: "test-old".into(),
         refresh_token: "test-before".into(),
         account_id: "example".into(),
@@ -93,6 +104,7 @@ fn fixture() -> (tempfile::TempDir, GuiState, ModelConnection, Credential) {
     };
     sign_in(&mut gui, "connection:fixture", &previous);
     let bound = model_connections::connection(&gui, "connection:fixture").unwrap();
+    let previous = current_grant(&gui, &bound).unwrap();
     (root, gui, bound, previous)
 }
 
@@ -104,7 +116,7 @@ async fn a_rejected_subscription_is_recoverable_without_deleting_the_saved_login
         json!({"error":{"code":"refresh_token_expired"}}),
     ))
     .await;
-    assert!(finish_refresh(&mut gui, &bound, &previous, failure).is_err());
+    assert!(apply_refresh(&mut gui, &bound, &previous, failure).is_err());
     assert_eq!(
         model_connections::summary(&gui).unwrap()["connections"][0]["authStatus"],
         "needsLogin"
@@ -153,7 +165,7 @@ async fn a_rotated_grant_is_saved_for_the_next_host_and_a_late_failure_cannot_re
         }),
     ))
     .await;
-    let next = finish_refresh(&mut gui, &bound, &previous, result).unwrap();
+    let next = apply_refresh(&mut gui, &bound, &previous, result).unwrap();
     assert_eq!(subscription_binding(&gui, &bound).unwrap(), binding);
     assert_eq!(next.refresh_token, "test-rotated");
     assert_eq!(next.label, previous.label);
@@ -165,7 +177,7 @@ async fn a_rotated_grant_is_saved_for_the_next_host_and_a_late_failure_cannot_re
         json!({"error":{"code":"refresh_token_reused"}}),
     ))
     .await;
-    let selected = finish_refresh(&mut gui, &bound, &previous, late).unwrap();
+    let selected = apply_refresh(&mut gui, &bound, &previous, late).unwrap();
     assert_eq!(selected.access_token, access);
     assert_eq!(
         current_grant(&gui, &bound).unwrap().refresh_token,
@@ -183,12 +195,12 @@ async fn late_refresh_cannot_replace_or_reject_a_new_sign_in() {
     };
     sign_in(&mut gui, &bound.id, &new);
     let rejected = checked_refresh(refresh_response(401, json!({"error":"invalid_grant"}))).await;
-    let result = finish_refresh(&mut gui, &bound, &previous, rejected).unwrap();
+    let result = apply_refresh(&mut gui, &bound, &previous, rejected).unwrap();
     assert_eq!(result.refresh_token, "test-after");
     assert!(gui.rejected_subscriptions.is_empty());
     new.account_id = "other".into();
     sign_in(&mut gui, &bound.id, &new);
-    assert!(finish_refresh(&mut gui, &bound, &previous, Ok(json!({})))
+    assert!(apply_refresh(&mut gui, &bound, &previous, Ok(json!({})))
         .err()
         .unwrap()
         .contains("account binding"));
@@ -212,12 +224,13 @@ fn sign_in_and_refresh_stay_in_the_checked_store_when_the_preference_changes() {
         let checked = credential_vault::Storage::for_login(&gui.paths).unwrap();
         changed.save(&gui.paths.directories.data_dir).unwrap();
         save_login(&mut gui, &bound.id, &previous, checked).unwrap();
+        let previous = current_grant(&gui, &bound).unwrap();
         let claims = json!({"https://api.openai.com/auth":{"chatgpt_account_id":"example"}});
         let token = json!({
             "access_token":format!("fixture.{}.fixture", URL_SAFE_NO_PAD.encode(claims.to_string())),
             "refresh_token":"rotated-fixture","expires_in":3600
         });
-        finish_refresh(&mut gui, &bound, &previous, Ok(token)).unwrap();
+        apply_refresh(&mut gui, &bound, &previous, Ok(token)).unwrap();
         assert_eq!(
             current_grant(&gui, &bound).unwrap().refresh_token,
             "rotated-fixture"
@@ -502,14 +515,17 @@ fn shared_config_relogin_rejects_another_hosts_stale_logout() {
     );
     let stale = clear_login(&mut first, &bound.id, Some(target));
     assert_eq!(stale.error.as_deref(), Some("subscription_binding_changed"));
-    assert!(write_credential(
-        &mut first,
-        &bound.id,
-        &replacement,
-        credential_vault::Storage::System,
-        Some(old_revision)
+    let writer = credential_vault::lock_model_store(&first.paths).unwrap();
+    let key = local_secret_ref_key(bound.credential_ref.as_deref().unwrap()).unwrap();
+    assert!(credential_vault::rotate(
+        &writer,
+        &first.paths,
+        key,
+        &old_revision,
+        serde_json::to_string(&replacement).unwrap()
     )
     .is_err());
+    drop(writer);
     assert_eq!(
         current_grant(&second, &bound).unwrap().refresh_token,
         "other-login"
@@ -604,7 +620,7 @@ fn shared_config_relogin_supersedes_a_previous_refresh_rejection() {
         message: "fixture rejection".into(),
         needs_login: true,
     };
-    assert!(finish_refresh(&mut first, &bound, &previous, Err(failure)).is_err());
+    assert!(apply_refresh(&mut first, &bound, &previous, Err(failure)).is_err());
     assert_eq!(
         model_connections::summary(&first).unwrap()["connections"][0]["authStatus"],
         "needsLogin"
@@ -615,4 +631,104 @@ fn shared_config_relogin_supersedes_a_previous_refresh_rejection() {
         "ready"
     );
     assert!(current_grant(&first, &bound).is_ok());
+}
+
+fn rotation_response() -> Value {
+    let claims = json!({"https://api.openai.com/auth": {"chatgpt_account_id":"example"}});
+    json!({
+        "access_token":format!("fixture.{}.fixture", URL_SAFE_NO_PAD.encode(claims.to_string())),
+        "refresh_token":"rotated-fixture", "expires_in": 3600
+    })
+}
+
+#[test]
+fn shared_config_refresh_preserves_another_hosts_profile_edits() {
+    let (_root, mut first, bound, previous) = fixture();
+    let mut second = open_other_data_root(&first);
+    let mut profiles = model_connections::document(&second).unwrap();
+    profiles["profiles"][0]["name"] = json!("Another Host");
+    let mut alternate = profiles["profiles"][0].clone();
+    alternate["id"] = json!("model:other");
+    alternate["name"] = json!("New Default");
+    profiles["profiles"].as_array_mut().unwrap().push(alternate);
+    profiles["defaultProfileId"] = json!("model:other");
+    model_connections::store(&mut second, profiles, None).unwrap();
+    let saved = std::fs::read(&second.paths.llm_profiles_path).unwrap();
+    apply_refresh(&mut first, &bound, &previous, Ok(rotation_response())).unwrap();
+    assert_eq!(
+        std::fs::read(&second.paths.llm_profiles_path).unwrap(),
+        saved
+    );
+    assert_eq!(
+        current_grant(&second, &bound).unwrap().refresh_token,
+        "rotated-fixture"
+    );
+}
+
+#[test]
+fn shared_config_refresh_cannot_replace_or_reject_an_identical_new_login() {
+    for result in [
+        Ok(rotation_response()),
+        Err(RefreshFailure {
+            message: "late rejection".into(),
+            needs_login: true,
+        }),
+    ] {
+        let (_root, mut first, bound, previous) = fixture();
+        let mut second = open_other_data_root(&first);
+        sign_in(&mut second, &bound.id, &previous);
+        let replacement = subscription_binding(&second, &bound).unwrap();
+        assert!(apply_refresh(&mut first, &bound, &previous, result).is_err());
+        assert!(first.rejected_subscriptions.is_empty());
+        assert_eq!(subscription_binding(&second, &bound).unwrap(), replacement);
+        assert_eq!(
+            current_grant(&first, &bound).unwrap().refresh_token,
+            previous.refresh_token
+        );
+    }
+}
+
+#[tokio::test]
+async fn shared_config_refresh_waits_for_the_writer_without_blocking_the_gui() {
+    let (_root, first, bound, previous) = fixture();
+    let second = open_other_data_root(&first);
+    let writer = credential_vault::lock_model_store(&second.paths).unwrap();
+    let first = Arc::new(Mutex::new(first));
+    let pending = finish_refresh(&first, &bound, &previous, Ok(rotation_response()));
+    tokio::pin!(pending);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(60), &mut pending)
+            .await
+            .is_err()
+    );
+    assert!(first.try_lock().is_ok());
+    drop(writer);
+    tokio::time::timeout(Duration::from_secs(2), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        current_grant(&second, &bound).unwrap().refresh_token,
+        "rotated-fixture"
+    );
+}
+
+#[test]
+fn shared_config_refresh_rejects_detached_connection_even_if_old_entry_remains() {
+    let (_root, mut first, bound, previous) = fixture();
+    let mut second = open_other_data_root(&first);
+    let mut profiles = model_connections::document(&second).unwrap();
+    profiles["connections"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("credentialRef");
+    model_connections::store(&mut second, profiles, None).unwrap();
+    let writer = credential_vault::lock_model_store(&first.paths).unwrap();
+    assert!(refresh_target(&writer, &first, &bound, &previous).is_err());
+    drop(writer);
+    assert!(apply_refresh(&mut first, &bound, &previous, Ok(rotation_response())).is_err());
+    assert_eq!(
+        current_grant(&first, &bound).unwrap().refresh_token,
+        previous.refresh_token
+    );
 }
