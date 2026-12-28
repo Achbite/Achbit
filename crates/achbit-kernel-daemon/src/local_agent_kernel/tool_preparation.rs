@@ -325,10 +325,11 @@ impl LocalAgentKernel {
         if !is_shell_tool(&prepared.operation) {
             return Ok(());
         }
-        let access = prepared
-            .workspace_access
+        let access = &prepared
+            .workspace_binding
             .as_ref()
-            .expect("prepared process workspace");
+            .expect("prepared process workspace")
+            .access;
         let host_requested =
             prepared.canonical_invocation["arguments"]["requestHostPermission"].is_string();
         if access.read_only() && host_requested {
@@ -492,7 +493,7 @@ pub(super) fn prepare_effect_target(
     }
     let input = binding.canonicalize(tool_input).map_err(catalog_error)?;
     let arguments = input.arguments();
-    let mut workspace_access = None;
+    let mut workspace_binding = None;
     let mut logical_targets = input.logical_targets();
     if matches!(
         scope,
@@ -523,9 +524,7 @@ pub(super) fn prepare_effect_target(
                 error.code = "input_resource_read_only";
                 return Err(error);
             }
-            workspace_access = Some(resolved.access);
-            let root = resolved.root;
-            let canonical_root = std::fs::canonicalize(&root).map_err(|error| {
+            let canonical_root = std::fs::canonicalize(&resolved.root).map_err(|error| {
                 LocalAgentKernelError::new(
                     "workspace_root_unavailable",
                     format!("Workspace root unavailable: {error}"),
@@ -537,6 +536,7 @@ pub(super) fn prepare_effect_target(
                     "Workspace root is not a directory.",
                 ));
             }
+            workspace_binding = Some(resolved);
             let boundary = WorkspaceBoundary::new(canonical_root.clone());
             let resolve_target = |target: &str| {
                 if std::path::Path::new(target).is_absolute() {
@@ -637,7 +637,7 @@ pub(super) fn prepare_effect_target(
         }),
         input,
         workspace_root,
-        workspace_access,
+        workspace_binding,
         workspace_policy,
         delete_target_kind,
         process_workspace_mode,

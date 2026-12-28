@@ -115,6 +115,7 @@ impl WorkspaceAccess {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct ResolvedWorkspace {
     pub root: String,
     pub access: WorkspaceAccess,
@@ -903,7 +904,7 @@ struct PreparedEffect {
     canonical_invocation: Value,
     input: PreparedToolInput,
     workspace_root: Option<String>,
-    workspace_access: Option<WorkspaceAccess>,
+    workspace_binding: Option<ResolvedWorkspace>,
     workspace_policy: Option<WorkspacePolicy>,
     delete_target_kind: Option<String>,
     process_workspace_mode: Option<String>,

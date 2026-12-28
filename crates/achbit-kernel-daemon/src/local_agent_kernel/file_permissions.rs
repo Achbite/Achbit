@@ -105,8 +105,8 @@ pub(super) fn reads_assignment_workdir(
 
 impl PreparedEffect {
     pub(super) fn assignment_workdir_root(&self, session: &str) -> Option<&Path> {
-        match self.workspace_access.as_ref() {
-            Some(WorkspaceAccess::SessionWorkdir(owner))
+        match &self.workspace_binding.as_ref()?.access {
+            WorkspaceAccess::SessionWorkdir(owner)
                 if owner != session && self.operation == "fs.read" =>
             {
                 self.workspace_root.as_deref().map(Path::new)
@@ -128,20 +128,30 @@ impl LocalAgentKernel {
         let (working_directories, formal) =
             self.journal
                 .run_workspace_scopes(&request.session_id, &request.run_id, i64::MAX)?;
-        // A built-in read inside its captured project needs neither the other
-        // mounts' Git metadata nor the dependencies of a process sandbox.
-        if let (Some(id), [target]) = (
-            &prepared.workspace_id,
-            prepared.private_resolved_targets.as_slice(),
-        ) {
+        let id = prepared.workspace_id.as_ref().expect("prepared workspace");
+        let binding = prepared
+            .workspace_binding
+            .as_ref()
+            .expect("prepared workspace");
+        if prepared.scope == PreparedEffectScope::WorkspaceRead
+            && matches!(binding.access, WorkspaceAccess::Project)
+            && working_directories.contains(id)
+            && formal.contains(id)
+        {
+            // The execution root can follow a replacement link. The catalog
+            // granted the original directory, including aliases inside it.
+            if Path::new(root) != Path::new(&binding.root) {
+                return Err(LocalAgentKernelError::new(
+                    "workspace_root_unavailable",
+                    "Workspace root no longer resolves to its registered directory.",
+                ));
+            }
+            // A read within this project needs no other mount or sandbox metadata.
             if matches!(
                 prepared.input,
                 PreparedToolInput::Builtin(KernelCanonicalInvocation::FsRead { .. })
-            ) && matches!(prepared.workspace_access, Some(WorkspaceAccess::Project))
-                && working_directories.contains(id)
-                && formal.contains(id)
-                && request.input.get("requestFileAccess").is_none()
-                && Path::new(target).starts_with(root)
+            ) && request.input.get("requestFileAccess").is_none()
+                && matches!(prepared.private_resolved_targets.as_slice(), [target] if Path::new(target).starts_with(root))
             {
                 return Ok(());
             }
@@ -261,6 +271,11 @@ pub(super) fn prepare_file_access(
     for binding in bindings {
         let path = resolve_path(Path::new(&binding.root)).map_err(file_error)?;
         if matches!(binding.access, WorkspaceAccess::Project) {
+            if prepared.scope == PreparedEffectScope::WorkspaceRead
+                && path != Path::new(&binding.root)
+            {
+                continue;
+            }
             project_roots.push(path.clone());
         }
         let bound = FileAccessScope::workspace(&path).map_err(file_error)?;
@@ -651,6 +666,59 @@ mod tests {
             std::fs::write(root.join(path).join("target.txt"), "original").unwrap();
         }
         Arc::new(Resources(root.canonicalize().unwrap()))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_reads_accept_internal_aliases_but_reject_a_redirected_root() {
+        use crate::local_agent_kernel::attempt_control_tests::kernel_with_workspaces;
+        use std::os::unix::fs::symlink;
+        let dirs = resources();
+        let root = dirs.0.join("project");
+        symlink("src/target.txt", root.join("alias")).unwrap();
+        let (kernel, mut read, _) = kernel_with_workspaces(
+            dirs.clone(),
+            "fs.read",
+            json!({"workspaceId":"workspace:test","path":"alias"}),
+            crate::local_agent_product_tools::test_product_tools(),
+            KernelExecutorConfig::default(),
+            json!([{"workspaceId":"workspace:test","displayName":"A"},
+                {"workspaceId":"resource:outside","displayName":"B"}]),
+        );
+        let result = kernel.execute(read.clone()).unwrap();
+        assert_eq!(result["record"]["output"]["content"], "original");
+        assert_eq!(
+            result["record"]["output"]["verifiedProjectPath"],
+            "src/target.txt"
+        );
+
+        let other = dirs.0.join("replacement");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("alias"), "different project").unwrap();
+        std::fs::rename(&root, dirs.0.join("moved")).unwrap();
+        symlink(&other, &root).unwrap();
+        read.call_id = "call:redirected".into();
+        read.attempt_id = "attempt:redirected".into();
+        assert_eq!(
+            kernel.execute(read.clone()).unwrap_err().code,
+            "workspace_root_unavailable"
+        );
+
+        // A different project remains usable but cannot inherit the redirected root.
+        read.call_id = "call:other-project-external".into();
+        read.attempt_id = "attempt:other-project-external".into();
+        read.input = json!({"workspaceId":"resource:outside","path":other.join("alias")});
+        assert_eq!(
+            kernel.execute(read.clone()).unwrap()["status"],
+            "approvalRequired"
+        );
+        read.call_id = "call:other-project-local".into();
+        read.attempt_id = "attempt:other-project-local".into();
+        read.input["path"] = json!("target.txt");
+        assert_eq!(
+            kernel.execute(read).unwrap()["record"]["output"]["content"],
+            "original"
+        );
     }
 
     #[test]

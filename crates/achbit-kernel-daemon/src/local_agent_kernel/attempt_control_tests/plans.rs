@@ -941,7 +941,10 @@ fn plan_scope_allows_execution_details_but_preserves_targets_and_boundaries() {
         private_resolved_targets: vec![],
         canonical_invocation: json!({"toolId":SHELL_TOOL, "arguments":{"command":"make shell", "executionScope":"host", "workspaceMode":"write", "terminal":{"stdin":"./build.sh\nexit\n"}}}),
         workspace_root: None,
-        workspace_access: Some(WorkspaceAccess::Project),
+        workspace_binding: Some(ResolvedWorkspace {
+            root: String::new(),
+            access: WorkspaceAccess::Project,
+        }),
         workspace_policy: None,
         delete_target_kind: None,
         process_workspace_mode: Some("write".into()),
