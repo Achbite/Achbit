@@ -173,7 +173,7 @@ section.model-services { container: models / inline-size; }
 .model-reviewer-settings { padding: 0 0 16px; }
 .model-form-grid > .model-toggle-row { display:flex; justify-content:space-between; }
 .model-form-grid > p:not(.settings-error) { margin:10px 0; color:var(--ac-muted); font-size:var(--ac-font-caption); line-height:1.6; }
-.model-form-grid > label:has(> input[type="url"]), .model-form-grid > label:has(> input[type="password"]) { grid-template-columns:minmax(120px,1fr) minmax(190px,2fr); }
+.model-form-grid > label:has(> [type="url"], > [type="password"]) { grid-template-columns:minmax(120px,1fr) minmax(190px,2fr); }
 @container (max-width: 620px) {
   .model-form-grid > :is(label:not(.model-toggle-row), .model-context-row) { grid-template-columns:minmax(0,1fr); gap:6px; padding-block:12px; }
 }
