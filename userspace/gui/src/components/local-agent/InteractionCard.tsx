@@ -16,13 +16,14 @@ import { useConversationSessionId } from './ConversationSessionScope';
 
 /** Answers identify the journal question, even while another Provider turn runs. */
 export function InteractionCard({ interaction, language, onRespond, disabled = false,
-  answerInComposer = false, onFocusComposer, scrollablePrompt = false, promptSource, draft, onDraftChange, renderError }: {
+  answerInComposer = false, onFocusComposer, scrollablePrompt = false, promptSource, literalPrompt, draft, onDraftChange, renderError }: {
   interaction: InteractionProjection; language: UiLanguage;
   onRespond?: (response: string, interactionId: string) => Promise<unknown>;
   disabled?: boolean;
   answerInComposer?: boolean;
   scrollablePrompt?: boolean;
   promptSource?: string;
+  literalPrompt?: boolean;
   renderError?(error: string): ReactNode;
   onFocusComposer?: () => void;
   draft?: string;
@@ -73,7 +74,9 @@ export function InteractionCard({ interaction, language, onRespond, disabled = f
       tabIndex={scrollablePrompt ? 0 : undefined} role={scrollablePrompt ? 'region' : undefined}
       aria-label={scrollablePrompt ? t(language, 'agent.interaction.details') : undefined}>
       {promptSource && <span className="local-agent__question-source">{promptSource} · </span>}
-      <MarkdownContent decisionProse>{interaction.prompt}</MarkdownContent>
+      {literalPrompt
+        ? <pre className="local-agent__decision-command"><code dir="ltr">{interaction.prompt}</code></pre>
+        : <MarkdownContent decisionProse>{interaction.prompt}</MarkdownContent>}
     </div>}
     {pending && !foreground && <>
       <InteractionOptions interactionId={interaction.interactionId} surface="card" options={interaction.options} disabled={sending || disabled} onAnswer={response => { void answer(response); }} />

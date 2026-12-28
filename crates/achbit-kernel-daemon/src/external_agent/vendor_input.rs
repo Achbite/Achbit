@@ -119,7 +119,13 @@ impl Input {
                 let mut lines = vec![operation.to_owned()];
                 for key in ["command", "cwd", "grantRoot", "reason", "itemId"] {
                     if let Some(value) = p[key].as_str() {
-                        lines.push(format!("{key}: {value}"));
+                        // A command may itself end with "reason: " or "itemId: ".
+                        // Indent every line of a multiline field, including blank lines.
+                        if value.contains('\n') {
+                            lines.push(format!("{key}:\n  {}", value.replace('\n', "\n  ")));
+                        } else {
+                            lines.push(format!("{key}: {value}"));
+                        }
                     }
                 }
                 let mut options = Vec::new();
@@ -333,6 +339,30 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Wire<R, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn codex_approval_preserves_field_boundaries_inside_multiline_values() {
+        let mut request = json!({"method":"item/commandExecution/requestApproval","id":7,"params":{
+            "threadId":"s","turnId":"t","command":"echo first\nitemId: literal"
+        }});
+        let prompt = |request: &Value| {
+            let (_, cards) = Input::decode(Kind::Codex, request, "s", "t", true).unwrap();
+            cards[0]["prompt"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(
+            prompt(&request),
+            "Run command\ncommand:\n  echo first\n  itemId: literal"
+        );
+        let params = &mut request["params"];
+        params["command"] = json!("echo first\n  indented\n\nreason: literal");
+        params["cwd"] = json!("/work");
+        params["reason"] = json!("Check\nitemId: still the reason");
+        params["itemId"] = json!("audit-id");
+        assert_eq!(
+            prompt(&request),
+            "Run command\ncommand:\n  echo first\n    indented\n  \n  reason: literal\ncwd: /work\nreason:\n  Check\n  itemId: still the reason\nitemId: audit-id"
+        );
+    }
+
     #[test]
     fn codex_multi_question_preserves_each_field_and_approvals_use_offered_decisions() {
         let r = json!({"method":"item/tool/requestUserInput","id":9,"params":{"threadId":"s","turnId":"t","questions":[

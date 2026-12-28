@@ -72,3 +72,52 @@ test('multiline commands retain lines that look like structured approval fields'
   assert.match(output, /\/actual/);
   assert.doesNotMatch(output, /backend-only/);
 });
+
+test('Codex approval continuations stay in the command, including the final line and history', async t => {
+  const { VendorInputCard } = await loadGuiModule(t, source);
+  for (const language of ['en-US', 'zh-CN']) {
+    for (const [command, prompt] of [
+      ['echo first\nitemId: literal', 'Run command\ncommand:\n  echo first\n  itemId: literal'],
+      ['echo first\n  indented\n\nreason: literal',
+        'Run command\ncommand:\n  echo first\n    indented\n  \n  reason: literal\ncwd: /work\nreason:\n  Check\n  itemId: still the reason\nitemId: audit-id'],
+    ]) {
+      const card = { ...request, options:[{ id:'decline', label:'Decline' }], prompt };
+      const pending = html(VendorInputCard, 'codex', card, language);
+      const answered = html(VendorInputCard, 'codex', { ...card, status:'answered', response:'decline' }, language);
+      assert.ok(pending.includes('<code dir="ltr">' + command), pending);
+      assert.ok(answered.includes(command), answered);
+      for (const output of [pending, answered]) {
+        assert.doesNotMatch(output, /audit-id|Allow once/);
+        if (prompt.includes('/work')) {
+          assert.ok(output.includes('/work') && output.includes('itemId: still the reason'));
+        }
+      }
+      assert.doesNotMatch(answered, /<button|<textarea/);
+    }
+  }
+});
+
+test('Codex file approvals preserve the item identifier when it is the only target', async t => {
+  const { VendorInputCard } = await loadGuiModule(t, source);
+  for (const language of ['en-US', 'zh-CN']) {
+    for (const reason of ['', 'reason: Update notes\n']) {
+      const card = { ...request, options:[{ id:'decline', label:'Decline' }],
+        prompt:'Apply file changes\n' + reason + 'itemId: edit-7' };
+      assert.match(html(VendorInputCard, 'codex', card, language), /edit-7/);
+      assert.match(html(VendorInputCard, 'codex', { ...card, status:'answered', response:'decline' }, language), /edit-7/);
+    }
+  }
+});
+
+test('archived Codex approvals preserve literal syntax while normal questions still render Markdown', async t => {
+  const { VendorInputCard } = await loadGuiModule(t, source);
+  const card = { ...request, options:[{ id:'decline', label:'Decline' }],
+    prompt:'Run command\ncommand:\n  # inspect\n  echo **literal**\nitemId: internal' };
+  for (const status of ['closed', 'answered']) {
+    const result = html(VendorInputCard, 'codex', { ...card, status, response:'decline' });
+    assert.ok(result.includes('# inspect\necho **literal**'), result);
+    assert.doesNotMatch(result, /internal|<button|<textarea/);
+  }
+  const question = { ...card, kind:'question', status:'answered', prompt:'Use **CSV**?', response:'decline' };
+  assert.match(html(VendorInputCard, 'codex', question), /<strong>CSV<\/strong>/);
+});

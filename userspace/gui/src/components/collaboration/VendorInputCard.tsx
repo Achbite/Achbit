@@ -18,25 +18,41 @@ type Props = {
   onDraftChange?(value: string): void;
 };
 
+const codexFieldOrder = ['command: ', 'cwd: ', 'grantRoot: ', 'reason: ', 'itemId: '];
+
+// A multiline field starts with a bare key. Remove only the two spaces added
+// by vendor_input.rs, including on blank lines and lines that look like keys.
+function codexFields(lines: string[]) {
+  const fields: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const key = lines[i];
+    if (!codexFieldOrder.includes(key + ' ') || !lines[i + 1]?.startsWith('  ')) {
+      fields.push(key);
+      continue;
+    }
+    const value: string[] = [];
+    while (lines[i + 1]?.startsWith('  ')) value.push(lines[++i].slice(2));
+    fields.push(key + ' ' + value.join('\n'));
+  }
+  return fields;
+}
+
 /** vendor_input.rs projects approval fields into a single prompt. Only interpret the
  * recorded executor's confirmation format. Ordinary member questions remain verbatim. */
 function vendorPermission(kind: Props['kind'], question: CollaborationVendorInput, language: UiLanguage) {
   if (question.kind !== 'confirmation' || question.allowFreeform || !question.options?.length) return;
-  const [operation, ...lines] = question.prompt.split('\n');
+  const [operation, ...body] = question.prompt.split('\n');
   if (kind === 'dsh') {
-    return {title: operation || t(language, 'agent.approval.question'), target: lines.join('\n'), reason: ''};
+    return {title: operation || t(language, 'agent.approval.question'), target: body.join('\n'), reason: ''};
   }
   if (kind !== 'codex' || (operation !== 'Run command' && operation !== 'Apply file changes')) return;
   const title = t(language, operation === 'Run command' ? 'collaboration.question.command' : 'collaboration.question.files');
-  // Only the final item identifier belongs to the audit record. Never strip a
-  // similarly named line inside a command, or discard an unfamiliar field.
-  if (lines.at(-1)?.startsWith('itemId: ')) lines.pop();
-  // A multiline command can contain strings such as "cwd: " in its own text.
-  // Format the known single-line fields only when their boundaries are unambiguous.
-  const fields = ['command: ', 'cwd: ', 'grantRoot: ', 'reason: '];
+  const lines = codexFields(body);
+  const item = lines.at(-1)?.startsWith('itemId: ') ? lines.pop() : undefined;
+  // Older records have no continuation marker. Keep unfamiliar lines together.
   let last = -1;
   for (const line of lines) {
-    const index = fields.findIndex(field => line.startsWith(field));
+    const index = codexFieldOrder.findIndex(field => line.startsWith(field));
     if (index <= last) return { title, target: lines.join('\n'), reason: '' };
     last = index;
   }
@@ -47,7 +63,7 @@ function vendorPermission(kind: Props['kind'], question: CollaborationVendorInpu
     if (line.startsWith('grantRoot: ')) return `${t(language, 'collaboration.question.grantRoot')} · ${line.slice('grantRoot: '.length)}`;
     return line;
   }).join('\n');
-  return {title, target, reason};
+  return {title, target: target || item || '', reason};
 }
 
 export function VendorInputCard({projectId, question, kind, language, member, draft, onDraftChange}: Props) {
@@ -61,6 +77,7 @@ export function VendorInputCard({projectId, question, kind, language, member, dr
     {permission && pending
       ? <VendorPermission {...{question, kind, language, source, respond, ...permission}}/>
       : <InteractionCard language={language} interaction={permission ? {...question, prompt} : question}
+          literalPrompt={kind === 'codex' && Boolean(permission)}
           scrollablePrompt={pending} promptSource={pending ? executor : undefined}
           draft={draft} onDraftChange={onDraftChange && ((_, value) => onDraftChange(value))}
           onRespond={respond} renderError={error => <CollaborationErrorNotice language={language} error={error}/>}/>}
