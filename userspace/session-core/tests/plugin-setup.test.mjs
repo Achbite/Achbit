@@ -317,7 +317,17 @@ for (const action of ['install', 'enable']) test('reassessment refreshes cancell
   const { events: lookups } = await setup(t, { action, rediscover: true });
   const fresh = lookups.find(e => e.type === 'tool.completed' && e.payload.record.toolName === 'plugin.search');
   assert.ok(fresh);
-  assert.doesNotMatch((await compose(pending, [{ ...fresh, runId }])).at(-1).content, /\/reassess/);
+  const discovered = structuredClone(fresh);
+  discovered.runId = runId;
+  const record = discovered.payload.record;
+  record.kernelCatalogSnapshotRef = runtimeSnapshot(runId).kernelCatalogSnapshotRef;
+  assert.doesNotMatch((await compose(pending, [discovered])).at(-1).content, /\/reassess/);
+  const sibling = structuredClone(discovered);
+  sibling.payload.record.output.details.setup.registrationId = 'native:second';
+  assert.match((await compose(pending, [sibling])).at(-1).content, /\/reassess/);
+  const expired = structuredClone(discovered);
+  expired.payload.record.kernelCatalogSnapshotRef = 'kernel-catalog:expired';
+  assert.match((await compose(pending, [expired])).at(-1).content, /\/reassess/);
   const guidance = await request(pending);
   assert.match(guidance, /old plugin offer.*not.*refus/i);
   assert.match(guidance, /plugin_search.*once.*fresh/i);
@@ -336,6 +346,7 @@ for (const action of ['install', 'enable']) test('reassessment refreshes cancell
   assert.match(freshDecision, /declined by the user/);
   assert.doesNotMatch(freshDecision, /old plugin offer/i);
   const resume = { type: 'run.started', runId: 'resume', payload: { continuation: { runId } } };
+  assert.match((await compose(pending, [discovered, resume], resume.runId)).at(-1).content, /\/reassess/);
   const again = { type: 'run.started', runId: 'again', payload: { continuation: { runId: resume.runId } } };
   assert.match(await request(pending, [resume, again], again.runId), /old plugin offer.*plugin_search/i);
   const { events: approved } = await setup(t, { action });

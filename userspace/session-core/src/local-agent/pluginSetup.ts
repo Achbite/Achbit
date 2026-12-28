@@ -67,8 +67,9 @@ export function setupBarriers(events: readonly SessionEvent[], runId: string): R
 
 // Only a pending setup cancelled by this restart needs fresh discovery.
 // Keep the recorded offer intact for replay, but never use it as a new grant.
-export function hasCancelledSetup(events: readonly SessionEvent[], runId: string,
-  barriers: ReadonlyMap<string, SetupBarrier>): boolean {
+export function hasCancelledSetup(events: readonly SessionEvent[], currentRunId: string,
+  catalog: string, barriers: ReadonlyMap<string, SetupBarrier>): boolean {
+  let runId = currentRunId;
   const settled = new Set(barriers.keys());
   const cancelled = new Map<string, string>();
   const pending = new Set<string>();
@@ -84,9 +85,16 @@ export function hasCancelledSetup(events: readonly SessionEvent[], runId: string
         else break;
       } else if (event.type === 'tool.completed') {
         const { record } = event.payload;
-        // A fresh discovery result now supplies the next action. Do not
-        // append the restart request after that result and trigger a loop.
-        if (record.toolName === 'plugin.search' && record.preparedEffect.origin === 'coreBuiltin') return false;
+        // A new run or tool view has its own Host offers. Decisions below
+        // still apply across the whole task, even if discovery must restart.
+        if (runId === currentRunId && record.kernelCatalogSnapshotRef === catalog
+          && record.toolName === 'plugin.search' && record.preparedEffect.origin === 'coreBuiltin') {
+          const details = record.outcome === 'completed' && isRecord(record.output) ? record.output.details : undefined;
+          const offer = isRecord(details) ? details.setup : undefined;
+          // Follow the fresh result instead of repeatedly prompting an empty search.
+          if (!isRecord(offer) || typeof offer.registrationId !== 'string') return false;
+          settled.add(offer.registrationId);
+        }
         if (coreSetup(record) && typeof record.input.registrationId === 'string') settled.add(record.input.registrationId);
       }
       continue;

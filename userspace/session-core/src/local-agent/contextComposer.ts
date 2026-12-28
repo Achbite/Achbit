@@ -249,7 +249,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   const start = history.findLast(event => event.type === 'run.started' && event.runId === input.runId);
   let reassessAction: ContextMessageContribution | undefined;
   const refreshSetup = barriers && start?.type === 'run.started' && (start.payload.reassessedRunId || start.payload.continuation)
-    && hasCancelledSetup(history, input.runId, barriers);
+    && hasCancelledSetup(history, input.runId, input.runtime.kernelCatalogSnapshotRef, barriers);
   if (barriers && start?.type === 'run.started' && (start.payload.reassessedRunId || refreshSetup)) {
     const notes = ['The user requested a fresh assessment after a Host restart. Continue the original task from the recorded results. The pending operations were cancelled without execution. Recheck current targets and permissions. Do not repeat completed or uncertain actions.'];
     if (refreshSetup) {
