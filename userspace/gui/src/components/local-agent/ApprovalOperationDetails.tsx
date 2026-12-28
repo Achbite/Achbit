@@ -45,7 +45,21 @@ function capacitySummary(preview: EffectPreview, language: UiLanguage) {
 function computerAction(toolName: string, args: JsonObject, language: UiLanguage) {
   const action = text(args.operation) || text(args.action) || toolName.split('.')[1];
   if (action === 'listApps') return t(language, 'agent.approval.listApps');
-  return computerActivitySummary({ action, input: { ...args, previewId: undefined } }, language);
+  const summary = computerActivitySummary({ action, input: { ...args, previewId: undefined } }, language);
+  if (toolName !== 'computer.control') return summary;
+  const parts = [summary];
+  if (args.display === 'primary') parts.push(t(language, 'agent.approval.primaryDisplay'));
+  if (typeof args.windowId === 'number') parts.push(t(language, 'agent.approval.window', { 0: String(args.windowId) }));
+  if (action === 'observe') {
+    if (args.mode === 'background' || args.mode === 'foreground') parts.push(t(language, 'agent.approval.' + args.mode));
+    if (args.observationType === 'pixels' || args.includeScreenshot === true) parts.push(t(language, 'agent.approval.withScreenshot'));
+    // The controlling GUI can run on a different OS than the execution Host.
+    else if (args.includeScreenshot === undefined) parts.push(t(language, 'agent.approval.windowsScreenshot'));
+  }
+  if (args.coordinateSpace === 'imagePixels' || args.coordinateSpace === 'windowPoints') {
+    parts.push(t(language, 'agent.approval.' + args.coordinateSpace));
+  }
+  return parts.join(' · ');
 }
 
 function serviceCommand(args: JsonObject) {

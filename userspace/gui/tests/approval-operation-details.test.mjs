@@ -96,3 +96,33 @@ test('GUI labels reconstruct only recognized service, desktop and dispatch summa
     assert.equal(approvalSummary({ ...preview, summary }, 'zh-CN'), summary);
   }
 });
+
+test('desktop approvals distinguish capture scopes and screenshot observations in the summary and history', async t => {
+  const { ApprovalOperationDetails, approvalSummary } = await loadGuiModule(t, source);
+  const desktop = args => {
+    const input = args.action === 'capture' ? args : { app: 'Notes', ...args };
+    const target = 'computer:' + (input.app ?? 'desktop');
+    return { summary: 'Run computer.control: ' + target, logicalTargets: [target], effects: ['external'],
+      operation: { toolName: 'computer.control', arguments: input } };
+  };
+  for (const [args, zh, en] of [
+    [{ action: 'capture', display: 'primary' }, '主屏幕', 'Primary display'],
+    [{ action: 'capture', windowId: 7 }, '窗口 7', 'Window 7'],
+    [{ action: 'observe', windowId: 8, observationType: 'pixels' }, '包含截图', 'Includes screenshot'],
+    [{ action: 'observe', includeScreenshot: true }, '包含截图', 'Includes screenshot'],
+    [{ action: 'observe', windowId: 8 }, 'Windows 会附带窗口截图', 'Windows includes a window screenshot'],
+    [{ action: 'click', observationId: 'sample', x: 9, y: 3, coordinateSpace: 'imagePixels' }, '图像像素', 'Image pixels'],
+  ]) {
+    const preview = desktop(args);
+    for (const [language, expected] of [['zh-CN', zh], ['en-US', en]]) {
+      assert.ok(approvalSummary(preview, language).includes(expected), expected);
+      for (const options of [{inline:true}, {readOnly:true}]) {
+        const card = render(ApprovalOperationDetails, preview, language, options);
+        assert.ok(card.includes(expected), card);
+        assert.doesNotMatch(card, /computer:desktop|&quot;action&quot;/);
+      }
+    }
+  }
+  const plain = desktop({ action: 'observe', windowId: 8, mode: 'foreground', includeScreenshot: false });
+  assert.doesNotMatch(approvalSummary(plain, 'en-US'), /Includes screenshot/);
+});
