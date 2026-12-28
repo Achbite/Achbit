@@ -1,4 +1,5 @@
 """Check desktop staging with ephemeral signing keys and inert ARM64 fixtures."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -33,7 +34,7 @@ class DesktopPreinstall(unittest.TestCase):
         self.addCleanup(env.stop)
         self.rows = native_plugins.contracts()
         self.programs = {}
-        versions = DEV['plugin_versions']()
+        versions = {key: version for key, (_, version) in DEV['plugin_crates']().items()}
         for slug, row in self.rows.items():
             entry = row['entry']
             data = b'\x7fELF\x02\x01' + bytes(12) + b'\xb7\x00' + f'{entry} {versions[entry]}\n'.encode()
@@ -184,6 +185,111 @@ class DesktopPreinstall(unittest.TestCase):
                 preinstall.guide_bytes(frame + body, 'SKILL.md')
         with self.assertRaisesRegex(ValueError, 'exact source resource'):
             preinstall.guides(b'unrelated content', None)
+
+
+class LocalDesktopBuild(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.env = dict(PATH=str(self.root) + os.pathsep + os.environ['PATH'], CARGO_TARGET_DIR=str(self.root))
+        for name, body in [('cargo', 'echo "$@" >> "$CARGO_TARGET_DIR/commands"'),
+                           ('readelf', 'echo GLIBC_2.28')]:
+            command = self.root / name
+            command.write_text('#!/bin/sh\n' + body + '\n')
+            command.chmod(0o755)
+
+    def build(self, target, **settings):
+        return subprocess.run(['bash', '-euc', '''
+            source scripts/build-readers.sh
+            achbit_development_preinstall "$1" "$CARGO_TARGET_DIR" cargo "$CARGO_TARGET_DIR"
+            achbit_build_host python3 -c 'import os; print(os.environ.get("ACHBIT_PREINSTALL_SHA256", "none"))'
+            if [[ -n "${ACHBIT_PREINSTALL_SHA256:-}" ]]; then
+                python3 -ISB scripts/preinstall.py --target "$1" --out "$CARGO_TARGET_DIR/preinstalled"
+            fi
+        ''', 'test', target], env=dict(self.env, **settings), cwd=SCRIPTS.parent, text=True, capture_output=True)
+
+    def test_mac_development_backend_verifies_openssl_and_rejects_changed_metadata(self):
+        key = self.root / 'private.pem'
+        payload = dict(id='development')
+        with patch.dict(os.environ, self.env, ACHBIT_DEV_PREINSTALL='1', clear=True):
+            with patch.object(sys, 'platform', 'darwin'):
+                public = base64.b64decode(DEV['public_key'](key))
+                envelope = DEV['PACK']['sign'](payload, key)
+            self.assertEqual(preinstall.signed(envelope.encode(), public), payload)
+            signed = DEV['PACK']['sign'](payload, key)
+            with patch.object(sys, 'platform', 'darwin'):
+                self.assertEqual(preinstall.signed(signed.encode(), public), payload)
+                with self.assertRaisesRegex(ValueError, 'Invalid signature'):
+                    preinstall.signed(signed.replace('development', 'forged').encode(), public)
+
+    def test_local_baseline_binds_requested_target_and_cannot_supply_distribution(self):
+        headers = {'linux-arm64': b'\x7fELF\x02\x01' + bytes(12) + b'\xb7\x00',
+                   'macos-arm64': b'\xcf\xfa\xed\xfe\x0c\x00\x00\x01',
+                   'windows-x64': b'MZ' + bytes(58) + b'\x40\0\0\0PE\0\0\x64\x86'}
+        for target, header in headers.items():
+            with self.subTest(target=target):
+                work = self.root / target
+                work.mkdir()
+                suffix = '.exe' if target == 'windows-x64' else ''
+                for row in native_plugins.contracts().values():
+                    entry = row['entry']
+                    _, version = DEV['plugin_crates']()[entry]
+                    data = header + f"{entry} {version}\n".encode()
+                    if row['slug'] == 'documents':
+                        source = SCRIPTS.parent / 'skills/achbit-documents'
+                        data += b'\0'.join(path.read_bytes() for path in source.rglob('*') if path.is_file())
+                    (work / (entry + suffix)).write_bytes(data)
+                result = self.build(target, CARGO_TARGET_DIR=str(work))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                files = work / 'preinstalled'
+                metadata = (files / 'preinstall.json').read_bytes()
+                self.assertEqual(result.stdout.splitlines()[-2:], [preinstall.sha(metadata)] * 2)
+                receipt = json.loads(metadata)
+                expected = {'pdf', 'arxiv', 'documents'}
+                if target == 'linux-arm64':
+                    expected.add('github')
+                self.assertEqual(set(receipt['plugins']), expected)
+                self.assertEqual(receipt['target'], target)
+                self.assertTrue((files / 'pdf' / ('achbit-plugin-pdf' + suffix)).is_file())
+                self.assertEqual(len(receipt['guide']), 12)
+                commands = (work / 'commands').read_text().splitlines()
+                self.assertEqual(len(commands), len(expected))
+                for build in commands:
+                    self.assertIn('--locked', build)
+                    self.assertIn('--release', build)
+                    self.assertEqual('--target x86_64-pc-windows-gnu' in build, target == 'windows-x64')
+                self.assertFalse(list(work.rglob('*.pem')))
+                settings = {}
+                for line in (work / 'desktop/preinstall.env').read_text().splitlines():
+                    key, value = shlex.split(line)[1].split('=', 1)
+                    settings[key] = value
+                with patch.dict(os.environ, self.env, **settings, clear=True):
+                    del os.environ['ACHBIT_DEV_PREINSTALL']
+                    with self.assertRaisesRegex(ValueError, 'production|distribution'):
+                        preinstall.digest(target)
+
+    def test_no_silent_fallback_for_incomplete_signed_input_or_wrong_binary(self):
+        for key in (*native_plugins.KEY_NAMES, 'ACHBIT_PREINSTALL_SHA256', 'ACHBIT_PREINSTALL_DIR'):
+            with self.subTest(key=key):
+                result = self.build('linux-arm64', **{key: 'broken'})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((self.root / 'commands').exists())
+        minimal = self.build('linux-arm64', ACHBIT_BUNDLED_PLUGINS='none')
+        self.assertEqual(minimal.returncode, 0, minimal.stderr)
+        self.assertEqual(minimal.stdout.strip(), 'none')
+        flags = {native_plugins.flag(slug): '0' for slug in native_plugins.contracts()}
+        empty = self.build('linux-arm64', **flags)
+        self.assertEqual(empty.returncode, 0, empty.stderr)
+        self.assertEqual(empty.stdout.strip(), 'none')
+        self.assertFalse((self.root / 'commands').exists())
+        self.assertNotEqual(self.build('linux-arm64').returncode, 0)
+        entry = native_plugins.contracts()['pdf']['entry']
+        _, version = DEV['plugin_crates']()[entry]
+        (self.root / entry).write_bytes(b'\xcf\xfa\xed\xfe\x0c\0\0\x01' + f'{entry} {version}\n'.encode())
+        self.assertIn('requires linux-arm64, got macos-arm64', self.build('linux-arm64').stderr)
+        self.assertIn('unsupported', self.build('macos-arm64', ACHBIT_BUNDLED_GITHUB='1').stderr)
+        self.assertFalse((self.root / 'preinstalled').exists())
 
 
 if __name__ == '__main__':

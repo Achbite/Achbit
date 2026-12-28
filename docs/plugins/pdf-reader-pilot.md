@@ -282,7 +282,9 @@ Linux ARM64 development, run `bash scripts/build-dev-host.sh -p achbit-cli -p ac
 in the project container. The GUI development scripts and CLI integration
 tests use the same helper. Without signing configuration, it creates isolated
 inputs with `scripts/dev-preinstall.py` and stages the plugins beside the
-debug Host. Use a separate `CARGO_TARGET_DIR` if the target already contains
+debug Host. Daily runtime and Debug builds share that preparation and embed
+the verified baseline in the application.
+Use a separate `CARGO_TARGET_DIR` if the target already contains
 an unmanaged preinstall directory. Keep those builds isolated from real
 profiles and public releases.
 

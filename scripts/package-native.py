@@ -10,7 +10,7 @@ import time
 import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
-from native_plugins import contracts
+from native_plugins import contracts, mac_development_crypto
 
 MAX_PROGRAM = 64 * 1024 * 1024
 
@@ -28,9 +28,11 @@ def sign(manifest, key):
     with tempfile.TemporaryDirectory() as directory:
         message = Path(directory) / 'manifest'
         message.write_text(compact(manifest), encoding='utf-8')
-        signature = subprocess.check_output([
-            'openssl', 'pkeyutl', '-sign', '-rawin', '-inkey', str(key), '-in', str(message)
-        ])
+        signature = mac_development_crypto('sign', key, message)
+        if signature is None:
+            signature = subprocess.check_output([
+                'openssl', 'pkeyutl', '-sign', '-rawin', '-inkey', str(key), '-in', str(message)
+            ])
     if len(signature) != 64:
         raise ValueError('Expected an Ed25519 key')
     return compact({'payload': manifest, 'signature': base64.b64encode(signature).decode('ascii')})

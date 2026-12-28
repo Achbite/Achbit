@@ -5,10 +5,20 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 CONTRACT = Path(__file__).resolve().parents[1] / 'userspace/session-core/src/local-agent/pluginCapabilities.json'
 KEY_NAMES = ('ACHBIT_MARKET_PUBLIC_KEY', 'ACHBIT_NATIVE_PUBLIC_KEY', 'ACHBIT_PDF_PUBLIC_KEY')
+
+
+def mac_development_crypto(operation, *files):
+    # System LibreSSL lacks the Ed25519 commands. Only the local Mac build
+    # uses Node's built-in crypto. Locked distribution inputs use OpenSSL 3.
+    if sys.platform == 'darwin' and os.environ.get('ACHBIT_DEV_PREINSTALL') == '1':
+        node = os.environ.get('ACHBIT_MACOS_NODE_BIN') or 'node'
+        return subprocess.check_output([node, Path(__file__).with_name('dev-ed25519.cjs'), operation, *files])
+    return None
 
 
 def contracts():

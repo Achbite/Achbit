@@ -32,7 +32,8 @@ usage() {
 环境变量：CONTAINER_NAME、WORKDIR_IN_CTNR、ACHBIT_OUTPUT_DIR、ACHBIT_BUILD_COMMIT、
   CARGO_TARGET_DIR、RUSTC_WRAPPER、SCCACHE_DIR、ACHBIT_MACOS_CARGO、ACHBIT_MACOS_NODE_BIN、
   ACHBIT_MACOS_CARGO_TARGET_DIR、ACHBIT_MACOS_SIGN_IDENTITY（默认 Achbit Local Development）。
-  Linux ARM64 桌面从 ACHBIT_PREINSTALL_DIR 读取签名预装。ACHBIT_BUNDLED_PDF、ACHBIT_BUNDLED_ARXIV、ACHBIT_BUNDLED_DOCUMENTS、
+  日常运行目录和 Debug 在未指定发行输入时自动构建独立插件并使用临时签名。
+  Linux ARM64 桌面发行包从 ACHBIT_PREINSTALL_DIR 读取签名预装。ACHBIT_BUNDLED_PDF、ACHBIT_BUNDLED_ARXIV、ACHBIT_BUNDLED_DOCUMENTS、
   ACHBIT_BUNDLED_GITHUB 设为 0 可分别关闭。package-linux-cli 自动选择最简核心。
   Windows 使用 make shell 挂载的签名配置；ACHBIT_WINDOWS_TIMESTAMP_URL 可指定 RFC 3161 时间戳服务。
 请预先安装工具。打包使用新的暂存目录，保留 Cargo/pnpm 缓存及现有用户数据。
@@ -63,7 +64,8 @@ Environment: CONTAINER_NAME, WORKDIR_IN_CTNR, ACHBIT_OUTPUT_DIR,
   CARGO_TARGET_DIR, RUSTC_WRAPPER, SCCACHE_DIR,
   ACHBIT_MACOS_CARGO, ACHBIT_MACOS_NODE_BIN, ACHBIT_MACOS_CARGO_TARGET_DIR,
   ACHBIT_MACOS_SIGN_IDENTITY (default: Achbit Local Development).
-  Set ACHBIT_PREINSTALL_DIR to a signed Linux ARM64 desktop export.
+  Runtime and Debug build independent local plugins with temporary keys when unconfigured.
+  For distribution, set ACHBIT_PREINSTALL_DIR to a signed Linux ARM64 desktop export.
   Set ACHBIT_BUNDLED_PDF, ACHBIT_BUNDLED_ARXIV, ACHBIT_BUNDLED_DOCUMENTS or ACHBIT_BUNDLED_GITHUB
   to 0 to omit a preinstall. package-linux-cli always builds the minimal core.
   Windows packages use the external signing profile mounted by make shell.

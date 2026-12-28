@@ -1192,6 +1192,11 @@ with (root/'calls.jsonl').open('a') as log:
     log.write(json.dumps({'name':name,'argv':sys.argv[1:],'tauriConfig':os.environ.get('TAURI_CONFIG')})+'\n')
 if name=='uname': print('Darwin' if sys.argv[1]=='-s' else 'arm64')
 if name=='node' and sys.argv[1:]==['--version']: print(os.environ.get('STUB_NODE_VERSION','v22.12.0'))
+if name=='dev-preinstall.py':
+    target=Path(sys.argv[sys.argv.index('--output')+1])
+    target.mkdir()
+    (target/'preinstall.env').write_text('export ACHBIT_DEV_PREINSTALL=1 ACHBIT_PREINSTALL_DIR=/local ACHBIT_PREINSTALL_SHA256=probe\n')
+if name=='preinstall.py': print('probe')
 if name=='xcrun' and sys.argv[1]=='clang' and '-o' in sys.argv:
     output=Path(sys.argv[sys.argv.index('-o')+1]); output.write_text('#!/bin/sh\nexit 0\n'); output.chmod(0o755)
 if name=='package-runtime.py' and sys.argv[1]=='assemble':
@@ -1202,7 +1207,7 @@ if name=='package-runtime.py' and sys.argv[1]=='assemble':
                 write(root, 'commands/' + name, stub.encode())
                 (root / 'commands' / name).chmod(0o755)
             (root / 'commands/python3').symlink_to(sys.executable)
-            for name in ('macos_signing.py', 'package-runtime.py', 'package-installers.py'):
+            for name in ('macos_signing.py', 'package-runtime.py', 'package-installers.py', 'dev-preinstall.py', 'preinstall.py'):
                 write(root, 'scripts/' + name, stub.encode())
             environment = {
                 **os.environ,
@@ -1241,6 +1246,12 @@ if name=='package-runtime.py' and sys.argv[1]=='assemble':
                     calls = [json.loads(line) for line in (root / 'calls.jsonl').read_text().splitlines()]
                     native_tests = [call for call in calls if call['name'] == 'xcrun' and 'plugins/computer-use/native/tests/sharing-stop.m' in call['argv']]
                     self.assertEqual(len(native_tests), 1 if kind == 'debug' else 0)
+                    dev_inputs = [call['argv'] for call in calls if call['name'] == 'dev-preinstall.py']
+                    self.assertEqual(len(dev_inputs), int(kind == 'debug' or bool(options)))
+                    for argv in dev_inputs:
+                        self.assertEqual(argv[argv.index('--target') + 1], 'macos-arm64')
+                        self.assertEqual(argv[argv.index('--cargo') + 1], environment['ACHBIT_MACOS_CARGO'])
+                        self.assertFalse(Path(argv[argv.index('--output') + 1]).exists())
                     cargo = [call for call in calls if call['name'] == 'cargo']
                     features = ['--features', 'achbit-kernel-daemon/debug-control,achbit-cli/debug-control'] if kind == 'debug' else []
                     gui_features = ['--features', 'debug-control'] if kind == 'debug' else []
@@ -1382,6 +1393,15 @@ class BridgeCleanupTests(unittest.TestCase):
             self.assertEqual(request['builtAt'], 'current-time')
             self.assertEqual(request['omitReaders'], ['ACHBIT_BUNDLED_ARXIV'])
             self.assertFalse((shared.parent / 'macos-request').exists())
+            with patch.object(bridge, 'ROOT', root), patch.object(bridge, 'BRIDGE', channel), \
+                    patch.object(bridge, 'WORKER', worker), patch.object(bridge, 'write_json', side_effect=accept_request), \
+                    patch.dict(os.environ, {'ACHBIT_BUILD_COMMIT': 'source', 'ACHBIT_BUILD_TIME': 'time',
+                                            'ACHBIT_BUNDLED_PLUGINS': 'none', 'ACHBIT_BUNDLED_GITHUB': '0',
+                                            'ACHBIT_BUNDLED_DOCUMENTS': '0', 'PRIVATE_KEY': 'private'}, clear=True):
+                self.assertEqual(bridge.request_host('runtime', shared, root / 'bin'), 0)
+            self.assertEqual(set(captured[-1]['omitReaders']), {'ACHBIT_BUNDLED_GITHUB', 'ACHBIT_BUNDLED_DOCUMENTS'})
+            self.assertEqual(captured[-1]['bundledPlugins'], 'none')
+            self.assertNotIn('private', json.dumps(captured[-1]))
 
     def test_request_forwards_explicit_signing_selection(self):
         with tempfile.TemporaryDirectory(prefix='achbit-signing-request-') as directory:

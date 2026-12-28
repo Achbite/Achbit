@@ -28,6 +28,7 @@ import native_plugins
 ROOT = Path(__file__).resolve().parents[1]
 MAX_INDEX = 2 * 1024 * 1024
 TARGET = 'linux-arm64'
+DEVELOPMENT_TARGETS = (TARGET, 'linux-x64', 'macos-arm64', 'windows-x64')
 DEV_URL = 'https://github.com/Achbite/Achbit/releases/download/achbit-dev-local'
 
 
@@ -62,10 +63,15 @@ def signed(data, public):
         key.write_bytes(bytes.fromhex('302a300506032b6570032100') + public)
         sig.write_bytes(signature)
         msg.write_bytes(encode(envelope['payload']))
-        result = subprocess.run(['openssl', 'pkeyutl', '-verify', '-rawin', '-pubin', '-keyform', 'DER',
-                                 '-inkey', str(key), '-in', str(msg), '-sigfile', str(sig)],
-                                stdout=subprocess.DEVNULL)
-        if result.returncode:
+        verified = native_plugins.mac_development_crypto('verify', key, msg, sig)
+        if verified is None:
+            result = subprocess.run(['openssl', 'pkeyutl', '-verify', '-rawin', '-pubin', '-keyform', 'DER',
+                                     '-inkey', str(key), '-in', str(msg), '-sigfile', str(sig)],
+                                    stdout=subprocess.DEVNULL)
+            valid = result.returncode == 0
+        else:
+            valid = verified == b'valid'
+        if not valid:
             raise ValueError('Invalid signature on desktop plugin metadata')
     return envelope['payload']
 
@@ -106,15 +112,19 @@ def market_snapshot(bundle, inventory, key, now):
     return data, releases, revoked
 
 
-def select_release(plugin, releases, revoked, selected, glibc, now):
+def compatible_glibc(minimum, host):
+    return minimum is None if host is None else is_glibc(minimum) and minimum <= host
+
+
+def select_release(plugin, releases, revoked, selected, glibc, now, requested=TARGET):
     # The inventory is untrusted. Repeat the market's newest-compatible
     # selection so a changed inventory cannot force a downgrade.
     eligible = []
     for (identity, target, version), release in releases.items():
-        if identity != plugin or target != TARGET or release['sha256'] in revoked:
+        if identity != plugin or target != requested or release['sha256'] in revoked:
             continue
         manifest = json.loads(release['manifest'])['payload']
-        if manifest['expiresAt'] > now and is_glibc(manifest['minGlibc']) and manifest['minGlibc'] <= glibc:
+        if manifest['expiresAt'] > now and compatible_glibc(manifest['minGlibc'], glibc):
             eligible.append((tuple(map(int, version.split('.'))), release))
     if not eligible:
         raise ValueError('Missing, expired, incompatible or withdrawn desktop release for ' + plugin)
@@ -124,8 +134,8 @@ def select_release(plugin, releases, revoked, selected, glibc, now):
     return latest
 
 
-def verify_release(contract, selected, release, publisher, glibc, now):
-    name = f"{contract['id']}-{release['version']}-{TARGET}.zip"
+def verify_release(contract, selected, release, publisher, glibc, now, target=TARGET):
+    name = f"{contract['id']}-{release['version']}-{target}.zip"
     url = urlsplit(release['downloadUrl'])
     if (release['downloadUrl'].startswith(DEV_URL + '/') or selected['sourceCommit'] == '0' * 40):
         if os.environ.get('ACHBIT_DEV_PREINSTALL') != '1':
@@ -149,9 +159,9 @@ def verify_release(contract, selected, release, publisher, glibc, now):
     expected.update(minGlibc=manifest['minGlibc'], sourceCommit=selected['sourceCommit'], expiresAt=selected['expiresAt'])
     if (encode(expected) != encode(manifest) or manifest['expiresAt'] <= now
             or not re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', manifest['sourceCommit'])
-            or not is_glibc(manifest['minGlibc']) or manifest['minGlibc'] > glibc
+            or not compatible_glibc(manifest['minGlibc'], glibc)
             or selected['file'] != name or selected['bytes'] != release['size']
-            or selected['target'] != TARGET or selected['sha256'] != release['sha256']):
+            or selected['target'] != target or selected['sha256'] != release['sha256']):
         raise ValueError('Invalid, expired or incompatible desktop release ' + name)
     return name
 
@@ -229,13 +239,29 @@ def guides(program, stage):
     return results
 
 
+def desktop_contracts(target):
+    contracts = native_plugins.contracts()
+    if target != TARGET:
+        if target not in DEVELOPMENT_TARGETS or os.environ.get('ACHBIT_DEV_PREINSTALL') != '1':
+            raise ValueError('Signed desktop distribution currently requires linux-arm64')
+        # GitHub requires a sandbox available only on the supported Linux ARM64 Host.
+        del contracts['github']
+    if target == 'windows-x64':
+        for row in contracts.values():
+            row['entry'] += '.exe'
+    return contracts
+
+
 def receipt(stage, target):
-    if target != TARGET or not os.environ.get('ACHBIT_PREINSTALL_DIR'):
+    contracts = desktop_contracts(target)
+    if not os.environ.get('ACHBIT_PREINSTALL_DIR'):
         raise ValueError('Set ACHBIT_PREINSTALL_DIR to a locked linux-arm64 desktop export')
     bundle = Path(os.environ['ACHBIT_PREINSTALL_DIR'])
     inventory = json.loads(read_file(bundle / 'preinstall.json', MAX_INDEX))
     pins = native_plugins.fingerprints()
-    if not pins or inventory['pluginKeyFingerprints'] != pins or inventory['target'] != target or not is_glibc(inventory['glibc']):
+    glibc = inventory['glibc']
+    valid_abi = is_glibc(glibc) if target.startswith('linux-') else glibc is None
+    if not pins or inventory['pluginKeyFingerprints'] != pins or inventory['target'] != target or not valid_abi:
         raise ValueError('Desktop export must match the configured keys and target')
     market = base64.b64decode(os.environ['ACHBIT_MARKET_PUBLIC_KEY'].strip(), validate=True)
     publisher = os.environ.get('ACHBIT_NATIVE_PUBLIC_KEY') or os.environ['ACHBIT_PDF_PUBLIC_KEY']
@@ -243,15 +269,15 @@ def receipt(stage, target):
     now = int(time.time())
     index, releases, revoked = market_snapshot(bundle, inventory, market, now)
     selection = {item['id']: item for item in inventory['plugins']}
-    contracts = native_plugins.contracts()
     if len(selection) != len(inventory['plugins']) or selection.keys() != {row['id'] for row in contracts.values()}:
         raise ValueError('Desktop export must contain each native plugin exactly once')
     plugins, guide = {}, {}
-    for slug, contract in native_plugins.bundled().items():
+    for slug in native_plugins.bundled():
+        contract = contracts[slug]
         plugin = contract['id']
         selected = selection[plugin]
-        release = select_release(plugin, releases, revoked, selected, inventory['glibc'], now)
-        name = verify_release(contract, selected, release, publisher, inventory['glibc'], now)
+        release = select_release(plugin, releases, revoked, selected, glibc, now, target)
+        name = verify_release(contract, selected, release, publisher, glibc, now, target)
         program = unpack(read_file(bundle / name, release['size']), release, contract['entry'])
         write(stage, slug + '/' + contract['entry'], program, 0o555)
         plugins[slug] = release
@@ -270,9 +296,14 @@ def digest(target=TARGET):
 
 def publish_directory(stage, destination):
     # A concurrent empty output directory still belongs to the other builder.
-    at_fdcwd, no_replace = -100, 1
-    rename = ctypes.CDLL(None, use_errno=True).renameat2
-    if rename(at_fdcwd, os.fsencode(stage), at_fdcwd, os.fsencode(destination), no_replace):
+    libc = ctypes.CDLL(None, use_errno=True)
+    source, target = os.fsencode(stage), os.fsencode(destination)
+    if sys.platform == 'darwin':
+        result = libc.renamex_np(source, target, 4)  # RENAME_EXCL
+    else:
+        at_fdcwd, no_replace = -100, 1
+        result = libc.renameat2(at_fdcwd, source, at_fdcwd, target, no_replace)
+    if result:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), str(destination))
 

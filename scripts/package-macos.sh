@@ -66,10 +66,18 @@ if [ "${ACHBIT_BUILD_KIND:-normal}" = debug ]; then
   "$stop_test"
   "$CARGO" test --release -p achbit-host-connection --lib computer_use::macos_image::tests
 fi
+STAGE="$(mktemp -d "$(dirname "$SHARED")/macos-arm64.XXXXXX")"
+inputs=''
+trap 'rm -rf -- "$STAGE" ${inputs:+"$inputs"}' EXIT
+if [ "$runtime_only" -eq 1 ] || [ "${ACHBIT_BUILD_KIND:-normal}" = debug ]; then
+  inputs="$(mktemp -d /tmp/achbit-native.XXXXXXXX)"
+  achbit_development_preinstall macos-arm64 "$inputs" "$CARGO" "$CARGO_TARGET_DIR/release"
+elif [[ -n "${ACHBIT_DEV_PREINSTALL:-}" ]]; then
+  printf 'Local plugin inputs cannot supply a macOS distribution.\n' >&2
+  exit 1
+fi
 achbit_build_host "$CARGO" "${cargo_args[@]}" -p achbit-kernel-daemon -p achbit-host-web -p achbit-cli -p achbit-tui -p achbit-computer-use
 "$CARGO" "${gui_args[@]}" --manifest-path "$ROOT_DIR/shells/achbit-gui/src-tauri/Cargo.toml"
-STAGE="$(mktemp -d "$(dirname "$SHARED")/macos-arm64.XXXXXX")"
-trap 'rm -rf -- "$STAGE"' EXIT
 python3 scripts/package-runtime.py assemble --root "$ROOT_DIR" --platform macos-arm64 --stage "$STAGE" --shared "$SHARED" --native "$CARGO_TARGET_DIR/release" --node "$NODE" --node-license "$NODE_LICENSE"
 if [ "$runtime_only" -eq 1 ]; then
   python3 scripts/package-runtime.py publish "$STAGE" "$OUTPUT/macos-arm64"

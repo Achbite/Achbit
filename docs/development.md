@@ -149,13 +149,20 @@ Publication first uploads the complete requested asset set to a draft, compares 
 
 ## Build and update
 
-The Linux ARM64 desktop uses [four independent signed preinstalls](plugins/pdf-reader-pilot.md#signing-and-validation).
-Before building a desktop runtime or package, supply the two trusted public
-keys and a locked marketplace export visible to the builder. Keep the same
-receipt for compilation and assembly. This preinstall procedure currently
-targets Linux ARM64. For local GUI development on that target,
-`pnpm dev:achbit-gui:web` can build the four plugins with temporary development
-keys in an unconfigured environment. Keep this setup separate from distribution.
+Daily builds (`make build`, `bash ./build.sh`, Debug and the development Host)
+build independent plugins with temporary signing keys when no distribution
+inputs are configured. Linux ARM64 includes PDF Reader, arXiv, Documents and
+GitHub. Other local targets omit GitHub with a build notice because its
+sandbox requires Linux ARM64. Explicitly requiring it on an unsupported Host
+fails. Local keys authenticate only that build's plugins. Use an isolated
+profile when testing to keep user-installed versions and preferences separate.
+
+For a [signed desktop distribution](plugins/pdf-reader-pilot.md#signing-and-validation),
+supply both trusted public keys and a locked marketplace export visible to
+the builder. The Host and final package must use the same receipt. Signed
+desktop preinstalls for distribution currently require Linux ARM64. An
+incomplete or invalid configuration fails the build. A regular `package`
+stage never creates temporary signing inputs.
 
 Inside the container:
 

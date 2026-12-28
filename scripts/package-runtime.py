@@ -292,8 +292,9 @@ def assemble(args, windows_identity=None):
     # collide with the GUI on case-insensitive host-mounted directories.
     metadata = {'version': version, 'platform': args.platform, 'sourceCommit': os.environ.get('ACHBIT_BUILD_COMMIT', 'unknown'), 'builtAt': os.environ['ACHBIT_BUILD_TIME'], 'buildKind': 'debug' if debug else 'normal', 'debugControl': debug}
     metadata.update(native_plugins.metadata())
-    if args.platform.startswith('linux-'):
-        metadata.update(install_preloads(resources, args.platform, binaries / 'achbit-kernel'))
+    if args.platform.startswith('linux-') or os.environ.get('ACHBIT_DEV_PREINSTALL') == '1':
+        metadata.update(install_preloads(resources, 'windows-x64' if windows else args.platform,
+                                         binaries / ('achbit-kernel' + suffix)))
     (resources / 'BUILDINFO.json').write_text(json.dumps(metadata, indent=2) + '\n')
     if macos:
         macos_tui_resources(root, resources)
@@ -489,7 +490,7 @@ def main():
     elif args.action == 'linux-cli':
         linux_cli(args.root, args.native, args.output, args.machine)
     elif args.action == 'assemble':
-        if args.platform != 'linux-arm64' and native_plugins.bundled():
+        if args.platform != 'linux-arm64' and native_plugins.bundled() and os.environ.get('ACHBIT_DEV_PREINSTALL') != '1':
             parser.error('Signed desktop preinstalls currently require linux-arm64')
         if args.platform == 'win64' and not args.workspace_git:
             parser.error('Windows runtime assembly requires --workspace-git and its corresponding source.')

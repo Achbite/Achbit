@@ -18,7 +18,10 @@ ROOT = Path(__file__).resolve().parent.parent
 BRIDGE = ROOT / '.build-cache' / 'macos-build-bridge'
 WORKER = BRIDGE / 'worker.json'
 PACKAGER = ROOT / 'scripts' / 'package-macos.sh'
-READER_FLAGS = ('ACHBIT_BUNDLED_PDF', 'ACHBIT_BUNDLED_ARXIV')
+READER_FLAGS = ('ACHBIT_BUNDLED_PDF', 'ACHBIT_BUNDLED_ARXIV', 'ACHBIT_BUNDLED_DOCUMENTS', 'ACHBIT_BUNDLED_GITHUB')
+PUBLIC_KEYS = ('ACHBIT_MARKET_PUBLIC_KEY', 'ACHBIT_NATIVE_PUBLIC_KEY', 'ACHBIT_PDF_PUBLIC_KEY')
+PREINSTALL = ('ACHBIT_PREINSTALL_DIR', 'ACHBIT_PREINSTALL_SHA256', 'ACHBIT_DEV_PREINSTALL',
+              'ACHBIT_PREINSTALL_ALLOW_LOOPBACK')
 
 
 def write_json(path, value):
@@ -45,11 +48,19 @@ def request_host(operation, shared=None, output=None, timeout=3600):
     if not WORKER.exists():
         raise RuntimeError('Mac host bridge is not running; prepare it with make shell on the host.')
     worker = json.loads(WORKER.read_text())
+    if operation in ('runtime', 'package'):
+        if any(os.environ.get(name) for name in PREINSTALL):
+            raise ValueError('The Mac bridge cannot use a Linux desktop export or preinstall override')
+        if any(os.environ.get(name, '1') not in ('0', '1') for name in READER_FLAGS):
+            raise ValueError('Native plugin selection must be 0 or 1')
     directory = Path(tempfile.mkdtemp(prefix='request-', dir=BRIDGE))
     request = {'workerId': worker['workerId'], 'operation': operation,
                'buildKind': os.environ.get('ACHBIT_BUILD_KIND', 'normal')}
     if operation in ('runtime', 'package'):
         request['omitReaders'] = [name for name in READER_FLAGS if os.environ.get(name) == '0']
+        request['bundledPlugins'] = os.environ.get('ACHBIT_BUNDLED_PLUGINS', '')
+        request['pluginKeys'] = {name: os.environ[name] for name in PUBLIC_KEYS if name in os.environ}
+        request['requireReaders'] = [name for name in READER_FLAGS if os.environ.get(name) == '1']
     if 'ACHBIT_BUILD_VERSION' in os.environ:
         request['buildVersion'] = os.environ['ACHBIT_BUILD_VERSION']
     # Forward the public identity selector explicitly; credentials stay in the host keychain.
@@ -223,9 +234,17 @@ def serve_requests(container_id):
                         environment = os.environ.copy()
                         environment['ACHBIT_BUILD_KIND'] = request.get('buildKind', 'normal')
                         # Use the requesting build's selection, never a stale worker default.
+                        for name in (*PREINSTALL, *PUBLIC_KEYS):
+                            environment.pop(name, None)
+                        environment['ACHBIT_BUNDLED_PLUGINS'] = request.get('bundledPlugins', '')
+                        for name in PUBLIC_KEYS:
+                            if name in request.get('pluginKeys', {}):
+                                environment[name] = request['pluginKeys'][name]
                         for name in READER_FLAGS:
                             if name in request.get('omitReaders', []):
                                 environment[name] = '0'
+                            elif name in request.get('requireReaders', []):
+                                environment[name] = '1'
                             else:
                                 environment.pop(name, None)
                         if request.get('buildVersion'):

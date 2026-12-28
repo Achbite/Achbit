@@ -12,8 +12,10 @@ WINDOWS_TARGET=x86_64-pc-windows-gnu
 PNPM_STORE_DIR="${PNPM_STORE_DIR:-${PNPM_HOME:-$HOME/.local/share/pnpm}/store}"
 ACHBIT_WINDOWS_NODE_BIN="${ACHBIT_WINDOWS_NODE_BIN:-/opt/achbit-node-win64/node.exe}"
 stage=""
+inputs=""
 cleanup() {
   [ -z "$stage" ] || rm -rf -- "$stage"
+  [ -z "$inputs" ] || rm -rf -- "$inputs"
   [ -z "${ACHBIT_BUILD_PID_FILE:-}" ] || rm -f -- "$ACHBIT_BUILD_PID_FILE"
 }
 trap cleanup EXIT
@@ -173,6 +175,13 @@ case "${1:-}" in
       # MXC uses File::try_lock. Keep the default compiler for other targets.
       kernel_toolchain=(+1.93.0)
       cargo_features+=(--features achbit-kernel-daemon/windows-mxc)
+    fi
+    if [ "$1" = --runtime ] || [ "${ACHBIT_BUILD_KIND:-normal}" = debug ]; then
+      inputs="$(mktemp -d /tmp/achbit-native.XXXXXXXX)"
+      achbit_development_preinstall "${platform_dir/win64/windows-x64}" "$inputs" cargo "$native"
+    elif [[ -n "${ACHBIT_DEV_PREINSTALL:-}" ]]; then
+      printf 'Local plugin inputs cannot supply a distribution.\n' >&2
+      exit 1
     fi
     achbit_build_host cargo "${kernel_toolchain[@]}" build --release "${target_args[@]}" "${cargo_features[@]}" "${host_packages[@]}" -p achbit-tui
     if [ "$platform" = windows ]; then
