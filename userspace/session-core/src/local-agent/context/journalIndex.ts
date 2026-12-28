@@ -224,6 +224,8 @@ export interface JournalReplay extends Omit<JournalInput, 'workspaceBindings' | 
   pendingProcessUpdates: Map<string, ContextMessageContribution>;
   deliveredProcessResults: Set<string>;
   completionResults: Map<string, ContextMessageContribution>;
+  /** Logical search IDs in a single Provider turn share its visible pages and their scopes. */
+  searchPagesByCall?: Map<string, Map<string, string>>;
   flushProcessUpdates(): void;
   flushRunEvidence(): void;
   resultHandles(callId: string): ProviderToolCodec['workspaceHandleById'];
