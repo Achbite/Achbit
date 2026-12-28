@@ -31,7 +31,15 @@ pub(crate) struct FirstPartyPromptContribution {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReaderStorage {
+    pub(crate) rate_field: String,
+    pub(crate) cache_field: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct FirstPartyToolDescriptor {
+    pub(crate) reader_storage: Option<ReaderStorage>,
     pub(crate) remote_name: String,
     pub(crate) canonical_name: String,
     pub(crate) description: String,
@@ -105,6 +113,15 @@ fn decode_manifest(encoded: &str) -> Result<FirstPartyPluginDescriptor, String> 
             || tool.canonical_name.is_empty()
             || tool.description.trim().is_empty()
             || !tool.input_schema.is_object()
+            || tool.reader_storage.as_ref().is_some_and(|storage| {
+                tool.effect != FirstPartyToolEffect::NetworkRead
+                    || storage.rate_field.is_empty()
+                    || storage.cache_field.as_ref().is_some_and(|key| {
+                        key.is_empty()
+                            || key == &storage.rate_field
+                            || tool.input_schema["properties"]["refresh"]["type"] != "boolean"
+                    })
+            })
             || !remote_names.insert(tool.remote_name.clone())
             || !canonical_names.insert(tool.canonical_name.clone())
             || !contribution_refs.insert(tool.tool_contribution_ref.clone())

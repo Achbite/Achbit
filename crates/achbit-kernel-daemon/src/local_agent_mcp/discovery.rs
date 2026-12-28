@@ -114,6 +114,10 @@ pub(super) fn append_tools(
             effect_scope: contract.effect_scope,
             binding_requirement: contract.binding_requirement,
             instance: Arc::clone(instance),
+            reader: super::reader_resources::Reader::from_contract(
+                &server.contract,
+                &definition.name,
+            ),
         };
         if tools
             .insert(

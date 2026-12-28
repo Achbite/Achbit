@@ -588,6 +588,12 @@ impl LocalAgentRuntime {
             )
         }
         .map_err(|error| RunPreparationError::new(error.code, error.message))?;
+        mcp.bind_reader_resources(
+            &self.reader_resources,
+            &request.session_id,
+            &environment["executionTarget"],
+            permissions.network_mode(),
+        );
         // Selected clients now own their bindings. Do not pin every other
         // installed reader through a copy of the discovery catalog.
         plugin_selection.mcp_sources.clear();
