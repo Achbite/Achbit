@@ -63,7 +63,13 @@ fn previous_preinstall(
         return Err("Previous preinstall receipt changed".into());
     }
     let receipt: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    if receipt["schemaVersion"] != 1 || receipt["target"] != info["platform"] {
+    // Windows packages use the distribution name, native manifests use the Host target.
+    let target = match info["platform"].as_str() {
+        Some("win64") => "windows-x64",
+        Some(platform) if !platform.is_empty() => platform,
+        _ => return Err("Invalid previous preinstall receipt".into()),
+    };
+    if receipt["schemaVersion"] != 1 || receipt["target"] != target {
         return Err("Invalid previous preinstall receipt".into());
     }
     for uri in rows {
@@ -167,6 +173,59 @@ pub(crate) fn run(arguments: &[String]) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_package_alias_preserves_preinstall_identity_checks() {
+        use sha2::{Digest, Sha256};
+
+        let old =
+            std::env::temp_dir().join(format!("achbit-preflight-{:x}", getrandom::u64().unwrap()));
+        fs::create_dir(&old).unwrap();
+        let dirs = UserDirectories::isolated(&old.join("user"));
+        let plugin = NativePlugin::ALL[0];
+        fs::create_dir(old.join("preinstalled")).unwrap();
+        let receipt = old.join("preinstalled/preinstall.json");
+        let write_package = |platform: &str, target: &str, item_target: &str| {
+            let bytes = serde_json::to_vec(&json!({
+                "schemaVersion": 1, "target": target,
+                "plugins": {(plugin.slug()): {"target": item_target, "version": "1.2.3"}}
+            }))
+            .unwrap();
+            fs::write(&receipt, &bytes).unwrap();
+            fs::write(
+                old.join("BUILDINFO.json"),
+                json!({
+                    "version": "0.8.13", "platform": platform, "bundledNativePlugins": [plugin.uri()],
+                    "preinstallSha256": format!("{:x}", Sha256::digest(&bytes))
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+        let inspect = || inventory(&dirs, &old);
+        for platform in ["win64", "windows-x64"] {
+            write_package(platform, "windows-x64", "windows-x64");
+            let report = inspect().unwrap();
+            assert_eq!(report["previousPackage"], "independentPreinstall");
+            assert_eq!(report["plugins"][0]["previousBundledVersion"], "1.2.3");
+            assert_eq!(report["automaticDownloads"], false);
+        }
+        write_package("win64", "linux-x64", "linux-x64");
+        assert_eq!(
+            inspect().unwrap_err(),
+            "Invalid previous preinstall receipt"
+        );
+        write_package("win64", "windows-x64", "linux-x64");
+        assert_eq!(inspect().unwrap_err(), "Missing previous plugin identity");
+        fs::write(receipt, b"altered").unwrap();
+        assert_eq!(
+            inspect().unwrap_err(),
+            "Previous preinstall receipt changed"
+        );
+        assert!(!old.join("user").exists());
+        fs::remove_dir_all(old).unwrap();
+    }
+
     #[test]
     fn absent_input_never_creates_a_new_root_or_claims_known_history() {
         let missing =
