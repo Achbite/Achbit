@@ -197,6 +197,10 @@ mod tests {
             for term in c.queries.iter().chain(c.operations.values().flatten()) {
                 assert_eq!(Capability::for_query(term).unwrap().native(), Some(plugin));
             }
+            for variant in &c.qualified_queries {
+                assert!(!variant.required.is_empty());
+                assert_eq!(Capability::for_query(&variant.query).unwrap().uri, c.uri);
+            }
             if plugin == NativePlugin::Documents {
                 let documents = super::super::documents_source(&[]).unwrap().unwrap();
                 let super::super::PluginCatalogEntry::Loaded(source) = documents else {
@@ -210,10 +214,6 @@ mod tests {
             let descriptor = contracts.iter().find(|d| d.uri == plugin.uri()).unwrap();
             assert_eq!(c.capabilities, descriptor.capability_refs);
             assert!(c.operations.keys().all(|id| c.capabilities.contains(id)));
-            for variant in &c.qualified_queries {
-                assert!(!variant.required.is_empty());
-                assert_eq!(Capability::for_query(&variant.query).unwrap().uri, c.uri);
-            }
             assert_eq!(
                 c.media(),
                 descriptor

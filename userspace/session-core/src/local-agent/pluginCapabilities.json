@@ -53,6 +53,11 @@
     "storage": "plugins/managed-documents",
     "uri": "plugin://documents@builtin",
     "queries": ["documents", "document", "document.render", "render document", "export document", "export pdf", "render pdf", "create pdf", "create document", "生成文档", "导出文档", "导出 pdf", "生成 pdf"],
+    "qualifiedQueries": [
+      {"query": "document.render", "required": ["document", "generation"], "optional": ["create", "write", "render", "markdown", "html", "pdf", "file"]},
+      {"query": "document.render", "required": ["document", "create"], "optional": ["write", "render", "markdown", "html", "pdf", "file"]},
+      {"query": "document.render", "required": ["文档生成"], "optional": ["创建", "渲染", "markdown", "html", "pdf", "文件", "创建文件", "生成文件"]}
+    ],
     "capabilities": ["host:documents"]
   },
   {

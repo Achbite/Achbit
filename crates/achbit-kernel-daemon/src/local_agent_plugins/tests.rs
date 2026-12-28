@@ -195,6 +195,42 @@ fn scoped_lookup_matches_operations_and_ranks_exact_ids_before_paging() {
 }
 
 #[test]
+fn document_generation_search_requires_declared_terms_before_offering_setup() {
+    let uri = NativePlugin::Documents.uri();
+    let disabled = json!({"plugins.disabled":json!([uri]).to_string()});
+    for query in [
+        "document generation create markdown file",
+        "Markdown document create write",
+        "文档生成 Markdown 创建文件",
+        "HTML document generation",
+    ] {
+        let found = search_plugins(&json!({}), &[], query, 20, 0, false).unwrap();
+        assert_eq!(found["plugins"][0]["uri"], uri, "{query}");
+        assert!(found.get("details").is_none());
+
+        let hidden = search_plugins(&disabled, &[], query, 20, 0, false).unwrap();
+        assert_eq!(hidden["total"], 0);
+        assert_eq!(hidden["details"]["setup"]["uri"], uri, "{query}");
+        assert_eq!(hidden["details"]["setup"]["action"], "enable");
+        for (offset, child) in [(0, true), (1, false)] {
+            let page = search_plugins(&disabled, &[], query, 20, offset, child).unwrap();
+            assert!(page.get("details").is_none(), "{query}");
+        }
+    }
+    for query in [
+        "document file",
+        "create markdown file",
+        "document generation audio",
+        "document generation read pdf",
+        "document generation generation",
+        "文档生成 Markdown 删除文件",
+    ] {
+        let page = search_plugins(&disabled, &[], query, 20, 0, false).unwrap();
+        assert!(page.get("details").is_none(), "{query}");
+    }
+}
+
+#[test]
 fn computer_discovery_describes_when_to_select_it_and_retains_capability_keywords() {
     let found = search_plugins(
         &json!({}),
