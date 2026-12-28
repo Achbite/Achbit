@@ -51,6 +51,10 @@ class Boundaries(release.Workflow):
         self.published = None
         self.uploaded = {}
 
+    def verify_desktop_inputs(self):
+        # These fixtures have no real signed binaries or Docker compiler.
+        self.calls.append(['fixture', 'verify_desktop_inputs'])
+
     def minimal(self, arch):
         name = f'Achbit-CLI-{version.project_version(self.root)}-linux-{arch}-minimal.tar.xz'
         artifact = write(self.output, 'bin/' + name, 'headless ' + arch)
@@ -82,8 +86,8 @@ class Boundaries(release.Workflow):
                     raise release.WorkflowError('fixture test failure', 23)
                 return 'fixture test command completed'
             if args[:1] == ['env']:
-                clean = ['env']
-                for key in release.native_plugins.KEY_NAMES:
+                clean = ['env', '-u', 'ACHBIT_DEV_PREINSTALL', '-u', 'ACHBIT_PREINSTALL_ALLOW_LOOPBACK']
+                for key in (*release.native_plugins.KEY_NAMES, 'ACHBIT_PREINSTALL_DIR', 'ACHBIT_PREINSTALL_SHA256'):
                     if key not in os.environ:
                         clean += ['-u', key]
                 if args[:len(clean)] != clean:
@@ -485,7 +489,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertNotIn('ACHBIT_NATIVE_PRIVATE_KEY', command)
             self.assertNotIn('ACHBIT_PILOT_MARKET_URL', command)
             self.assertNotIn(settings['ACHBIT_NATIVE_PUBLIC_KEY'], ' '.join(command))
-            self.assertIn('env -u ACHBIT_PDF_PUBLIC_KEY bash ./build.sh', ' '.join(command))
+            self.assertIn('env -u ACHBIT_DEV_PREINSTALL -u ACHBIT_PREINSTALL_ALLOW_LOOPBACK -u ACHBIT_PDF_PUBLIC_KEY -u ACHBIT_PREINSTALL_DIR -u ACHBIT_PREINSTALL_SHA256 bash ./build.sh', ' '.join(command))
         for stage in (builds[0], builds[2]):
             self.assertIn('ACHBIT_BUNDLED_DOCUMENTS', stage)
         for slug in ('PDF', 'ARXIV', 'DOCUMENTS', 'GITHUB'):
@@ -501,6 +505,31 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(flow.receipt['pluginBuild']['bundledNativePlugins'], [])
         self.assertEqual(flow.receipt['pluginBuild']['pluginKeyFingerprints']['publisher'],
                          hashlib.sha256(b'p' * 32).hexdigest())
+
+    def test_release_preflights_desktop_before_git_or_publication(self):
+        flow = self.workflow('release')
+        flow.machine = 'aarch64'
+        flow.verify_desktop_inputs = release.Workflow.verify_desktop_inputs.__get__(flow)
+        with patch.dict(os.environ, PATH=os.environ['PATH'], clear=True):
+            with self.assertRaisesRegex(release.WorkflowError, 'both plugin public keys'):
+                flow.preflight()
+            os.environ['ACHBIT_MARKET_PUBLIC_KEY'] = base64.b64encode(b'm' * 32).decode()
+            os.environ['ACHBIT_NATIVE_PUBLIC_KEY'] = base64.b64encode(b'p' * 32).decode()
+            with self.assertRaisesRegex(release.WorkflowError, 'locked desktop export'):
+                flow.preflight()
+            os.environ['ACHBIT_PREINSTALL_DIR'] = str(self.root)
+            with patch.object(flow, 'container_run', return_value='1' * 64) as runner:
+                flow.verify_desktop_inputs()
+                self.assertEqual(flow.receipt['desktopPreinstallSha256'], '1' * 64)
+                self.assertIn('--digest', runner.call_args.args)
+                os.environ['ACHBIT_PREINSTALL_SHA256'] = '2' * 64
+                with self.assertRaisesRegex(release.WorkflowError, 'approved snapshot'):
+                    flow.verify_desktop_inputs()
+            flow.machine = 'x86_64'
+            with self.assertRaisesRegex(release.WorkflowError, 'linux-arm64'):
+                flow.preflight()
+        self.assertEqual(git(self.root, 'rev-parse', 'HEAD'), self.initial)
+        self.assertFalse(any(cmd[:2] in (['gh','pr'], ['git','commit']) for cmd in flow.calls))
 
     def test_bad_plugin_pins_rejected_at_preflight(self):
         market = base64.b64encode(b'm' * 32).decode()
@@ -539,6 +568,14 @@ class ReleaseTests(unittest.TestCase):
             'plugin://pdf@first-party', 'plugin://arxiv@first-party', 'plugin://documents@builtin'])
         self.assertEqual(flow.receipt['pluginBuild']['pluginKeyFingerprints']['publisher'],
                          hashlib.sha256(b'p' * 32).hexdigest())
+
+    def test_never_release_development_or_loopback_preinstalls(self):
+        flow = self.workflow('release')
+        for flag in ('ACHBIT_DEV_PREINSTALL', 'ACHBIT_PREINSTALL_ALLOW_LOOPBACK'):
+            with self.subTest(flag=flag), patch.dict(os.environ, {flag: '1'}):
+                with self.assertRaisesRegex(release.WorkflowError, 'Development and loopback'):
+                    flow.preflight()
+        self.assertFalse(any(command[:2] == ['docker', 'exec'] for command in flow.calls))
 
     def test_invalid_switches_rejected_even_when_core_profile_would_mask_them(self):
         flow = self.workflow()

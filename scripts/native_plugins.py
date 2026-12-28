@@ -71,37 +71,22 @@ def fingerprints():
 def metadata(*, public=False):
     selected = bundled()
     pins = fingerprints()
+    if public and (os.environ.get('ACHBIT_DEV_PREINSTALL') or os.environ.get('ACHBIT_PREINSTALL_ALLOW_LOOPBACK')):
+        raise ValueError('Development and loopback inputs cannot be released')
     if public and selected.keys() != contracts().keys() and not pins:
         raise ValueError('A public build omitting any native plugin needs both trusted plugin public keys')
     return {'bundledNativePlugins': [row['uri'] for row in selected.values()],
             'bundledSkills': not core_only(), 'pluginKeyFingerprints': pins}
 
 
-def cargo_command(command):
-    """Omit only the provider target. Kernel still depends on the contract library."""
-    selected = bundled()
-    if len(selected) == len(contracts()):
-        return command
-    if selected:
-        command.append('--no-default-features')
-        for slug in selected:
-            command += ['--features', 'achbit-first-party-tools/bundled-' + slug]
-    elif '--workspace' in command:
-        command += ['--exclude', 'achbit-first-party-tools']
-    else:
-        index = command.index('achbit-first-party-tools')
-        if command[index - 1] != '-p':
-            raise ValueError('Expected an explicit first-party package selection')
-        del command[index - 1:index + 1]
-    return command
-
-
 if __name__ == '__main__':
     try:
         fingerprints()
-        args = cargo_command(sys.argv[1:])
-        if core_only():
-            os.environ.update({flag(slug): '0' for slug in contracts()})
-        os.execvp(args[0], args)
+        # Bundle flags govern discovery, never Cargo feature selection.
+        selected = bundled()
+        os.environ.update({flag(slug): '1' if slug in selected else '0' for slug in contracts()})
+        if not selected:
+            os.environ.pop('ACHBIT_PREINSTALL_SHA256', None)
+        os.execvp(sys.argv[1], sys.argv[1:])
     except (ValueError, OSError, KeyError) as exc:
         sys.exit(str(exc))

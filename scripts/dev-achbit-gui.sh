@@ -5,7 +5,7 @@ cd "$ROOT_DIR"
 source "$ROOT_DIR/scripts/build-readers.sh"
 [ -f /.dockerenv ] || { printf 'Run native development in the project Docker container.\n' >&2; exit 1; }
 bash build.sh --stage ui
-achbit_build_host cargo build -p achbit-first-party-tools -p achbit-kernel-daemon -p achbit-host-web
+bash scripts/build-dev-host.sh -p achbit-host-web
 NATIVE="$(cd "${CARGO_TARGET_DIR:-$ROOT_DIR/target}/debug" && pwd -P)"
 export ACHBIT_KERNEL_DAEMON_BIN="$NATIVE/achbit-kernel-daemon"
 export ACHBIT_HOST_WEB_BIN="$NATIVE/achbit-host-web"
@@ -19,6 +19,7 @@ if [ -z "${ACHBIT_RUNTIME_DIR:-}" ]; then
     stage="$(mktemp -d "$NATIVE/.achbit-guides.XXXXXX")"
     trap 'rm -rf -- "$stage"' EXIT
     python3 -I -S -B scripts/package-runtime.py guides "$ROOT_DIR" "$stage"
+    achbit_stage_development_plugins "$NATIVE" "$stage"
     python3 -I -S -B scripts/package-runtime.py publish "$stage" "$ACHBIT_RUNTIME_DIR"
   )
 fi

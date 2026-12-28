@@ -116,17 +116,20 @@ def shared(root, destination, dependency_list):
 
 HOST_PROGRAMS = {
     'achbit-kernel-daemon': 'achbit-kernel',
-    'achbit-first-party-provider': 'achbit-first-party-provider',
     'achbit-host-web': 'achbit-host-web',
     'achbit-cli': 'achbit-cli',
 }
 
 
-def host_programs():
-    programs = HOST_PROGRAMS.copy()
+def install_preloads(resources, target, kernel):
+    """Verify the immutable input again at the assembly boundary."""
     if not native_plugins.bundled():
-        del programs['achbit-first-party-provider']
-    return programs
+        return {}
+    import preinstall
+    receipt = preinstall.install(resources / 'preinstalled', target)
+    if receipt.encode('ascii') not in kernel.read_bytes():
+        raise ValueError('Desktop Host was compiled for a different preinstall')
+    return {'preinstallSha256': receipt}
 
 
 CLI_GLIBC = (2, 28)
@@ -154,12 +157,11 @@ def linux_cli(root, native, output, machine):
         copy_session_runtime(root, stage)
         metadata = dict(native_plugins.metadata(), version=version, platform=f'linux-{arch}',
                         sourceCommit=os.environ.get('ACHBIT_BUILD_COMMIT', 'unknown'))
-        (stage / 'BUILDINFO.json').write_text(json.dumps(metadata, indent=2) + '\n')
         for entry in ('session-core/dist/sessionServiceBridge.js', 'node_modules/@achbit/protocol/dist/index.js'):
             if not (stage / entry).is_file():
                 raise ValueError(f'Missing shared runtime entry: {entry}')
         binaries = []
-        for source, target in host_programs().items():
+        for source, target in HOST_PROGRAMS.items():
             binary = stage / ('achbit-cli.bin' if target == 'achbit-cli' else target)
             binaries.append(binary.name)
             if machine == os.uname().machine:
@@ -168,6 +170,9 @@ def linux_cli(root, native, output, machine):
                 subprocess.run(['zig', 'objcopy', '-O', 'elf', '--strip-all', native / source, binary], check=True)
             binary.chmod(0o755)
             check_cli_elf(binary, machine)
+        metadata.update(install_preloads(stage, f'linux-{arch}', stage / 'achbit-kernel'))
+        (stage / 'BUILDINFO.json').write_text(json.dumps(metadata, indent=2) + '\n')
+        binaries.extend(f'preinstalled/{slug}/{row["entry"]}' for slug, row in native_plugins.bundled().items())
         glibc = '.'.join(map(str, CLI_GLIBC))
         for suffix, target in [('sh', 'achbit-cli'), ('md', 'README.md')]:
             template = (root / f'scripts/installers/linux-cli.{suffix}').read_text(encoding='utf-8')
@@ -225,7 +230,7 @@ def assemble(args, windows_identity=None):
     binaries.mkdir(parents=True, exist_ok=True)
     shutil.copytree(args.shared, resources, dirs_exist_ok=True)
     suffix = '.exe' if windows else ''
-    names = {**host_programs(), 'achbit-tui': 'achbit-tui', 'Achbit': 'Achbit'}
+    names = {**HOST_PROGRAMS, 'achbit-tui': 'achbit-tui', 'Achbit': 'Achbit'}
     if windows:
         # macOS ships the executor as a separately signed App; Windows uses a sibling program.
         names['Achbit-Computer-Use'] = WINDOWS_COMPUTER_USE.removesuffix('.exe')
@@ -287,6 +292,8 @@ def assemble(args, windows_identity=None):
     # collide with the GUI on case-insensitive host-mounted directories.
     metadata = {'version': version, 'platform': args.platform, 'sourceCommit': os.environ.get('ACHBIT_BUILD_COMMIT', 'unknown'), 'builtAt': os.environ['ACHBIT_BUILD_TIME'], 'buildKind': 'debug' if debug else 'normal', 'debugControl': debug}
     metadata.update(native_plugins.metadata())
+    if args.platform.startswith('linux-'):
+        metadata.update(install_preloads(resources, args.platform, binaries / 'achbit-kernel'))
     (resources / 'BUILDINFO.json').write_text(json.dumps(metadata, indent=2) + '\n')
     if macos:
         macos_tui_resources(root, resources)
@@ -336,7 +343,9 @@ PROGRAM_ENTRIES = {
     'achbit', 'achbit-cli', 'achbit-tui', 'achbit.cmd', 'achbit-cli.cmd', 'achbit-tui.cmd',
     'Achbit.app', 'Achbit', 'Achbit.exe', 'Achbit-CLI.command', 'Achbit-TUI.command', 'libexec',
     'achbit-cli.bat', 'achbit-tui.bat',
-    'achbit-kernel', 'achbit-kernel.exe', 'achbit-first-party-provider', 'achbit-first-party-provider.exe',
+    'achbit-kernel', 'achbit-kernel.exe', 'preinstalled',
+    # Owned legacy filenames are removed on upgrade, never copied or launched.
+    'achbit-first-party-provider', 'achbit-first-party-provider.exe',
     'achbit-host-web', 'achbit-host-web.exe', 'achbit-cli.exe', 'achbit-tui.exe',
     'node', 'node_modules', 'session-core', 'web', 'web-achbit-gui', 'bwrap', 'WebView2Loader.dll',
     'package-files.json', 'BUILDINFO.json', 'build-info.json', 'build-info.txt', 'README.md', 'README.txt', 'LICENSE', 'licenses', 'THIRD-PARTY.json', 'docs',
@@ -480,6 +489,8 @@ def main():
     elif args.action == 'linux-cli':
         linux_cli(args.root, args.native, args.output, args.machine)
     elif args.action == 'assemble':
+        if args.platform != 'linux-arm64' and native_plugins.bundled():
+            parser.error('Signed desktop preinstalls currently require linux-arm64')
         if args.platform == 'win64' and not args.workspace_git:
             parser.error('Windows runtime assembly requires --workspace-git and its corresponding source.')
         identity = windows_signing.build_identity(args.require_windows_signing) if args.platform == 'win64' else None

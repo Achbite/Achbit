@@ -303,6 +303,36 @@ class Workflow:
         self.git('diff', '--check')
         return self.git('rev-parse', 'HEAD')
 
+    def verify_desktop_inputs(self):
+        # Fail before modifying git. The compiler and final assembler will
+        # independently recompute this digest from the same non-secret inputs.
+        require(bool(native_plugins.fingerprints()), 'Signed distributions require both plugin public keys')
+        if not native_plugins.core_only() and not native_plugins.bundled():
+            return
+        require(self.data['release']['platforms'] == ['linux'] and self.linux_arm,
+                'Signed desktop preinstalls currently require linux-arm64')
+        directory = os.environ.get('ACHBIT_PREINSTALL_DIR')
+        require(directory, 'Set ACHBIT_PREINSTALL_DIR to a locked desktop export')
+        path = Path(directory).resolve()
+        require(path.is_relative_to(self.root) and path.is_dir(),
+                'The desktop export must be visible in the mounted worktree')
+        env = {'ACHBIT_PREINSTALL_DIR': self.container_path(path), 'ACHBIT_BUNDLED_PLUGINS': ''}
+        for slug in native_plugins.contracts():
+            name = native_plugins.flag(slug)
+            env[name] = '1' if native_plugins.core_only() else os.environ.get(name, '1')
+        command = ['env', '-u', 'ACHBIT_DEV_PREINSTALL', '-u', 'ACHBIT_PREINSTALL_ALLOW_LOOPBACK']
+        for name in native_plugins.KEY_NAMES:
+            if name in os.environ:
+                env[name] = None
+            else:
+                command.extend(['-u', name])
+        digest = self.container_run(*command, 'python3', '-I', '-S', 'scripts/preinstall.py',
+                                    '--digest', environment=env).strip()
+        require(re.fullmatch('[0-9a-f]{64}', digest) and
+                digest == os.environ.get('ACHBIT_PREINSTALL_SHA256', digest),
+                'Desktop preinstall differs from the approved snapshot')
+        self.receipt['desktopPreinstallSha256'] = digest
+
     def preflight(self):
         self.receipt['initial_head'] = self.check_source()
         try:
@@ -329,6 +359,8 @@ class Workflow:
             require(machine in ('aarch64', 'x86_64'), f'Unsupported Linux architecture: {machine}')
             self.linux_arm = machine == 'aarch64'
             self.container_run('bash', 'scripts/build-platforms.sh', '--check-linux-cli')
+        if self.data['mode'] == 'release':
+            self.verify_desktop_inputs()
         if self.data['mode'] == 'local':
             return
         self.git('check-ref-format', '--branch', self.data['base'])
@@ -406,12 +438,17 @@ class Workflow:
         if 'package-windows' in stages and 'ACHBIT_WINDOWS_TIMESTAMP_URL' in os.environ:
             # Docker inherits the value by name, keeping the service URL out of release logs.
             environment['ACHBIT_WINDOWS_TIMESTAMP_URL'] = None
+        if 'desktopPreinstallSha256' in self.receipt and 'package-linux' in stages:
+            environment['ACHBIT_PREINSTALL_DIR'] = self.container_path(Path(os.environ['ACHBIT_PREINSTALL_DIR']).resolve())
         runtime = os.environ.get('ACHBIT_APPIMAGE_RUNTIME')
         if runtime:
             environment['ACHBIT_APPIMAGE_RUNTIME'] = self.container_path(Path(runtime).resolve())
         # Do not inherit stale trust pins from a reusable build container.
-        command = ['env']
-        for name in native_plugins.KEY_NAMES:
+        if 'ACHBIT_PREINSTALL_DIR' in environment:
+            environment['ACHBIT_PREINSTALL_SHA256'] = self.receipt['desktopPreinstallSha256']
+        command = ['env', '-u', 'ACHBIT_DEV_PREINSTALL',
+                   '-u', 'ACHBIT_PREINSTALL_ALLOW_LOOPBACK']
+        for name in (*native_plugins.KEY_NAMES, 'ACHBIT_PREINSTALL_DIR', 'ACHBIT_PREINSTALL_SHA256'):
             if name not in environment:
                 command += ['-u', name]
         command += ['bash', './build.sh']

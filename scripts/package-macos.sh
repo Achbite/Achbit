@@ -66,7 +66,7 @@ if [ "${ACHBIT_BUILD_KIND:-normal}" = debug ]; then
   "$stop_test"
   "$CARGO" test --release -p achbit-host-connection --lib computer_use::macos_image::tests
 fi
-achbit_build_host "$CARGO" "${cargo_args[@]}" -p achbit-kernel-daemon -p achbit-first-party-tools -p achbit-host-web -p achbit-cli -p achbit-tui -p achbit-computer-use
+achbit_build_host "$CARGO" "${cargo_args[@]}" -p achbit-kernel-daemon -p achbit-host-web -p achbit-cli -p achbit-tui -p achbit-computer-use
 "$CARGO" "${gui_args[@]}" --manifest-path "$ROOT_DIR/shells/achbit-gui/src-tauri/Cargo.toml"
 STAGE="$(mktemp -d "$(dirname "$SHARED")/macos-arm64.XXXXXX")"
 trap 'rm -rf -- "$STAGE"' EXIT

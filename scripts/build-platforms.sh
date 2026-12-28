@@ -46,7 +46,7 @@ configure_cache() {
     export SCCACHE_DIR="${SCCACHE_DIR:-$CARGO_TARGET_DIR/.sccache}"
   fi
 }
-host_packages=(-p achbit-kernel-daemon -p achbit-first-party-tools -p achbit-host-web -p achbit-cli)
+host_packages=(-p achbit-kernel-daemon -p achbit-host-web -p achbit-cli)
 case "${1:-}" in
   --check-linux-cli|--linux-cli)
     sdk="$(realpath -m -- "$CARGO_TARGET_DIR/linux-cli-sdk")"
@@ -67,6 +67,9 @@ case "${1:-}" in
       fi
     done
     if [ "$1" = --check-linux-cli ]; then exit 0; fi
+    # A standalone SSH/CLI archive never inherits a desktop preinstall.
+    export ACHBIT_BUNDLED_PLUGINS=none
+    unset ACHBIT_PREINSTALL_DIR ACHBIT_PREINSTALL_SHA256 ACHBIT_DEV_PREINSTALL
     if [ "${3:-}" != --reuse-shared ]; then
       pnpm --store-dir "$PNPM_STORE_DIR" install --frozen-lockfile
       pnpm build:userspace-shared
@@ -124,7 +127,7 @@ case "${1:-}" in
         printf '==[build][code][DONE]== seconds=%s native=%s/release\n' "$((SECONDS - started))" "$CARGO_TARGET_DIR"
         ;;
       native-gui) cargo build --release --manifest-path "$GUI_MANIFEST" ;;
-      daemon) achbit_build_host cargo build --release -p achbit-kernel-daemon -p achbit-first-party-tools ;;
+      daemon) achbit_build_host cargo build --release -p achbit-kernel-daemon ;;
       cli) cargo build --release -p achbit-cli ;;
       tui) cargo build --release -p achbit-tui ;;
       *) printf 'Unknown native stage: %s\n' "$2" >&2; exit 2 ;;
