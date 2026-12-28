@@ -395,10 +395,60 @@ export function providerFilesystemReferences(
   });
 }
 
-export class UndeclaredReadField extends LoopFailure {
-  constructor(readonly field: string) {
-    super('tool_input_invalid', `Undeclared read field: ${field}.`);
+export class InvalidToolField extends LoopFailure {
+  constructor(readonly field: string | undefined, message: string, readonly rule = 'additionalProperties') {
+    super('tool_input_invalid', message);
   }
+}
+
+function dynamicSchema(schema: JsonObject): boolean {
+  return ['patternProperties', '$ref', '$dynamicRef', '$recursiveRef', 'allOf', 'anyOf', 'oneOf', 'if', 'then', 'else']
+    .some(keyword => Object.hasOwn(schema, keyword));
+}
+
+/** Only a flat, closed declaration gives an exhaustive list of top-level keys. */
+export function closedToolFields(schema: JsonObject): { allowed: string[]; required: string[] } | undefined {
+  const properties = schema.properties;
+  if (schema.type !== 'object' || schema.additionalProperties !== false || !isRecord(properties)) return;
+  if (dynamicSchema(schema)) return;
+  const required = schema.required === undefined ? [] : schema.required;
+  if (!Array.isArray(required) || !required.every(key => typeof key === 'string' && Object.hasOwn(properties, key))) return;
+  return { allowed: Object.keys(properties), required };
+}
+
+function checkPluginFields(codec: ProviderToolCodec, canonicalName: string, input: JsonObject): void {
+  const tool = codec.receiptTools.find(item => item.canonicalName === canonicalName);
+  if (tool?.origin !== 'extension') return;
+  // A forged workspace identity must still take the workspace rejection path.
+  if (codec.workspaceToolNames.has(canonicalName) && 'workspaceId' in input) return;
+  const schema = codec.definitions.find(definition => definition.name === tool.wireName)?.inputSchema;
+  const properties = schema?.properties;
+  if (!schema || !isRecord(properties)) return;
+  const fields = closedToolFields(schema);
+  if (!fields) return;
+  const unknown = Object.keys(input).find(key => !Object.hasOwn(properties, key));
+  if (unknown === undefined) {
+    for (const [key, value] of Object.entries(input)) {
+      if (typeof value !== 'number') continue;
+      const spec = properties[key];
+      if (!isRecord(spec) || (spec.type !== 'integer' && spec.type !== 'number') || dynamicSchema(spec)) continue;
+      const minimum = typeof spec.minimum === 'number' ? spec.minimum : undefined;
+      const maximum = typeof spec.maximum === 'number' ? spec.maximum : undefined;
+      const rule = minimum !== undefined && value < minimum ? 'minimum'
+        : maximum !== undefined && value > maximum ? 'maximum' : undefined;
+      if (!rule) continue;
+      const range = JSON.stringify({ minimum, maximum });
+      const field = key.length <= 128 ? key : undefined;
+      const label = field === undefined ? 'a numeric field' : JSON.stringify(field);
+      throw new InvalidToolField(field, `Use the declared range for ${tool.wireName} ${label}: ${range}.`, rule);
+    }
+    return;
+  }
+  const guidance = `Allowed fields: ${JSON.stringify(fields.allowed)}. Required: ${JSON.stringify(fields.required)}.`;
+  const field = unknown.length <= 128 ? unknown : undefined;
+  const label = field === undefined ? 'with a long name' : JSON.stringify(field);
+  throw new InvalidToolField(field, `Undeclared field ${label} for ${tool.wireName}. `
+    + (guidance.length <= 1024 ? guidance : 'Use the fields declared in this tool’s current input schema.'));
 }
 
 export function decodeProviderToolInput(
@@ -412,9 +462,9 @@ export function decodeProviderToolInput(
     if (schema?.additionalProperties === false && isRecord(schema.properties)) {
       const fields = schema.properties;
       const unknown = Object.keys(input).find(key => key !== 'workspaceId' && !Object.hasOwn(fields, key));
-      if (unknown !== undefined) throw new UndeclaredReadField(unknown);
+      if (unknown !== undefined) throw new InvalidToolField(unknown, `Undeclared read field: ${unknown}.`);
     }
-  }
+  } else checkPluginFields(codec, canonicalName, input);
   const decoded = (codec.sharedCoreTools || codec.codingTools) && canonicalName === 'fs.read'
     ? decodeCodingRead(structuredClone(input), codec.sharedCoreTools) : structuredClone(input);
   if (canonicalName === 'session.read' && codec.sessionReadScope?.historyThroughSequence !== undefined
