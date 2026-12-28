@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod model_defaults_tests;
 mod response_style;
 pub(crate) use response_style::response_style;
 
@@ -445,28 +447,43 @@ pub(crate) fn save_conversation_defaults(
             .map_err(|cause| format!("subagent_profile_unavailable: {cause}"))?;
         }
     }
-    let model_changed = previous_profiles != &profiles;
-    let settings_changed = gui.user_settings != settings;
     state.local_agent.publish_runtime_settings(&patch, || {
-        if model_changed {
-            atomic_write_json(&gui.paths.llm_profiles_path, &profiles)?;
-        }
-        if settings_changed {
-            if let Err(error) = atomic_write_json(&gui.paths.settings_path, &settings) {
-                if model_changed {
-                    atomic_write_json(&gui.paths.llm_profiles_path, previous_profiles).map_err(
-                        |rollback| format!("{error}; model defaults rollback failed: {rollback}"),
-                    )?;
-                }
-                return Err(error);
-            }
-        }
-        Ok(())
+        persist_conversation_defaults(&gui, previous_profiles, &profiles, &settings)
     })?;
     gui.llm_profiles = crate::llm_profiles::LlmProfileStore::Ready(profiles);
     gui.user_settings = settings;
     gui.settings_changes.send_replace(());
     Ok(())
+}
+
+fn persist_conversation_defaults(
+    gui: &GuiState,
+    previous_profiles: &Value,
+    profiles: &Value,
+    settings: &Value,
+) -> Result<(), String> {
+    credential_vault::install_pending_profile(&gui.paths)?;
+    let model_changed = previous_profiles != profiles;
+    if model_changed {
+        atomic_write_json(&gui.paths.llm_profiles_path, profiles)?;
+    }
+    if gui.user_settings != *settings {
+        if let Err(error) = atomic_write_json(&gui.paths.settings_path, settings) {
+            if model_changed {
+                atomic_write_json(&gui.paths.llm_profiles_path, previous_profiles).map_err(
+                    |rollback| format!("{error}; model defaults rollback failed: {rollback}"),
+                )?;
+            }
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+fn select_default_profile(gui: &mut GuiState, id: &str) -> Result<(), String> {
+    credential_vault::install_pending_profile(&gui.paths)?;
+    gui.llm_profiles
+        .select_default(&gui.paths.llm_profiles_path, id)
 }
 
 pub(crate) async fn llm_profiles_get(State(state): State<HostState>) -> Json<ApiResponse> {
@@ -494,10 +511,9 @@ pub(crate) async fn llm_profiles_patch(
         }) {
             return Err("Unknown model update field.".into());
         }
-        let path = gui.paths.llm_profiles_path.clone();
         if object.len() == 1 && object.contains_key("defaultProfileId") {
-            gui.llm_profiles.select_default(
-                &path,
+            select_default_profile(
+                &mut gui,
                 body["defaultProfileId"].as_str().ok_or("Select a model.")?,
             )?;
         } else {

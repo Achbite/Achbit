@@ -339,15 +339,29 @@ fn remove_file(path: &Path) -> Result<(), String> {
     }
 }
 
-fn install_files(paths: &HostPaths, index: &mut Index) -> Result<(), String> {
-    let legacy = &paths.llm_secrets_path;
+/// Profile-only writers hold the GUI lock. Clear any committed redo before
+/// accepting another default, without touching the credential backends.
+pub(crate) fn install_pending_profile(paths: &HostPaths) -> Result<(), String> {
+    if let Some(mut index) = load(&paths.llm_secrets_path)? {
+        install_profile(paths, &mut index)?;
+    }
+    Ok(())
+}
+
+fn install_profile(paths: &HostPaths, index: &mut Index) -> Result<(), String> {
     if let Some(profiles) = &index.profiles_to_install {
         persist(&paths.llm_profiles_path, profiles)?;
         index.profiles_to_install = None;
         // Further profile-only edits must never be overwritten by cleanup replay.
-        persist(&index_path(legacy), index)?;
+        persist(&index_path(&paths.llm_secrets_path), index)?;
     }
+    Ok(())
+}
+
+fn install_files(paths: &HostPaths, index: &mut Index) -> Result<(), String> {
+    install_profile(paths, index)?;
     if index.remove_legacy {
+        let legacy = &paths.llm_secrets_path;
         remove_file(&legacy.with_extension("json.tmp"))?;
         remove_file(legacy)?;
         index.remove_legacy = false;

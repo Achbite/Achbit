@@ -1,0 +1,130 @@
+use super::*;
+use std::fs;
+
+fn pending_install(root: &FsPath) -> GuiState {
+    let mut gui = GuiState::open_at(root).unwrap();
+    let mut profiles = crate::llm_profiles::fixture_profiles();
+    let mut second = profiles["profiles"][0].clone();
+    second["id"] = json!("model:second");
+    second["model"] = json!("second");
+    profiles["profiles"].as_array_mut().unwrap().push(second);
+    profiles["connections"][0]["credentialRef"] = json!("local-secret:first");
+    model_connections::store(
+        &mut gui,
+        profiles.clone(),
+        Some([("first".into(), Some("first".into()))].into()),
+    )
+    .unwrap();
+
+    // Only profile delivery fails. The committed index owns the replacement key.
+    let path = &gui.paths.llm_profiles_path;
+    fs::rename(path, path.with_extension("saved")).unwrap();
+    fs::create_dir(path).unwrap();
+    profiles["connections"][0]["credentialRef"] = json!("local-secret:second");
+    model_connections::store(
+        &mut gui,
+        profiles.clone(),
+        Some(
+            [
+                ("first".into(), None),
+                ("second".into(), Some("second".into())),
+            ]
+            .into(),
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(gui.llm_profiles.usable().unwrap(), &profiles);
+    gui
+}
+
+fn unblock(gui: &GuiState) {
+    let path = &gui.paths.llm_profiles_path;
+    fs::remove_dir(path).unwrap();
+    fs::rename(path.with_extension("saved"), path).unwrap();
+}
+
+fn assert_reopened(root: &FsPath, expected: &Value) {
+    let gui = GuiState::open_at(root).unwrap();
+    let connection = model_connections::connection(&gui, "connection:fixture").unwrap();
+    assert_eq!(
+        model_connections::read_secret(&gui, &connection)
+            .unwrap()
+            .as_deref(),
+        Some("second")
+    );
+    assert_eq!(gui.llm_profiles.usable().unwrap(), expected);
+}
+
+#[test]
+fn selection_survives_replay_of_a_committed_key() {
+    let root = tempfile::tempdir().unwrap();
+    let mut gui = pending_install(root.path());
+    unblock(&gui);
+    select_default_profile(&mut gui, "model:second").unwrap();
+    let expected = gui.llm_profiles.usable().unwrap().clone();
+    assert_eq!(expected["defaultProfileId"], "model:second");
+    drop(gui);
+    assert_reopened(root.path(), &expected);
+}
+
+#[test]
+fn conversation_effort_survives_replay_of_a_committed_key() {
+    let root = tempfile::tempdir().unwrap();
+    let gui = pending_install(root.path());
+    unblock(&gui);
+    let previous = gui.llm_profiles.usable().unwrap();
+    let mut expected = previous.clone();
+    expected["profiles"][0]["reasoningEffort"] = json!("high");
+    persist_conversation_defaults(&gui, previous, &expected, &gui.user_settings).unwrap();
+    drop(gui);
+    assert_reopened(root.path(), &expected);
+}
+
+#[test]
+fn unchanged_defaults_cannot_acknowledge_a_blocked_install() {
+    let root = tempfile::tempdir().unwrap();
+    let mut gui = pending_install(root.path());
+    assert!(select_default_profile(&mut gui, "model:fixture").is_err());
+    let previous = gui.llm_profiles.usable().unwrap();
+    assert!(persist_conversation_defaults(&gui, previous, previous, &gui.user_settings).is_err());
+}
+
+#[test]
+fn failed_second_file_restores_the_committed_profile() {
+    let root = tempfile::tempdir().unwrap();
+    let mut gui = pending_install(root.path());
+    unblock(&gui);
+    let previous = gui.llm_profiles.usable().unwrap().clone();
+    let mut next = previous.clone();
+    next["defaultProfileId"] = json!("model:second");
+    gui.paths.settings_path = root.path().join("blocked-settings");
+    fs::create_dir(&gui.paths.settings_path).unwrap();
+    let settings = json!({"agent.subagents.enabled":true});
+    persist_conversation_defaults(&gui, &previous, &next, &settings).unwrap_err();
+    assert_eq!(
+        read_optional_json_file(&gui.paths.llm_profiles_path)
+            .unwrap()
+            .as_ref(),
+        Some(&previous)
+    );
+    drop(gui);
+    assert_reopened(root.path(), &previous);
+}
+
+#[test]
+fn selection_still_repairs_an_invalid_default() {
+    let root = tempfile::tempdir().unwrap();
+    let path = HostPaths::at(root.path()).llm_profiles_path;
+    let mut profiles = crate::llm_profiles::fixture_profiles();
+    profiles["defaultProfileId"] = json!("missing");
+    atomic_write_json(&path, &profiles).unwrap();
+    let mut gui = GuiState::open_at(root.path()).unwrap();
+    assert!(gui.llm_profiles.usable().is_err());
+    select_default_profile(&mut gui, "model:fixture").unwrap();
+    profiles["defaultProfileId"] = json!("model:fixture");
+    assert_eq!(
+        read_optional_json_file(&path).unwrap().as_ref(),
+        Some(&profiles)
+    );
+    assert_eq!(gui.llm_profiles.usable().unwrap(), &profiles);
+}
