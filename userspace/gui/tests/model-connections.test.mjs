@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Children, createElement } from 'react';
+import { Children, createElement, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { loadGuiModule, loadGuiModules, findReactElement, installGuiFetch } from './gui-projection-contract.mjs';
 
@@ -94,6 +94,33 @@ test('a connection form submits the original settings separately from the draft'
     connection: { ...original, name: '草稿 Draft' },
     expectedConnection: { ...original, credentialRef: current.credentialRef },
   }]);
+});
+
+test('a refreshed catalog cannot transfer a draft to a replacement API key', async t => {
+  const { ConnectionDetail } = await loadGuiModule(t, '/src/components/settings-center/sections/LlmSection.tsx');
+  const writes = [];
+  installGuiFetch(t, (_url, init) => {
+    writes.push(JSON.parse(init.body));
+    return Response.json({ ok: false, error: 'connection_changed' });
+  });
+  for (const credentialKind of ['apiKey', 'oauth']) {
+    let form;
+    function Refresh() {
+      const [credentialRef, setRef] = useState('original');
+      const current = { id: 'demo', name: 'Local', adapterId: 'example', billingMode: 'metered',
+        credentialKind, credentialRef, authStatus: 'ready' };
+      const adapter = { id: 'example', billingModes: ['metered'], authMethods: [credentialKind], models: [] };
+      const panel = ConnectionDetail({ current, adapters: [adapter], profiles: [], mode: 'metered',
+        async onSaved() {}, onBack() {} });
+      if (credentialRef === 'original') setRef('replacement');
+      form = findReactElement(panel, node => node.type === 'form');
+      return null;
+    }
+    renderToStaticMarkup(createElement(Refresh));
+    form.props.onSubmit({ preventDefault() {} });
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.deepEqual(writes.map(write => write.expectedConnection.credentialRef), ['original', 'replacement']);
 });
 
 test('context budgets use a single number input and preserve saved, custom and preset values', async t => {

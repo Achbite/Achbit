@@ -116,17 +116,18 @@ export function ConnectionDetail({ current, adapters, profiles, defaultId, mode,
   const [saved, setSaved] = useState(false);
   useAutoDismiss(saved, () => setSaved(false));
   const models = profiles.filter(p => p.connectionId === draft.id);
-  // Keep original editable fields across refreshes. Sign-in owns the credential reference.
-  const [baseline, setBaseline] = useState(draft);
-  const expectedConnection = { ...baseline, credentialRef: current?.credentialRef };
+  // An API key belongs to the edited snapshot. OAuth sign-in refreshes its own reference.
+  const [baseline, setBaseline] = useState({ settings: draft, credentialRef: current?.credentialRef });
+  const expectedConnection = { ...baseline.settings,
+    credentialRef: draft.credentialKind === 'oauth' ? current?.credentialRef : baseline.credentialRef };
   const initialModelBaseline = useRef(initialModel);
-  const dirty = !!apiKey || !current && initialModel !== initialModelBaseline.current || JSON.stringify(draft) !== JSON.stringify(baseline);
+  const dirty = !!apiKey || !current && initialModel !== initialModelBaseline.current || JSON.stringify(draft) !== JSON.stringify(baseline.settings);
   useInterfaceReloadGuard(dirty, draft.name, busy);
   const resetDraft = (catalog: ConnectionsResult) => {
     const entry = catalog.connections.find(c => c.id === draft.id);
     if (!entry) return;
     const settings = connectionSettings(entry);
-    setBaseline(settings);
+    setBaseline({ settings, credentialRef: entry.credentialRef });
     setDraft(settings);
     setApiKey('');
   };

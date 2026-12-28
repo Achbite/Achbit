@@ -955,11 +955,8 @@ fn write_edit(
                     .as_str()
                     .filter(|key| !key.trim().is_empty())
                     .ok_or("API key cannot be empty.")?;
-                let key_id = if shared_secret(gui, &list, &item.id, &item.id) {
-                    new_runtime_ref("key")?
-                } else {
-                    item.id.clone()
-                };
+                // The opaque reference also pins edit snapshots and background task authorizations.
+                let key_id = new_runtime_ref("key")?;
                 changes.insert(key_id.clone(), Some(key.to_owned()));
                 item.credential_ref = Some(format!("local-secret:{key_id}"));
             }
@@ -1390,6 +1387,55 @@ mod tests {
             assert_eq!(preset["contextWindowTokens"], 512_000, "{id}");
             assert_eq!(preset["reasoningEffort"], "max", "{id}");
         }
+    }
+
+    #[test]
+    fn replacing_only_the_key_invalidates_old_writers_and_retires_the_old_secret() {
+        let root = tempfile::tempdir().unwrap();
+        let mut gui = GuiState::open_at(root.path()).unwrap();
+        let edit = |body| serde_json::from_value(body).unwrap();
+        let item = json!({"id":"a","name":"Local","adapterId":"custom","billingMode":"metered",
+            "baseUrl":"http://127.0.0.1:1/v1","credentialKind":"apiKey"});
+        apply_edit(&mut gui, edit(json!({"connection":item,"apiKey":"first"}))).unwrap();
+        let initial = connection(&gui, "a").unwrap();
+        apply_edit(
+            &mut gui,
+            edit(json!({"connection":item,"expectedConnection":initial,"apiKey":"second"})),
+        )
+        .unwrap();
+        for stale in [
+            json!({"connection":item,"expectedConnection":initial,"apiKey":"stale"}),
+            json!({"removeConnectionId":"a","expectedConnection":initial}),
+        ] {
+            assert_eq!(
+                apply_edit(&mut gui, edit(stale))
+                    .unwrap_err()
+                    .error
+                    .as_deref(),
+                Some("connection_changed")
+            );
+        }
+        let current = connection(&gui, "a").unwrap();
+        assert_ne!(initial.credential_ref, current.credential_ref);
+        assert_eq!(
+            read_secret(&gui, &current).unwrap().as_deref(),
+            Some("second")
+        );
+        assert_eq!(
+            credential_vault::keys(&gui.paths.llm_secrets_path)
+                .unwrap()
+                .len(),
+            1
+        );
+        apply_edit(
+            &mut gui,
+            edit(json!({"connection":item,"expectedConnection":current})),
+        )
+        .unwrap();
+        assert_eq!(
+            connection(&gui, "a").unwrap().credential_ref,
+            current.credential_ref
+        );
     }
 
     #[test]

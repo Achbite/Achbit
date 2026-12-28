@@ -424,3 +424,23 @@ fn earlier_notes_survive_timestamp_ties_forget_and_revocation() {
         .unwrap();
     assert!(note_page(&db, 0, cursor.as_ref()).unwrap().0.is_empty());
 }
+
+#[test]
+fn a_replacement_credential_invalidates_the_selected_background_route() {
+    let root = tempfile::tempdir().unwrap();
+    let mut gui = crate::GuiState::open_at(root.path()).unwrap();
+    let mut doc = crate::llm_profiles::fixture_profiles();
+    doc["connections"][0]["credentialRef"] = json!("local-secret:first");
+    crate::model_connections::store(
+        &mut gui,
+        doc,
+        Some([("first".into(), Some("fixture".into()))].into()),
+    )
+    .unwrap();
+    let mut profile = crate::resolve_llm_profile(&gui, Some("model:fixture")).unwrap();
+    let original = selection("model:fixture", &profile);
+    profile.connection.name = "New label".into();
+    assert!(original == selection("model:fixture", &profile));
+    profile.connection.credential_ref = Some("local-secret:second".into());
+    assert!(original != selection("model:fixture", &profile));
+}
