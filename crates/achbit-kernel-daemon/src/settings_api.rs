@@ -376,11 +376,14 @@ pub(crate) fn publish_settings(
                 .map_err(|error| ("write_settings_failed", error))
         })();
         match publish {
-            Err(failure) => (
-                gui.service_plugins.restore(stopped, &data, node),
-                Some(failure),
-                None,
-            ),
+            Err(failure) => {
+                refresh_disabled_plugins(&mut gui);
+                (
+                    gui.service_plugins.restore(stopped, &data, node),
+                    Some(failure),
+                    None,
+                )
+            }
             Ok(()) => {
                 gui.user_settings = next_settings.clone();
                 gui.settings_changes.send_replace(());
@@ -434,6 +437,18 @@ pub(crate) fn publish_settings(
         next_settings
     };
     ApiResponse::ok(data)
+}
+
+// Another writer may have committed a disable while this save was pending.
+// Keep discovery in sync with launch checks without publishing the failed patch.
+fn refresh_disabled_plugins(gui: &mut GuiState) {
+    let Ok(current) = crate::managed_plugins::preferences(&gui.paths.settings_path) else {
+        return;
+    };
+    if gui.user_settings["plugins.disabled"] != current["plugins.disabled"] {
+        gui.user_settings["plugins.disabled"] = current["plugins.disabled"].clone();
+        gui.settings_changes.send_replace(());
+    }
 }
 
 /// Publish the complete last-edited root preference from one committed Session projection.
@@ -506,9 +521,12 @@ pub(crate) fn save_conversation_defaults(
             .map_err(|cause| format!("subagent_profile_unavailable: {cause}"))?;
         }
     }
-    state.local_agent.publish_runtime_settings(&patch, || {
+    if let Err(error) = state.local_agent.publish_runtime_settings(&patch, || {
         persist_conversation_defaults(&gui, previous_profiles, &profiles, &previous_raw, &changes)
-    })?;
+    }) {
+        refresh_disabled_plugins(&mut gui);
+        return Err(error);
+    }
     gui.llm_profiles = crate::llm_profiles::LlmProfileStore::Ready(profiles);
     gui.user_settings = settings;
     gui.settings_changes.send_replace(());

@@ -183,3 +183,35 @@ fn model_only_save_leaves_legacy_preferences_untouched() {
     drop(gui);
     assert_reopened(root.path(), &next);
 }
+
+#[test]
+fn failed_save_refreshes_only_committed_plugin_disables() {
+    let root = tempfile::tempdir().unwrap();
+    let mut gui = GuiState::open_at(root.path()).unwrap();
+    let original = gui.user_settings.clone();
+    let mut notifications = gui.settings_changes.subscribe();
+    let mut external = json!({
+        "plugins.disabled":r#"["plugin://documents@builtin","plugin://arxiv@first-party"]"#,
+        "agent.subagents.maxConcurrent":99
+    });
+    let mut expected = original.clone();
+    expected["plugins.disabled"] = external["plugins.disabled"].clone();
+    atomic_write_json(&gui.paths.settings_path, &external).unwrap();
+    refresh_disabled_plugins(&mut gui);
+    assert_eq!(gui.user_settings, expected);
+    assert!(notifications.has_changed().unwrap());
+    notifications.borrow_and_update();
+
+    refresh_disabled_plugins(&mut gui);
+    assert!(!notifications.has_changed().unwrap());
+    external["plugins.disabled"] = json!("invalid");
+    atomic_write_json(&gui.paths.settings_path, &external).unwrap();
+    refresh_disabled_plugins(&mut gui);
+    assert_eq!(gui.user_settings, expected);
+    assert!(!notifications.has_changed().unwrap());
+
+    atomic_write_json(&gui.paths.settings_path, &json!({})).unwrap();
+    refresh_disabled_plugins(&mut gui);
+    assert_eq!(gui.user_settings, original);
+    assert!(notifications.has_changed().unwrap());
+}
