@@ -27,6 +27,7 @@ function messageContentForModel(
   workspaceBindings: readonly WorkspaceBindingDisplay[],
   guidance?: string,
   addresses?: FileAddresses, sequence?: number, runtime?: RunRuntimeSnapshot, tools?: readonly ContextCompositionTool[],
+  history?: JournalReplay,
 ): string {
   const sections = [payload.content];
   const media: string[] = [];
@@ -53,7 +54,7 @@ function messageContentForModel(
   }
   if (guidance) sections.push(guidance);
   if (runtime && tools) {
-    const hint = readerGuidance(payload.content, media, runtime, tools, Boolean(payload.filesystemReferences?.length));
+    const hint = readerGuidance(payload.content, media, runtime, tools, Boolean(payload.filesystemReferences?.length), history);
     if (hint) sections.push(hint);
   }
   return sections.join('\n\n');
@@ -109,7 +110,8 @@ export function appendConversationMessage(
             : undefined;
           const content = messageContentForModel(label ? { ...event.payload, content: label } : event.payload,
             messageBindings, resourceGuidance.get(contributionId), addresses, event.sequence,
-            run?.runId === replay.runId ? run.payload.runtimeSnapshot : undefined, replay.reader?.tools);
+            run?.runId === replay.runId ? run.payload.runtimeSnapshot : undefined, replay.reader?.tools,
+            changedBindings || replay.includeReviewEvidence ? undefined : replay);
           if (event.payload.branchOrigin?.question) {
             return 'User response to question: ' + event.payload.branchOrigin.question + '\n\n' + content;
           }

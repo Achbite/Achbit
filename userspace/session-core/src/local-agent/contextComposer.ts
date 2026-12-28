@@ -244,7 +244,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
       'Other plugins and independent file and network permissions still follow their own rules.',
       'Use a ready authorized alternative when available, such as a web tool for a public URL.',
       'Do not probe repeatedly, implement an ad hoc replacement or install dependencies as a workaround.',
-      'If blocked, state only what could not be verified and the actual reason. Do not attribute your strategy to the user.',
+      'If blocked, state only what could not be verified and the actual reason. User-supplied locations are known even if their contents remain unverified. Do not attribute your strategy to the user.',
     ].join(' ') },
   });
   if (reassessing && input.purpose === 'agent') instructions.push({

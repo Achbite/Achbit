@@ -3,6 +3,7 @@ import capabilities from './pluginCapabilities.json' with { type: 'json' };
 import { permissionPolicyConstraints, type AgentRecipe, type PluginUri } from '@achbit/protocol';
 import type { ContextCompositionTool, RunRuntimeSnapshot } from '@achbit/protocol';
 import { isRecord } from './controls/validation.js';
+import type { JournalReplay } from './context/journalIndex.js';
 
 // Only shipped capability metadata can propose link bindings. Marketplace text
 // cannot supply an origin or a regular expression.
@@ -51,16 +52,39 @@ function localSuffixes(text: string): Set<string> {
   return extensions;
 }
 
+/** A frozen result is evidence about the previous observation, never a fresh read or an access grant. */
+function visibleReader(replay: JournalReplay, tools: readonly ContextCompositionTool[]): string | undefined {
+  const last = replay.retained.findLast(({ message }) => message.role === 'user' || message.role === 'tool');
+  if (!last || last.message.toolOutcome !== 'completed' || !last.message.content
+    || last.contributionId !== `tool-result:${last.message.toolCallId}`) return;
+  const event = replay.events.findLast(item => item.sequence === last.sourceSequence);
+  if (event?.type !== 'tool.completed' || event.callId !== last.message.toolCallId) return;
+  const { record } = event.payload;
+  if (record.outcome !== 'completed' || record.preparedEffect.origin !== 'extension') return;
+  const reader = capabilities.find(c => c.reader?.operation === record.toolName);
+  if (!reader || !tools.some(t => t.origin === 'extension' && t.availability === 'callable'
+    && t.pluginUri === reader.uri && t.canonicalName === record.toolName)) return;
+  const source = replay.events.findLast(item => item.type === 'context.composed' && item.runId === event.runId
+    && item.payload.purpose === 'agent' && item.sequence < event.sequence
+    && item.payload.kernelCatalogSnapshotRef === record.kernelCatalogSnapshotRef);
+  return source?.type === 'context.composed' && source.payload.tools.some(t => t.origin === 'extension'
+    && t.pluginUri === reader.uri && t.canonicalName === record.toolName && t.availability === 'callable') ? reader.uri : undefined;
+}
+
 /** Attach a route to the originating input, so later tool views cannot rewrite it. */
 export function readerGuidance(text: string, media: readonly string[], runtime: RunRuntimeSnapshot,
-  tools: readonly ContextCompositionTool[], hasReferences = false): string {
+  tools: readonly ContextCompositionTool[], hasReferences = false, history?: JournalReplay): string {
   if (runtime.toolSelection?.plugins === false || !tools.length) return '';
   const composition = runtime.environment.agentComposition;
   if (isRecord(composition) && isRecord(composition.policyConstraints)
     && (composition.policyConstraints.allowExternalTools === false || composition.policyConstraints.allowHostExecution === false)) return '';
   const links = text.includes('://') ? matchLinks(text) : [];
   const suffixes = !hasReferences && text.includes('.') ? localSuffixes(text) : undefined;
-  if (!media.length && !links.length && !suffixes?.size) return '';
+  const previous = history && !hasReferences && !media.length ? visibleReader(history, tools) : undefined;
+  const reuse = 'For a follow-up, use visible reader evidence for the same source and version. Answer directly if covered. Read only missing ranges. Read afresh for a requested recheck, changed source or uncertain freshness. Never infer omitted content.';
+  if (!media.length && !links.length && !suffixes?.size) {
+    return previous && !text.includes('://') ? reuse : '';
+  }
   const available = tools.filter(t => t.availability === 'callable');
   const search = available.find(t => t.origin === 'coreBuiltin' && t.canonicalName === 'plugin.search');
   const activate = available.some(t => t.origin === 'sessionControl' && t.canonicalName === 'plugin.activate');
@@ -77,7 +101,8 @@ export function readerGuidance(text: string, media: readonly string[], runtime: 
     const task = mentioned ? `If reading an existing file in ${format} format` : `For ${format} reading`;
     const active = available.find(t => t.origin === 'extension' && t.pluginUri === uri && t.canonicalName === operation);
     if (active) {
-      notes.push(`${task}, use ${active.wireName} directly.`);
+      if (previous === uri) notes.push(reuse, `${task}, use ${active.wireName} only if more evidence is needed.`);
+      else notes.push(`${task}, use ${active.wireName} directly.`);
       continue;
     }
     const required = capability.operations && Object.entries(capability.operations).find(([, aliases]) => aliases.includes(query))?.[0];
@@ -93,7 +118,7 @@ export function readerGuidance(text: string, media: readonly string[], runtime: 
   }
   if (notes.length && suffixes?.size) notes.push('For output filenames only, skip reader lookup and reader setup.');
   if (notes.length) {
-    notes.push('Read content directly. Use one locator type and only relevant fields. Set both bounds to the same value for a single page in an inclusive range. Keep distant ranges separate. Copy continuation-only fields from results. Expand only for gaps. For whole documents follow continuations to completion.');
+    notes.push('For content questions with a supplied source, select the content view directly. Skip preliminary metadata and directory probes. Use one locator type and only relevant fields. Set both bounds to the same value for a single page in an inclusive range. Keep distant ranges separate. Copy continuation-only fields from results. Expand only for gaps. For whole documents follow continuations to completion.');
   }
   if (discover) {
     notes.push('For reading, make that lookup first, without parallel shell probes, file scans or creation guides. Use the reader with the supplied path or link.');

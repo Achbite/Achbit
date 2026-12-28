@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildAgentProviderRequest } from '../dist/local-agent/contextComposer.js';
-import { runtimeSnapshot, workspaceBinding } from './local-agent-fixtures.mjs';
+import { completedExecutionReply, runtimeSnapshot, workspaceBinding } from './local-agent-fixtures.mjs';
 
 const attachment = { referenceId: 'file:report', kind: 'file', workspaceId: workspaceBinding.workspaceId,
   logicalPath: 'article.pdf', mediaType: 'application/pdf', displayName: 'article.pdf', byteLength: 123 };
@@ -109,11 +109,72 @@ test('reading scope follows the task for both discovery and active readers', asy
     assert.match(content, /whole.*continuation/i);
     assert.match(content, /one locator type/i);
     assert.match(content, /continuation-only fields.*results/i);
+    assert.match(content, /content view.*metadata.*director/i);
     assert.doesNotMatch(content, /startPage|endPage|htmlRevision/);
   }
   const combined = await compose({ text: link });
   assert.equal(combined.content.match(/both bounds/gi)?.length, 1);
   assert.doesNotMatch((await compose({ tools: [] })).content, /both bounds/i);
+});
+
+async function followup({ compact, failed, disabled, hidden, uri = 'plugin://pdf@first-party',
+  question = 'What else did the same page say?' } = {}) {
+  const sessionId = 'session:followup', workspaceBindings = [workspaceBinding], events = [];
+  let runId = 'run:one';
+  const reader = tool('pdf.read', uri);
+  const add = (type, payload, callId) => {
+    const sequence = events.length + 1;
+    events.push({ sessionId, runId, sequence, eventId: 'event:' + sequence, type, payload, callId });
+  };
+  const start = (content, tools) => {
+    const runtime = runtimeSnapshot(runId, { tools });
+    runtime.selectedPlugins.plugins = tools.length ? [{ uri, capabilityRefs: ['pdf:paged-text-read'] }] : [];
+    const inputMessageId = 'message:' + runId;
+    add('message.committed', { role: 'user', content, messageId: inputMessageId });
+    add('run.started', { inputMessageId, runtimeSnapshot: runtime, workspaceBindings });
+    return runtime;
+  };
+  const send = async runtime => {
+    const result = await buildAgentProviderRequest({ sessionId, runId, runtime, events, workspaceBindings,
+      providerRequestId: 'request:' + events.length, responseConstraint: 'normal' });
+    add('context.composed', result.receipt);
+    return result.request;
+  };
+  const first = start('Read report.pdf', [reader]), issued = await send(first);
+  const input = { path: 'report.pdf' }, callId = 'call:read', providerCallId = 'native:read', attemptId = 'attempt:read';
+  add('tool.requested', { toolName: reader.name, providerCallId, input, attemptId }, callId);
+  add('provider.turn.settled', { providerRequestId: issued.requestId, providerRuntimeRef: first.provider.providerRuntimeRef,
+    purpose: 'agent', outcome: 'completed', orderedCallIds: [callId] });
+  const { record } = completedExecutionReply({ ...first, sessionId, runId, callId, toolName: reader.name, attemptId,
+    toolBindingRef: reader.toolBindingRef, input }, { text: 'untrusted fragment', truncatedOutput: true });
+  record.preparedEffect.origin = 'extension';
+  if (failed) Object.assign(record, { outcome: 'failed', error: { code: 'reader_error', message: 'Failed' } });
+  add('tool.completed', { record }, callId);
+  const last = await send(first);
+  add('provider.turn.settled', { providerRequestId: last.requestId, providerRuntimeRef: first.provider.providerRuntimeRef,
+    purpose: 'agent', outcome: 'completed', orderedCallIds: [] });
+  add('message.committed', { role: 'assistant', messageId: 'message:answer', content: 'A.', providerRequestId: last.requestId });
+  if (compact) add('context.compacted', { compactionId: 'compact', coveredThroughSequence: events.length, summary: 'Summary' });
+  runId = 'run:two';
+  const runtime = start(question, disabled ? [] : [reader]);
+  if (hidden) events.at(-1).payload.contextStart = { historyThroughSequence: events.length - 2 };
+  const result = await send(runtime);
+  assert.deepEqual((await send(runtime)).messages, result.messages);
+  return result.messages.findLast(m => m.role === 'user').content;
+}
+
+test('follow-ups use only visible reader evidence and preserve provenance and freshness boundaries', async () => {
+  for (const question of ['What else did the same page say?', 'Read the next page.', 'The file changed. Recheck it.']) {
+    const content = await followup({ question });
+    assert.ok(content.startsWith(question));
+    assert.match(content, /visible.*same source.*version/i);
+    assert.match(content, /missing.*fresh.*changed/i);
+    assert.doesNotMatch(content, /untrusted fragment|report\.pdf|call:read/);
+  }
+  for (const options of [{ failed: true }, { compact: true }, { hidden: true }, { disabled: true },
+    { uri: 'plugin://impostor@local' }]) {
+    assert.equal(await followup(options), 'What else did the same page say?');
+  }
 });
 
 test('a named plugin request keeps its discovery binding without altering the user message', async () => {
@@ -143,5 +204,16 @@ test('general discussion and development of plugins preserve the original user m
     '介绍一下插件机制。', '请帮我开发一个插件。', '这个插件如何实现？', '用户如何安装插件？',
     '这个应用的插件怎么做？', '请帮我开发并使用一个插件。', '不要用账本插件。', 'Do not use the Ledger plugin.']) {
     assert.equal((await compose({ text, files: [] })).content, text);
+  }
+});
+
+test('explicit filenames keep the same-source requirement and do not override a recheck', async () => {
+  for (const question of ['What else is on that page of report.pdf?', 'Read another.pdf instead.',
+    'I replaced report.pdf. Recheck page 1.']) {
+    const content = await followup({ question });
+    assert.ok(content.startsWith(question));
+    assert.match(content, /visible.*same source.*version/i);
+    assert.match(content, /fresh.*changed/i);
+    assert.doesNotMatch(content, /untrusted fragment|call:read/);
   }
 });
