@@ -9,9 +9,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -55,9 +57,25 @@ class Boundaries(release.Workflow):
         # These fixtures have no real signed binaries or Docker compiler.
         self.calls.append(['fixture', 'verify_desktop_inputs'])
 
+    def archive(self, name, platform, *, minimal=False):
+        artifact = self.output / 'bin' / name
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        plugins = [] if minimal else [p['uri'] for p in release.native_plugins.contracts().values()]
+        info = dict(platform=platform, version=version.project_version(self.root),
+                    bundledNativePlugins=plugins, bundledSkills=not minimal,
+                    pluginKeyFingerprints=release.native_plugins.fingerprints(),
+                    extraField='never copied to receipt')
+        if plugins:
+            info['preinstallSha256'] = 'a' * 64
+        metadata = write(self.output, 'BUILDINFO.json', json.dumps(info))
+        folder = name.removesuffix('.tar.xz') if minimal else platform
+        with tarfile.open(artifact, 'w:xz' if minimal else 'w:gz') as output:
+            output.add(metadata, arcname=folder + '/BUILDINFO.json')
+        return artifact
+
     def minimal(self, arch):
         name = f'Achbit-CLI-{version.project_version(self.root)}-linux-{arch}-minimal.tar.xz'
-        artifact = write(self.output, 'bin/' + name, 'headless ' + arch)
+        artifact = self.archive(name, 'linux-' + arch, minimal=True)
         digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
         write(self.output, 'bin/' + name + '.sha256', f'{digest}  {name}\n')
 
@@ -101,8 +119,9 @@ class Boundaries(release.Workflow):
                             self.minimal(arch)
                     suffix = 'arm64' if self.machine == 'aarch64' else 'x64'
                     current = version.project_version(self.root)
-                    for name in (f'Achbit-{current}-linux-{suffix}.tar.gz', f'Achbit-{current}-linux-{suffix}.AppImage'):
-                        write(self.output, 'bin/' + name, 'compiler fixture asset')
+                    if 'package-linux' in args:
+                        self.archive(f'Achbit-{current}-linux-{suffix}.tar.gz', 'linux-' + suffix)
+                        write(self.output, f'bin/Achbit-{current}-linux-{suffix}.AppImage', 'compiler fixture asset')
                 return 'fixture compiler completed'
             raise AssertionError(f'Unexpected container command: {args}')
         if command[:3] == ['python3', 'scripts/package-updates.py', 'sign']:
@@ -505,6 +524,85 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(flow.receipt['pluginBuild']['bundledNativePlugins'], [])
         self.assertEqual(flow.receipt['pluginBuild']['pluginKeyFingerprints']['publisher'],
                          hashlib.sha256(b'p' * 32).hexdigest())
+        receipt = self.receipt()
+        self.assertEqual(receipt['pluginBuild']['scope'], 'input')
+        packages = receipt['packagePlugins']
+        self.assertEqual(len(packages), 3)
+        desktop = packages['Achbit-0.1.1-linux-x64.tar.gz']
+        self.assertCountEqual(desktop['bundledNativePlugins'], [
+            'plugin://pdf@first-party', 'plugin://arxiv@first-party',
+            'plugin://documents@builtin', 'plugin://github@first-party'])
+        self.assertTrue(desktop['bundledSkills'])
+        self.assertEqual(desktop['preinstallSha256'], 'a' * 64)
+        self.assertEqual(desktop['pluginKeyFingerprints'], receipt['pluginBuild']['pluginKeyFingerprints'])
+        self.assertNotIn('never copied to receipt', json.dumps(receipt))
+        for arch in ('x64', 'arm64'):
+            cli = packages[f'Achbit-CLI-0.1.1-linux-{arch}-minimal.tar.xz']
+            self.assertEqual(cli['platform'], 'linux-' + arch)
+            self.assertEqual(cli['bundledNativePlugins'], [])
+            self.assertFalse(cli['bundledSkills'])
+            self.assertNotIn('preinstallSha256', cli)
+
+    def test_windows_receipt_reads_the_package_and_rejects_foreign_build_info(self):
+        flow = self.workflow('release')
+        flow.data['release']['platforms'] = ['windows']
+        flow.receipt['version'] = '0.1.1'
+        flow.receipt['pluginBuild'] = {'pluginKeyFingerprints': {}}
+        installer = write(self.output, 'bin/Achbit-0.1.1-win64-setup.exe', 'fixture')
+        archive = installer.with_name('Achbit-0.1.1-win64.zip')
+        info = dict(platform='win64', version='0.1.1', bundledNativePlugins=[],
+                    bundledSkills=True, pluginKeyFingerprints={})
+        for incorrect in (None, dict(info, platform='linux-x64'), dict(info, version='0.1.0'),
+                          dict(info, pluginKeyFingerprints={'publisher': 'a' * 64})):
+            with zipfile.ZipFile(archive, 'w') as output:
+                if incorrect:
+                    output.writestr('win64/BUILDINFO.json', json.dumps(incorrect))
+            with self.assertRaisesRegex(release.WorkflowError, 'BUILDINFO'):
+                flow.artifact_paths()
+        with zipfile.ZipFile(archive, 'w') as output:
+            output.writestr('win64/BUILDINFO.json', json.dumps(info))
+        flow.artifact_paths()
+        self.assertEqual(flow.receipt['packagePlugins'][archive.name]['platform'], 'win64')
+
+    def test_macos_metadata_comes_from_the_application_resources(self):
+        flow = self.workflow('release')
+        flow.receipt.update(version='0.1.1', pluginBuild={'pluginKeyFingerprints': {}})
+        archive = self.output / 'macos-arm64.tar.gz'
+        info = dict(platform='macos-arm64', version='0.1.1', bundledNativePlugins=[],
+                    bundledSkills=True, pluginKeyFingerprints={})
+        metadata = write(self.output, 'BUILDINFO.json', json.dumps(info))
+        with tarfile.open(archive, 'w:gz') as output:
+            output.add(metadata, arcname='macos-arm64/Achbit.app/Contents/Resources/BUILDINFO.json')
+        flow.record_package_plugins(archive, 'macos-arm64')
+        self.assertEqual(flow.receipt['packagePlugins'][archive.name]['platform'], 'macos-arm64')
+
+    def test_locked_preinstall_cannot_disappear_or_change_in_the_desktop_archive(self):
+        flow = self.workflow('release')
+        flow.receipt.update(version='0.1.1', pluginBuild={'pluginKeyFingerprints': {}},
+                            desktopPreinstallSha256='a' * 64)
+        archive = self.output / 'linux-arm64.tar.gz'
+        info = dict(platform='linux-arm64', version='0.1.1', bundledNativePlugins=[],
+                    bundledSkills=True, pluginKeyFingerprints={})
+        for invalid in (dict(info, bundledNativePlugins=['plugin://pdf@first-party'],
+                             preinstallSha256='b' * 64), info):
+            metadata = write(self.output, 'BUILDINFO.json', json.dumps(invalid))
+            with tarfile.open(archive, 'w:gz') as output:
+                output.add(metadata, arcname='linux-arm64/BUILDINFO.json')
+            with self.assertRaisesRegex(release.WorkflowError, 'BUILDINFO'):
+                flow.record_package_plugins(archive, 'linux-arm64')
+        self.assertNotIn('packagePlugins', flow.receipt)
+
+    def test_minimal_cli_cannot_inherit_desktop_skills(self):
+        flow = self.workflow('release')
+        flow.receipt.update(version='0.1.1', pluginBuild={'pluginKeyFingerprints': {}})
+        archive = self.output / 'linux-x64-minimal.tar.xz'
+        info = dict(platform='linux-x64', version='0.1.1', bundledNativePlugins=[],
+                    bundledSkills=True, pluginKeyFingerprints={})
+        metadata = write(self.output, 'BUILDINFO.json', json.dumps(info))
+        with tarfile.open(archive, 'w:xz') as output:
+            output.add(metadata, arcname='linux-x64-minimal/BUILDINFO.json')
+        with self.assertRaisesRegex(release.WorkflowError, 'minimal CLI'):
+            flow.record_package_plugins(archive, 'linux-x64', minimal=True)
 
     def test_release_preflights_desktop_before_git_or_publication(self):
         flow = self.workflow('release')
@@ -643,8 +741,12 @@ class ReleaseTests(unittest.TestCase):
         flow.machine = 'aarch64'
         flow.execute()
         self.assertEqual(set(json.loads(flow.uploaded['latest.json'])['platforms']), {'linux-aarch64'})
+        packages = self.receipt()['packagePlugins']
+        self.assertTrue(packages['Achbit-0.1.1-linux-arm64.tar.gz']['bundledNativePlugins'])
         for arch in ('x64', 'arm64'):
             name = f'Achbit-CLI-0.1.1-linux-{arch}-minimal.tar.xz'
+            self.assertEqual(packages[name]['bundledNativePlugins'], [])
+            self.assertFalse(packages[name]['bundledSkills'])
             self.assertIn(name, flow.uploaded)
             self.assertIn(name + '.sha256', flow.uploaded)
 

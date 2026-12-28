@@ -13,6 +13,8 @@ import shlex
 import signal
 import subprocess
 import sys
+import tarfile
+import zipfile
 
 import native_plugins
 from version import GUI_LOCK, plan as version_plan, project_version, valid_version
@@ -31,6 +33,29 @@ class WorkflowError(Exception):
 def require(condition, message):
     if not condition:
         raise WorkflowError(message)
+
+
+def archive_build_info(archive, folder):
+    """Read only the packager's metadata, without extracting the runtime."""
+    name = f'{folder}/BUILDINFO.json'
+    error = f'Invalid or missing {name} in {archive.name}'
+    limit = 64 * 1024
+    try:
+        if archive.suffix == '.zip':
+            with zipfile.ZipFile(archive) as bundle, bundle.open(name) as source:
+                data = source.read(limit + 1)
+        else:
+            with tarfile.open(archive, 'r|*') as bundle:
+                entry = next((item for item in bundle if item.name == name), None)
+                require(entry and entry.isfile(), error)
+                with bundle.extractfile(entry) as source:
+                    data = source.read(limit + 1)
+        require(len(data) <= limit, error)
+        info = json.loads(data)
+        require(isinstance(info, dict), error)
+        return info
+    except (KeyError, ValueError, OSError, EOFError, zipfile.BadZipFile, tarfile.TarError) as exc:
+        raise WorkflowError(f'{error}: {exc}') from exc
 
 
 def now():
@@ -336,7 +361,8 @@ class Workflow:
     def preflight(self):
         self.receipt['initial_head'] = self.check_source()
         try:
-            self.receipt['pluginBuild'] = native_plugins.metadata(public=self.data['mode'] == 'release')
+            plugin_settings = native_plugins.metadata(public=self.data['mode'] == 'release')
+            self.receipt['pluginBuild'] = dict(scope='input', **plugin_settings)
         except (KeyError, OSError, ValueError) as error:
             raise WorkflowError(f'Invalid native plugin build configuration: {error}') from error
         if self.data['mode'] == 'release' and native_plugins.core_only():
@@ -521,6 +547,33 @@ class Workflow:
                 require(self.git('ls-remote', '--heads', 'origin', f'refs/heads/{self.data["branch"]}').split()[0] == merge_sha,
                         'Source branch synchronization was not confirmed')
 
+    def record_package_plugins(self, archive, platform, *, minimal=False):
+        folder = archive.name.removesuffix('.tar.xz') if minimal else platform
+        if platform == 'macos-arm64':
+            folder += '/Achbit.app/Contents/Resources'
+        info = archive_build_info(archive, folder)
+        error = f'Inconsistent BUILDINFO.json in {archive.name}'
+        require(info.get('platform') == platform and info.get('version') == self.receipt['version'], error)
+        plugins, skills = info.get('bundledNativePlugins'), info.get('bundledSkills')
+        supported = {row['uri'] for row in native_plugins.contracts().values()}
+        require(isinstance(plugins, list) and all(isinstance(uri, str) and uri in supported for uri in plugins)
+                and len(set(plugins)) == len(plugins) and isinstance(skills, bool), error)
+        if minimal:
+            require(not plugins and not skills, f'{error}: minimal CLI must omit plugins and Skills')
+        require(info.get('pluginKeyFingerprints') == self.receipt['pluginBuild']['pluginKeyFingerprints'],
+                f'{error}: plugin public keys changed')
+        fields = ['platform', 'bundledNativePlugins', 'bundledSkills', 'pluginKeyFingerprints']
+        if not minimal and 'desktopPreinstallSha256' in self.receipt:
+            require(info.get('preinstallSha256') == self.receipt['desktopPreinstallSha256'],
+                    f'{error}: desktop preinstall differs from the approved snapshot')
+        if plugins:
+            digest = info.get('preinstallSha256')
+            require(isinstance(digest, str) and re.fullmatch('[0-9a-f]{64}', digest), error)
+            fields.append('preinstallSha256')
+        else:
+            require('preinstallSha256' not in info, error)
+        self.receipt.setdefault('packagePlugins', {})[archive.name] = {key: info[key] for key in fields}
+
     def artifact_paths(self):
         version = self.receipt['version']
         output = self.output / 'bin'
@@ -528,13 +581,16 @@ class Workflow:
         for platform in self.data['release']['platforms']:
             prefix = f'Achbit-{version}-'
             if platform == 'macos':
-                names = [prefix + 'macos-arm64.tar.gz', prefix + 'macos-arm64.pkg', prefix + 'macos-arm64.app.tar.gz']
+                package = 'macos-arm64'
+                names = [prefix + package + suffix for suffix in ('.tar.gz', '.pkg', '.app.tar.gz')]
                 target = 'darwin-aarch64'
             elif platform == 'windows':
-                names = [prefix + 'win64.zip', prefix + 'win64-setup.exe']
+                package = 'win64'
+                names = [prefix + package + suffix for suffix in ('.zip', '-setup.exe')]
                 target = 'windows-x86_64'
             else:
                 suffix, target = ('arm64', 'linux-aarch64') if self.linux_arm else ('x64', 'linux-x86_64')
+                package = 'linux-' + suffix
                 for arch in ('x64', 'arm64'):
                     archive = output / f'Achbit-CLI-{version}-linux-{arch}-minimal.tar.xz'
                     checksum = archive.with_suffix('.xz.sha256')
@@ -543,10 +599,12 @@ class Workflow:
                     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
                     require(checksum.read_text() == f'{digest}  {archive.name}\n',
                             f'Invalid Linux CLI checksum: {archive.name}')
+                    self.record_package_plugins(archive, 'linux-' + arch, minimal=True)
                     artifacts.extend([archive, checksum])
-                names = [prefix + f'linux-{suffix}.tar.gz', prefix + f'linux-{suffix}.AppImage']
+                names = [prefix + package + extension for extension in ('.tar.gz', '.AppImage')]
             selected = [output / name for name in names]
             require(all(p.is_file() and p.stat().st_size for p in selected), f'Missing or empty {platform} artifacts: {names}')
+            self.record_package_plugins(selected[0], package)
             artifacts += selected
             updates[target] = selected[-1]
         return artifacts, updates
