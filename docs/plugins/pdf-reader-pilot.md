@@ -239,9 +239,20 @@ must still be valid for installation.
   native removal or revocation. Restore or disable the reader before switching
   back to a legacy daemon. Do not run old and new daemons against a shared
   configuration at the same time.
-- For an application rollback, keep the previous program and a backup of
-  the full user root. If the registry format
-  is unknown, use a compatible Host. Do not delete the registry to recover.
+- For an application rollback, keep the previous program and a complete
+  pre-upgrade snapshot of the user root. Stop both Hosts and preserve a
+  separate copy of newer data. Restore in place, preserving the identity
+  of registered private work directories. Recreating a directory at the
+  same path can trigger `storage_private_root_changed`. The old snapshot
+  lacks later messages and plugin decisions. If the registry format is
+  unknown, use a compatible Host. Do not delete the registry to recover.
+- Before upgrading from 0.8.11, finish or stop pending requests. If a tool
+  was cancelled during shutdown but its run is still active, confirm the
+  affected session and run with `achbit-cli show --session <session-id>`. To stop that run, use
+  `achbit-cli cancel --session <session-id> <run-id>`. Check that it
+  settled before sending the next message. A cancelled or failed run can
+  return a nonzero status. A pending approval from a prior Host cannot
+  authorize an operation on the new Host.
 
 ## Signing and validation
 
