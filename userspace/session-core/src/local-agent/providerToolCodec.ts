@@ -11,6 +11,7 @@ import type {
   WorkspaceBindingDisplay,
 } from '@achbit/protocol';
 import { SESSION_CONTROL_PLAN_PUBLISH } from '@achbit/protocol';
+import capabilities from './pluginCapabilities.json' with { type: 'json' };
 import { absoluteFilePath, fileWorkspace, type FileAddresses } from './fileAddresses.js';
 import type { SessionReadScope } from './sessionReading.js';
 import { LoopFailure } from './loopFailure.js';
@@ -451,6 +452,14 @@ function checkPluginFields(codec: ProviderToolCodec, canonicalName: string, inpu
     + (guidance.length <= 1024 ? guidance : 'Use the fields declared in this tool’s current input schema.'));
 }
 
+function canInferFileWorkspace(codec: ProviderToolCodec, name: string): boolean {
+  if (['fs.read', 'fs.edit', 'fs.write', 'fs.delete'].includes(name)) return true;
+  const tool = codec.receiptTools.find(item => item.canonicalName === name);
+  return tool?.origin === 'extension' && tool.availability === 'callable'
+    && capabilities.some(item => item.uri === tool.pluginUri && item.effect === 'workspaceRead'
+      && item.reader?.operation === name && item.reader.fileExtensions?.length);
+}
+
 export function decodeProviderToolInput(
   codec: ProviderToolCodec,
   canonicalName: string,
@@ -473,7 +482,7 @@ export function decodeProviderToolInput(
   }
   if (codec.workspaceToolNames.has(canonicalName)) {
     if (codec.addresses && decoded.workspace === undefined && typeof decoded.path === 'string' && absoluteFilePath(decoded.path)
-      && ['fs.read', 'fs.edit', 'fs.write', 'fs.delete', 'pdf.read'].includes(canonicalName)) {
+      && canInferFileWorkspace(codec, canonicalName)) {
       const id = fileWorkspace(codec.addresses, decoded.path);
       if (id && codec.workspaceHandleById.has(id) && !('workspaceId' in decoded)) {
         return { ...decoded, workspaceId: id };

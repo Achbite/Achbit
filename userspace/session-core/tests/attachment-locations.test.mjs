@@ -49,6 +49,16 @@ test('verified and missing references are unambiguous and frozen with the origin
   const codec = { ...first.toolCodec, workspaceToolNames: new Set(['fs.read']) };
   assert.deepEqual(decodeProviderToolInput(codec, 'fs.read', {path:one.path}),
     {workspaceId:workspaceBinding.workspaceId,path:one.path});
+  // An unrelated extension can expose the same tool name and input shape.
+  const reader = pluginUri => ({ ...codec, workspaceToolNames: new Set(['pdf.read']),
+    workspaceIdByHandle: new Map([['primary', 'workspace:other']]),
+    receiptTools: [{ origin: 'extension', pluginUri, canonicalName: 'pdf.read', wireName: 'pdf_read', availability: 'callable' }] });
+  const trusted = reader('plugin://pdf@first-party');
+  const infer = (view, fields = {}) => decodeProviderToolInput(view, 'pdf.read', { path: one.path, ...fields }).workspaceId;
+  assert.equal(infer(trusted), workspaceBinding.workspaceId);
+  assert.equal(infer(reader('plugin://other@example')), 'workspace:other');
+  assert.equal(infer(trusted, { workspace: 'primary' }), 'workspace:other');
+  assert.throws(() => infer(trusted, { workspaceId: 'workspace:other' }), /canonical workspaceId/);
   append('context.composed', first.receipt);
   assert.equal(userText(await build('request:again')), userText(first));
   assert.deepEqual(lookups.map(q => [q.sessionId,q.runId,q.sequences]), [[sessionId,runId,[2]]]);
