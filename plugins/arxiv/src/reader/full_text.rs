@@ -272,12 +272,31 @@ fn excerpt(paper: &Paper, obj: &Map<String, Value>) -> ToolResult<Value> {
         }
     }
     if index == 0 && offset == 0 && key == "section" {
-        result["sections"] = json!(paper
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(i, b)| json!({"section":i+1,"title":b.label}))
-            .collect::<Vec<_>>());
+        // Navigation hints come from this rendering, including existing v2
+        // cache files. Never rewrite evidence or shift continuation offsets.
+        let mut remaining = if paper.html_revision == Some(HTML_REVISION) {
+            32
+        } else {
+            0
+        };
+        result["sections"] = Value::Array(
+            paper
+                .blocks
+                .iter()
+                .enumerate()
+                .map(|(i, b)| {
+                    let mut entry = json!({"section":i+1,"title":b.label});
+                    if remaining > 0 {
+                        let numbers = tables::caption_numbers(&b.text, remaining);
+                        if !numbers.is_empty() {
+                            remaining -= numbers.len();
+                            entry["tables"] = json!(numbers);
+                        }
+                    }
+                    entry
+                })
+                .collect(),
+        );
     }
     Ok(result)
 }
@@ -432,6 +451,7 @@ mod tests {
         .unwrap();
         let result = excerpt(&old, &Map::new()).unwrap();
         assert_eq!(result["text"], "old text | 28.1% |");
+        assert!(result["sections"][0].get("tables").is_none());
         assert_eq!(result["cacheWarning"]["refreshError"]["message"], "offline");
         let denied = load(PAPER_ID, Some(dir.path()), false, |_| {
             let mut error = ToolError::new("network_response_failed", "forbidden");

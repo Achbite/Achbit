@@ -1,8 +1,8 @@
 # Achbit arXiv
 
 Build from this directory using its own lockfile. Keep the shared Rust sources
-`http.rs`, `protocol.rs`, `parameters.rs`, `time.rs` and `pdf_pages.rs` in `../native-support/`. The executable does not load Achbit, the
-compatibility provider, Typst or the workspace PDF Reader at runtime.
+`http.rs`, `protocol.rs`, `parameters.rs`, `time.rs` and `pdf_pages.rs` in `../native-support/`. The executable includes its own PDF decoder and runs independently of the
+workspace PDF Reader.
 
 ```sh
 cargo test --locked
@@ -43,8 +43,14 @@ section at offset zero without `htmlRevision`. Older clients can still
 submit a bare offset. It cannot identify the previous rendering, so
 restart the section after an upgrade or cache refresh.
 
+The first HTML excerpt includes a `sections` directory. Its optional `tables`
+arrays give numeric hints for captions such as `Table 4:` immediately above
+or below a rendered grid. The directory includes up to 32 hints per paper.
+Select the entry's `section` to read the actual rows. Verify the caption and
+column headers in the returned text. Unnumbered tables, older renderings and
+other caption formats can lack hints. The directory leaves the original text
+and continuation offsets unchanged.
+
 For release packaging use `scripts/package-native.py --plugin arxiv` from
-the product root. The default compatibility provider includes this same
-source. Set `ACHBIT_BUNDLED_ARXIV=0` to omit this implementation. The build
-script maps each enabled plugin to its Cargo feature. Keeping arXiv requires
-the shared PDF decoder even when the PDF Reader is distributed separately.
+the product root. The marketplace and the desktop preinstall use the same
+signed plugin archive. Set `ACHBIT_BUNDLED_ARXIV=0` to omit the preinstall.

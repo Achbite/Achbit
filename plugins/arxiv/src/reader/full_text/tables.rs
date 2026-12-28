@@ -112,6 +112,57 @@ fn write_row<'a>(out: &mut String, cells: impl Iterator<Item = &'a str>) {
     out.push('\n');
 }
 
+/// Index only a numbered caption adjacent to a rendered grid. Ordinary
+/// references to tables elsewhere in the paper are not destinations.
+pub(super) fn caption_numbers(text: &str, limit: usize) -> Vec<u32> {
+    fn caption(line: &str) -> Option<u32> {
+        let (label, _) = line.strip_prefix("Table ")?.split_once(':')?;
+        if !label.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        label.parse::<u32>().ok().filter(|n| *n > 0)
+    }
+    let row = |line: &str| line.starts_with("| ") && line.ends_with(" |");
+    let divider = |line: &&str| {
+        line.starts_with("| --- |") && line.trim_matches('|').split('|').all(|s| s == " --- ")
+    };
+    let mut numbers = Vec::new();
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .peekable();
+    let mut before = None;
+    while let Some(line) = lines.next() {
+        if line.starts_with("```") {
+            lines.find(|line| line.starts_with("```"));
+            before = None;
+            continue;
+        }
+        if !row(line) || lines.next_if(divider).is_none() {
+            before = caption(line);
+            continue;
+        }
+        while lines.next_if(|s| row(s)).is_some() {}
+        // If this grid already has a caption, leave any following one
+        // available for the next grid.
+        let number = before.take().or_else(|| {
+            let n = caption(lines.peek()?)?;
+            lines.next();
+            Some(n)
+        });
+        if let Some(number) = number {
+            if !numbers.contains(&number) {
+                numbers.push(number);
+                if numbers.len() == limit {
+                    break;
+                }
+            }
+        }
+    }
+    numbers
+}
+
 // Bound both the logical grid and the amount of repeated text generated
 // across the whole article. Keep the physical rows if a span is ambiguous.
 fn layout<'a>(groups: &'a [Vec<Row>], budget: &mut usize) -> Option<Vec<Vec<Option<&'a str>>>> {
@@ -251,5 +302,25 @@ mod tests {
     fn rows_fully_covered_by_a_span_do_not_shift_later_values() {
         let text = convert("<tr><td rowspan='2'>Both</td></tr><tr></tr><tr><td>Next</td></tr>");
         assert_eq!(text.trim(), "| Both |\n| --- |\n| Both |\n| Next |");
+    }
+
+    #[test]
+    fn distinguish_captions_from_examples_and_malformed_tables() {
+        let grid = "| A | B |\n| --- | --- |\n| 1 | 2 |";
+        let text = format!(
+        "```md\n{grid}\nTable 1: example\n```\n| a | b |\n| --- | no |\nTable 2: prose\n\nConclusion.\nTable 3: real caption\n{grid}"
+    );
+        assert_eq!(super::caption_numbers(&text, 32), [3]);
+    }
+
+    #[test]
+    fn keep_consecutive_captions_above_or_below_their_own_grids() {
+        let grid = "| header |\n| --- |\n| row |";
+        for text in [
+            format!("Table 2: A\n{grid}\nTable 3: B\n{grid}"),
+            format!("{grid}\nTable 2: A\n{grid}\nTable 3: B"),
+        ] {
+            assert_eq!(super::caption_numbers(&text, 32), [2, 3]);
+        }
     }
 }

@@ -160,7 +160,7 @@ fn read(input: &Value, metadata: Option<&Value>) -> Result<Value, ReaderError> {
         ));
     }
     let end = start + output.pages;
-    Ok(json!({
+    let mut result = json!({
         "workspaceId": workspace_id,
         "path": logical_path,
         "adapter": "pdf_extract",
@@ -170,9 +170,13 @@ fn read(input: &Value, metadata: Option<&Value>) -> Result<Value, ReaderError> {
         "text": output.text,
         "truncatedPages": end < requested_end.min(total_pages),
         "hasMorePages": end < total_pages,
-        "truncatedOutput": output.truncated,
+        "truncatedOutput": output.first_incomplete_page.is_some(),
         "sizeBytes": bytes.len()
-    }))
+    });
+    if let Some(page) = output.first_incomplete_page {
+        result["firstIncompletePage"] = json!(page);
+    }
+    Ok(result)
 }
 
 fn limit_text(value: &str, max_bytes: usize) -> (&str, bool) {
@@ -189,13 +193,13 @@ fn limit_text(value: &str, max_bytes: usize) -> (&str, bool) {
 struct PageText {
     text: String,
     pages: usize,
-    truncated: bool,
+    first_incomplete_page: Option<u32>,
 }
 
 impl PageText {
     fn push(&mut self, number: u32, text: &str) {
         self.pages += 1;
-        if self.truncated {
+        if self.first_incomplete_page.is_some() {
             return;
         }
         let heading = format!("\n--- page {number} ---\n");
@@ -203,7 +207,7 @@ impl PageText {
             let (prefix, truncated) = limit_text(part, MAX_OUTPUT_BYTES - self.text.len());
             self.text.push_str(prefix);
             if truncated {
-                self.truncated = true;
+                self.first_incomplete_page = Some(number);
                 break;
             }
         }
@@ -224,9 +228,10 @@ mod tests {
         output.push(10, "last");
         assert_eq!(output.pages, 2);
         assert_eq!(
-            (output.text.as_str(), output.truncated),
+            (output.text.as_str(), output.first_incomplete_page.is_some()),
             limit_text(&joined, MAX_OUTPUT_BYTES)
         );
+        assert_eq!(output.first_incomplete_page, Some(9));
     }
 
     #[test]

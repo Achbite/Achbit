@@ -106,3 +106,45 @@ fn rejects_wrong_bindings_and_invalid_inputs_before_any_network_request() {
         assert!(!output.stderr.is_empty());
     }
 }
+
+#[test]
+fn the_directory_locates_captioned_grids_without_changing_cached_evidence() {
+    let area = tempfile::tempdir().unwrap();
+    let id = "1706.03762v7";
+    let grid = "| A | B |\n| --- | --- |\n| 1 | 2 |";
+    let text = format!(
+        "Table 8 shows the result.\n{grid}\n\nTable 4: Score.\n\n{grid}\nTable 4: Continued."
+    );
+    let many = (5..90)
+        .map(|n| format!("{grid}\nTable {n}: Sample\n"))
+        .collect::<String>();
+    let cached = json!({
+        "id":id, "format":"html", "html_revision":2, "source_url":format!("https://arxiv.org/html/{id}"),
+        "blocks":[
+            {"label":"First","text":"Table 7: plain reference\n| in prose |"},
+            {"label":"Second","text":text},
+            {"label":"Third","text":format!("Table 90000000000: malformed\n{grid}\nSee Table 3: Example.")},
+            {"label":"Last","text":many}
+        ]
+    });
+    let path = area.path().join(format!("{id}.json"));
+    let bytes = serde_json::to_vec(&cached).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let read = |arguments: Value| {
+        request(json!({
+            "name":"read", "arguments":arguments,
+            "context":{"achbit":{"arxivPaperCache":area.path()}}
+        }))
+    };
+    let first = read(json!({"id":id,"view":"fullText"}));
+    let sections = &first["sections"];
+    assert_eq!(sections[1]["tables"], json!([4]));
+    assert!(sections[0].get("tables").is_none());
+    assert!(sections[2].get("tables").is_none());
+    assert_eq!(sections[3]["tables"].as_array().unwrap().len(), 31);
+    let next = read(first["next"].clone());
+    assert!(next.get("sections").is_none());
+    assert_eq!(next["text"], text);
+    assert_eq!(next["section"], sections[1]["section"]);
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
