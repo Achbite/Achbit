@@ -33,7 +33,12 @@ pub(super) fn discover_tools(
                     })
                     .collect(),
                 split_args(&server.setting.args)?,
-                reader.clone(),
+                Some(reader.clone().ok_or_else(|| {
+                    McpRuntimeError::new(
+                        "native_plugin_unavailable",
+                        "Missing native plugin binding.",
+                    )
+                })?),
             ),
             McpServerContract::LocalCli { tools, args } => (tools.clone(), args.clone(), None),
             McpServerContract::External => {

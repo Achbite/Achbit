@@ -59,14 +59,6 @@ pub(crate) fn available_server_sources(
         .collect::<Result<Vec<_>, _>>()?;
     #[cfg(any(target_os = "macos", windows))]
     sources.push(chrome_devtools_source(settings)?);
-    let provider_binary = local_agent_first_party_plugins::provider_binary()
-        .map_err(|message| McpRuntimeError::new("first_party_provider_unavailable", message))?;
-    let provider_binary = provider_binary.to_str().ok_or_else(|| {
-        McpRuntimeError::new(
-            "first_party_provider_unavailable",
-            "First-party provider path is not UTF-8.",
-        )
-    })?;
     let disabled: Vec<String> = serde_json::from_str(
         settings
             .get("plugins.disabled")
@@ -83,9 +75,7 @@ pub(crate) fn available_server_sources(
                 "Missing native plugin contract.",
             )
         })?;
-        if let Some(mut source) =
-            first_party_server_source(descriptor, provider_binary, plugin, selection(plugin))
-        {
+        if let Some(mut source) = first_party_server_source(descriptor, plugin, selection(plugin)) {
             let mut configured = !disabled.contains(&source.descriptor.uri);
             // An adjacent Host sharing the config may have changed this preference.
             if !cfg!(test) {
@@ -237,7 +227,6 @@ pub(super) fn chrome_devtools_source_at(
 
 fn first_party_server_source(
     descriptor: FirstPartyPluginDescriptor,
-    provider_binary: &str,
     plugin: NativePlugin,
     selected: Result<Selection, String>,
 ) -> Option<McpServerSource> {
@@ -271,31 +260,25 @@ fn first_party_server_source(
         .collect::<Vec<_>>();
     // The host owns the tool schema and effect. Only the process
     // and its immutable identity are provided by the installed native release.
-    let mut command = provider_binary.to_owned();
-    let mut args = format!("--plugin {id} --call");
-    let mut error = None;
-    let binding = match selected {
-        Ok(selected) => {
-            let bound =
-                NativeExecutable::from_selection(plugin, selected, Path::new(provider_binary))?;
-            if matches!(bound.binding, NativeBinding::Installed { .. }) {
-                args = "--call".into();
-                match bound.executable.into_os_string().into_string() {
-                    Ok(path) => command = path,
-                    Err(_) => {
-                        error = Some(McpRuntimeError::new(
-                            unavailable_code(plugin),
-                            "Native plugin path is not UTF-8.",
-                        ))
-                    }
-                }
-            }
-            Some(bound.binding)
+    let selected = match selected {
+        Ok(value) => {
+            let bound = NativeExecutable::from_selection(plugin, value)?;
+            bound
+                .executable
+                .into_os_string()
+                .into_string()
+                .map(|command| (command, bound.binding))
+                .map_err(|_| "Native plugin path is not UTF-8.".to_owned())
         }
-        Err(message) => {
-            error = Some(McpRuntimeError::new(unavailable_code(plugin), message));
-            None
-        }
+        Err(message) => Err(message),
+    };
+    let (command, binding, error) = match selected {
+        Ok((command, binding)) => (command, Some(binding), None),
+        Err(message) => (
+            String::new(),
+            None,
+            Some(McpRuntimeError::new(unavailable_code(plugin), message)),
+        ),
     };
     let descriptor = McpPluginDescriptor {
         management: json!({"key":"plugins.disabled","id":uri}),
@@ -324,7 +307,7 @@ fn first_party_server_source(
             description: descriptor.short_description.clone(),
             transport: "cli".to_string(),
             command,
-            args,
+            args: "--call".into(),
             enabled: true,
         },
         descriptor,
@@ -641,7 +624,6 @@ mod reader_tests {
             .unwrap();
         let source = first_party_server_source(
             github,
-            "compat-provider",
             plugin,
             Ok(Selection::Installed {
                 executable: "installed-github".into(),
@@ -662,7 +644,7 @@ mod reader_tests {
             assert_eq!(client.args, ["--call"]);
             assert!(matches!(
                 &client.reader,
-                Some(NativeBinding::Installed {
+                Some(NativeBinding {
                     plugin: NativePlugin::Github,
                     generation: 12,
                     ..
@@ -697,9 +679,7 @@ mod reader_tests {
             .into_iter()
             .find(|item| item.id == "pdf")
             .unwrap();
-        let build = |choice| {
-            first_party_server_source(pdf.clone(), "compat-provider", NativePlugin::Pdf, choice)
-        };
+        let build = |choice| first_party_server_source(pdf.clone(), NativePlugin::Pdf, choice);
         let installed = |version: &str, generation| {
             build(Ok(Selection::Installed {
                 executable: format!("reader-{version}").into(),
@@ -712,10 +692,15 @@ mod reader_tests {
             }))
             .unwrap()
         };
-        let bundled = build(Ok(Selection::Bundled { generation: 0 })).unwrap();
+        let bundled = installed("preinstalled", 0);
         let v1 = installed("one", 0);
         let v2 = installed("two", 0);
-        assert_eq!(bundled.setting.args, "--plugin pdf --call");
+        assert_eq!(bundled.setting.command, "reader-preinstalled");
+        assert_eq!(bundled.setting.args, "--call");
+        assert_ne!(
+            bundled.descriptor.implementation,
+            v1.descriptor.implementation
+        );
         assert_eq!(v1.setting.args, "--call");
         assert_eq!(bundled.descriptor.uri, v1.descriptor.uri);
         assert_eq!(
@@ -749,16 +734,14 @@ mod reader_tests {
                 panic!("PDF reader must be a CLI")
             };
             assert_eq!(cli.command, format!("reader-{version}"));
-            assert!(
-                matches!(&cli.reader,Some(NativeBinding::Installed {sha256,..}) if sha256==version)
-            );
+            assert!(matches!(&cli.reader,Some(NativeBinding {sha256,..}) if sha256==version));
         }
         assert!(build(Ok(Selection::Removed)).is_none());
         let broken = build(Err("missing receipt".to_owned())).unwrap();
         let Err(error) =
             McpRuntime::from_selected_sources(&[broken], &selected("instance:broken"), None)
         else {
-            panic!("A damaged installation must not start the bundled provider")
+            panic!("A damaged installation must not start any process")
         };
         assert_eq!(error.code, "pdf_reader_unavailable");
         assert_eq!(error.message, "missing receipt");

@@ -17,6 +17,7 @@ fn request(mode: &str, body: &[u8]) -> Output {
 
 #[test]
 fn compiled_guide_and_template_are_available_without_filesystem_access() {
+    let image = std::fs::read(env!("CARGO_BIN_EXE_achbit-documents")).unwrap();
     for path in [
         "SKILL.md",
         "assets/document.typ",
@@ -42,6 +43,11 @@ fn compiled_guide_and_template_are_available_without_filesystem_access() {
         )
         .unwrap();
         assert_eq!(value["text"], shipped);
+        let entry = format!("\0Achbit.Documents.v1/{path}\0{shipped}\0");
+        assert!(
+            image.windows(entry.len()).any(|w| w == entry.as_bytes()),
+            "{path}"
+        );
     }
     for path in ["../../Cargo.toml", "/etc/hosts", "assets/../SKILL.md"] {
         let query = json!({"name":"skill.read","arguments":{"path":path}});

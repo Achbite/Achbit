@@ -97,6 +97,10 @@ pub(super) fn distinct_signers() -> bool {
 // An invalid or incomplete signed source must fail closed, never silently
 // switch directory or trust level after a failed lookup.
 pub(super) fn signed_source_requested() -> bool {
+    // Development keys authenticate only the local baseline.
+    if option_env!("ACHBIT_DEV_PREINSTALL") == Some("1") {
+        return false;
+    }
     option_env!("ACHBIT_MARKET_PUBLIC_KEY").is_some()
         || option_env!("ACHBIT_NATIVE_PUBLIC_KEY").is_some()
         || option_env!("ACHBIT_PDF_PUBLIC_KEY").is_some()
@@ -104,7 +108,7 @@ pub(super) fn signed_source_requested() -> bool {
 }
 
 pub(crate) fn configured() -> bool {
-    Trust::load().is_ok()
+    option_env!("ACHBIT_DEV_PREINSTALL") != Some("1") && Trust::load().is_ok()
 }
 
 fn now() -> Result<u64, String> {
@@ -344,6 +348,49 @@ fn parse_index(
     ))
 }
 
+// Expiry governs acquisition, not reopening an installed application offline.
+pub(super) fn verify_baseline(
+    bytes: &[u8],
+    revision: u64,
+    plugins: &BTreeMap<String, Release>,
+) -> Result<(), String> {
+    let (snapshot, catalog) = parse_index(bytes, &Trust::load()?, None)?;
+    if catalog.revision != revision {
+        return Err("Preinstalled catalog revision mismatch".into());
+    }
+    for plugin in NativePlugin::ALL {
+        let release = plugins.get(plugin.slug());
+        if release.is_some() != plugin.bundled() {
+            return Err("Preinstalled set differs from this Host".into());
+        }
+        if let Some(release) = release {
+            verify_identity(plugin, release, &snapshot, &catalog)?;
+        }
+    }
+    Ok(())
+}
+
+// Compare signed descriptors before filtering by this machine's ABI.
+// check_installed applies the ABI requirement only to the affected plugin.
+fn verify_identity(
+    plugin: NativePlugin,
+    release: &Release,
+    snapshot: &Snapshot,
+    catalog: &Catalog,
+) -> Result<(), String> {
+    snapshot.check(plugin, release)?;
+    let published = catalog
+        .rows
+        .iter()
+        .find(|row| row["id"] == plugin.id())
+        .and_then(|row| row["versions"].as_array());
+    let expected = serde_json::to_value(release).map_err(|e| e.to_string())?;
+    if release.target != target() || published.is_none_or(|items| !items.contains(&expected)) {
+        return Err("Preinstalled release differs from its signed marketplace identity".into());
+    }
+    Ok(())
+}
+
 // No queries or network requests during discovery. A fresh verified snapshot
 // can rule out an impossible offer. On a cold/expired cache the existing
 // approval must still precede downloading the current index.
@@ -415,6 +462,16 @@ fn with_snapshot<T>(
     trust: &Trust,
     f: impl FnOnce(&Path, &mut Option<(PathBuf, Snapshot)>) -> Result<T, String>,
 ) -> Result<T, String> {
+    // Local builds use ephemeral signers. Never publish their index into a user's
+    // signed release history or reuse the previous development key.
+    if option_env!("ACHBIT_DEV_PREINSTALL") == Some("1") {
+        let (snapshot, _) = parse_index(
+            super::preinstall::signed_index()?.ok_or("Missing local index")?,
+            trust,
+            None,
+        )?;
+        return f(Path::new(""), &mut Some((PathBuf::new(), snapshot)));
+    }
     let path = achbit_host_connection::UserDirectories::resolve()
         .map_err(|e| e.to_string())?
         .data_dir
@@ -424,9 +481,8 @@ fn with_snapshot<T>(
         .map_err(|_| "Marketplace cache unavailable")?;
     if cache.as_ref().is_none_or(|(cached, _)| cached != &path) {
         *cache = None;
-        if path.try_exists().map_err(|e| e.to_string())? {
+        if let Some(file) = open_snapshot(&path)? {
             use std::io::Read;
-            let file = fs::File::open(&path).map_err(|e| e.to_string())?;
             let mut bytes = Vec::new();
             file.take(MAX_INDEX + 1)
                 .read_to_end(&mut bytes)
@@ -438,10 +494,58 @@ fn with_snapshot<T>(
             // revocation continues to apply while offline.
             *cache = Some((path.clone(), parse_index(&bytes, trust, None)?.0));
         }
+        // Preserve newer withdrawals from either app updates or online refreshes.
+        let merge = (|| -> Result<(), String> {
+            let Some(bytes) = super::preinstall::signed_index()? else {
+                return Ok(());
+            };
+            let (next, _) = parse_index(bytes, trust, None)?;
+            if let Some((_, previous)) = cache.as_ref() {
+                if previous.revision >= next.revision {
+                    return previous.supersedes(&next);
+                }
+                next.supersedes(previous)?;
+            }
+            persist(&path, bytes)?;
+            *cache = Some((path.clone(), next));
+            Ok(())
+        })();
+        if let Err(error) = merge {
+            *cache = None;
+            return Err(error);
+        }
     }
     f(&path, &mut cache)
 }
 
+fn open_snapshot(path: &Path) -> Result<Option<fs::File>, String> {
+    let parent = path.parent().ok_or("Missing plugin data root")?;
+    super::store::check_storage(parent.parent().ok_or("Missing plugins root")?, parent)?;
+    let mut opts = fs::File::options();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    match opts.open(path) {
+        Ok(file) if file.metadata().map_err(|e| e.to_string())?.is_file() => Ok(Some(file)),
+        Ok(_) => Err("Expected regular marketplace snapshot".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn persist(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or("Missing plugin data root")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    temp.write_all(bytes)
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
 static PUBLICATION: Mutex<()> = Mutex::new(());
 static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -462,6 +566,9 @@ fn fetch_for_operation(
     cancelled: &mut tokio::sync::watch::Receiver<()>,
 ) -> Result<Catalog, String> {
     let trust = Trust::load()?;
+    if option_env!("ACHBIT_DEV_PREINSTALL") == Some("1") {
+        return Err("Local builds cannot fetch signed production updates".into());
+    }
     let bytes = trust.index(cancelled)?;
     let (next, catalog) = parse_index(&bytes, &trust, Some(now()?))?;
     let _publish = publication_guard()?;
@@ -472,13 +579,7 @@ fn fetch_for_operation(
                 return Ok(());
             }
         }
-        let parent = path.parent().ok_or("Missing plugin data root")?;
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-        temp.write_all(&bytes)
-            .and_then(|_| temp.as_file().sync_all())
-            .map_err(|e| e.to_string())?;
-        temp.persist(path).map_err(|e| e.to_string())?;
+        persist(path, &bytes)?;
         *cache = Some((path.to_owned(), next));
         CHANGES.fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok(())

@@ -2,24 +2,10 @@
 use serde_json::{json, Value};
 use std::io::Read;
 
-#[derive(Debug)]
-pub struct ToolError {
-    pub code: &'static str,
-    pub message: String,
-    pub http_status: Option<u16>,
-}
-
-impl ToolError {
-    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-            http_status: None,
-        }
-    }
-}
-
-pub(crate) type ToolResult<T> = Result<T, ToolError>;
+#[path = "errors.rs"]
+mod errors;
+pub use errors::ToolError;
+pub(crate) use errors::ToolResult;
 
 /// One tool call per process. Return invalid transport separately from tool errors.
 pub fn run_request(

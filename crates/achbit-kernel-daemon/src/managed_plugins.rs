@@ -1,6 +1,9 @@
 //! Only Host-known, signed native implementations may replace a bundled plugin.
 //! v1 inventory, manifests, and ordinary path commands keep their original shape.
 mod access;
+mod document_guide;
+mod preinstall;
+pub(crate) use document_guide::{bundled_guide, has_bundled_guide};
 mod catalog;
 mod jobs;
 mod leases;
@@ -12,7 +15,7 @@ mod store;
 use crate::{ApiResponse, ReadyState};
 pub(crate) use access::{
     enabled, launch_guard, preference_snapshot, preferences, publish_preferences, selection,
-    verify_bundled_execution, verify_execution, Selection,
+    verify_execution, Selection,
 };
 use achbit_host_connection::plugin_artifact::NativePlugin;
 use axum::Json;
@@ -146,6 +149,15 @@ fn status_entry(plugin: NativePlugin) -> Result<Value, String> {
     let root = store::root(plugin)?;
     let records = store::read(&root)?;
     let reg = &records.registry;
+    let bundled_version = preinstall::release(plugin)
+        .ok()
+        .flatten()
+        .map(|r| r.version.as_str());
+    let bundled_error = if plugin.bundled() {
+        preinstall::status(plugin).err()
+    } else {
+        None
+    };
     let error = reg
         .current
         .as_ref()
@@ -162,6 +174,9 @@ fn status_entry(plugin: NativePlugin) -> Result<Value, String> {
     Ok(
         json!({"state":state,"bundledAvailable":plugin.bundled(),"registrationId":plugin.registration_id(),
         "enabled":access::enabled(plugin)?,
+        "runtimeError":crate::local_agent_cli::NativeExecutable::check_runtime(plugin).err(),
+        "bundledVersion":bundled_version,"removedByUser":reg.removed,"bundledError":bundled_error,
+        "effectiveVersion":effective_version(plugin,reg),
         "version":reg.current.as_ref().map(|item| &item.release.version),
         "previousVersion":reg.previous.as_ref().map(|item| &item.release.version),
         "revision":access::revision(plugin,reg)?,"error":error,
@@ -222,6 +237,20 @@ pub(crate) async fn market(ReadyState(state): ReadyState) -> Json<ApiResponse> {
     .await
 }
 
+fn effective_version(plugin: NativePlugin, reg: &Registry) -> Option<&str> {
+    if reg.removed {
+        return None;
+    }
+    reg.current
+        .as_ref()
+        .map(|item| item.release.version.as_str())
+        .or_else(|| {
+            preinstall::release(plugin)
+                .ok()
+                .flatten()
+                .map(|r| r.version.as_str())
+        })
+}
 fn version_parts(version: &str) -> Result<[u64; 3], String> {
     let parts = version
         .split('.')
@@ -241,7 +270,13 @@ fn candidate(
     reg: &Registry,
 ) -> Result<Option<Release>, String> {
     use Action::*;
-    let current = reg.current.as_ref().map(|v| &v.release);
+    let installed = reg.current.as_ref().map(|v| &v.release);
+    let current = match (installed, reg.removed) {
+        (None, false) if matches!(request.action, Install | Update | Repair) => {
+            preinstall::release(plugin)?
+        }
+        _ => installed,
+    };
     if matches!(request.action, Install | Update | Repair)
         || (request.action == Enable && current.is_some())
     {
@@ -363,6 +398,11 @@ fn prepare_plan(request: Request) -> Result<Value, String> {
         return Err("The offline package path is too long".into());
     }
     let release = candidate(plugin, &request, &reg)?;
+    if request.action == Action::Restore
+        || (request.action == Action::Enable && reg.current.is_none())
+    {
+        preinstall::validate(plugin, true)?;
+    }
     let needs_copy = matches!(
         request.action,
         Action::Install | Action::Repair | Action::Update
@@ -396,6 +436,7 @@ fn prepare_plan(request: Request) -> Result<Value, String> {
         let response = json!({
             "planId": plan.id, "action": plan.action, "target": plan.target,
             "revision": plan.revision, "registrationId": plugin.registration_id(),
+            "effectiveVersion":effective_version(plugin,&reg),
             "currentVersion": reg.current.as_ref().map(|item| &item.release.version),
             "version": release.map(|r| &r.version), "sha256": release.map(|r| &r.sha256),
             "bytes": transfer, "newProgramBytes": installed_bytes,

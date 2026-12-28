@@ -487,7 +487,7 @@ fn guide_launch_depends_on_the_executable_bound_to_this_request() {
         if selected {
             let installed = NativeExecutable {
                 executable: dir.path().join("program"),
-                binding: NativeBinding::Installed {
+                binding: NativeBinding {
                     plugin: NativePlugin::Documents,
                     generation: 0,
                     sha256: "a".repeat(64),

@@ -1,4 +1,4 @@
-//! Only the status projection may reuse a digest. Every request still checks
+//! Status may reuse a digest. Discovery can only reuse a failure. Every request still checks
 //! the signed release, revocation, path, receipt and executable permissions.
 //! Activation, repair, rollback and execution never use the display cache.
 use super::{access, store::Installed, NativePlugin};
@@ -6,10 +6,33 @@ use std::path::Path;
 
 pub(super) fn check(plugin: NativePlugin, root: &Path, item: &Installed) -> Result<(), String> {
     let program = access::validate(plugin, root, item, false)?;
+    digest(plugin, &program, &item.release.executable_sha256, false)
+}
+pub(super) fn digest(
+    plugin: NativePlugin,
+    program: &Path,
+    expected: &str,
+    baseline: bool,
+) -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    return cached::check(plugin, &program, &item.release.executable_sha256);
+    return cached::verify(plugin, program, expected, baseline);
     #[cfg(not(target_os = "linux"))]
-    access::verify_digest(&program, &item.release.executable_sha256)
+    access::verify_digest(program, expected)
+}
+
+pub(super) fn reject_known_damage(
+    plugin: NativePlugin,
+    path: &Path,
+    expected: &str,
+    baseline: bool,
+) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return cached::reject(plugin, path, expected, baseline);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (plugin, path, expected, baseline);
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -45,26 +68,54 @@ mod cached {
     // Bound storage to one verified file per registration. Concurrent status
     // refreshes share the read without taking the publication or execution lock.
     const COUNT: usize = NativePlugin::ALL.len();
-    static VERIFIED: [Mutex<Option<(Stamp, String)>>; COUNT] = [const { Mutex::new(None) }; COUNT];
+    type Verdict = (Stamp, String, Result<(), String>);
+    fn slot(plugin: NativePlugin, baseline: bool) -> &'static Mutex<Option<Verdict>> {
+        static BASE: [Mutex<Option<Verdict>>; COUNT] = [const { Mutex::new(None) }; COUNT];
+        static INSTALLED: [Mutex<Option<Verdict>>; COUNT] = [const { Mutex::new(None) }; COUNT];
+        &(if baseline { &BASE } else { &INSTALLED })[plugin as usize]
+    }
+    pub(super) fn reject(
+        plugin: NativePlugin,
+        path: &Path,
+        expected: &str,
+        baseline: bool,
+    ) -> Result<(), String> {
+        let mut entry = slot(plugin, baseline).lock().map_err(|e| e.to_string())?;
+        if let Some((stamp, hash, Err(_))) = entry.as_ref() {
+            if hash == expected && *stamp == Stamp::read(path)? {
+                // A repair can land in the same filesystem clock tick. Only
+                // a previously damaged file pays for this discovery read.
+                access::verify_digest(path, expected)?;
+                *entry = None;
+            }
+        }
+        Ok(())
+    }
 
-    pub(super) fn check(plugin: NativePlugin, path: &Path, expected: &str) -> Result<(), String> {
-        let mut slot = VERIFIED[plugin as usize]
-            .lock()
-            .map_err(|e| e.to_string())?;
+    #[cfg(test)]
+    fn check(plugin: NativePlugin, path: &Path, expected: &str) -> Result<(), String> {
+        verify(plugin, path, expected, false)
+    }
+    pub(super) fn verify(
+        plugin: NativePlugin,
+        path: &Path,
+        expected: &str,
+        baseline: bool,
+    ) -> Result<(), String> {
+        let mut slot = slot(plugin, baseline).lock().map_err(|e| e.to_string())?;
         let stamp = Stamp::read(path)?;
-        if slot
-            .as_ref()
-            .is_some_and(|(valid, hash)| valid == &stamp && hash == expected)
-        {
-            return Ok(());
+        if let Some((valid, hash, Ok(()))) = slot.as_ref() {
+            if valid == &stamp && hash == expected {
+                return Ok(());
+            }
         }
         *slot = None;
-        access::verify_digest(path, expected)?;
+        let result = access::verify_digest(path, expected);
         if Stamp::read(path)? != stamp {
             return Err("Native plugin changed during verification".into());
         }
-        *slot = Some((stamp, expected.to_owned()));
-        Ok(())
+        *slot = Some((stamp, expected.to_owned(), result.clone()));
+        result
     }
 
     #[test]
@@ -83,7 +134,10 @@ mod cached {
         fs::write(&path, b"evil").unwrap();
         assert!(read().is_err());
         assert!(read().is_err());
+        assert!(reject(NativePlugin::Documents, &path, &digest, false).is_err());
+        assert!(reject(NativePlugin::Documents, &path, &digest, true).is_ok());
         fs::write(&path, b"good").unwrap();
+        assert!(reject(NativePlugin::Documents, &path, &digest, false).is_ok());
         read().unwrap();
         let other = root.path().join("new");
         fs::write(&other, b"evil").unwrap();

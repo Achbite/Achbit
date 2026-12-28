@@ -1,38 +1,37 @@
 # Signed native plugins
 
-The compatibility build includes PDF Reader, arXiv, Documents and GitHub. An upgrade alone never
-fetches, enables or replaces a plugin. Existing URI selections, disabled
-preferences, file access and tool names survive the change. Desktop Skill
-selection is unchanged.
+The Linux ARM64 desktop preinstalls PDF Reader, arXiv, Documents and GitHub
+from the same signed ZIPs used by the marketplace. Each has its own executable
+and version. The application carries a read-only copy under `preinstalled/`.
+First use needs no plugin download or installation approval. Network,
+account and file permissions still apply to the requested operation.
+
+On upgrade the new application supplies the default version. A version
+installed separately on this Host takes precedence, even when the application
+includes a newer one. An explicit removal suppresses the default. Disabled
+entries stay disabled. Existing tool names, session references and access
+rules continue to apply. No background installation or account migration is
+required.
 
 ## Distribution choices
 
-Set the following switches for the **whole build**, never at runtime.
-The normal packaging scripts configure the provider features accordingly.
-For the Linux CLI use `ACHBIT_BUNDLED_PLUGINS=none` to omit the shared
-provider, preinstalled native tools and bundled Skills. The archive keeps
-the CLI, Kernel, SSH Web Host and Session runtime. Node.js remains a system
-dependency. User extensions and their settings stay in the user directory.
-The compatibility desktop keeps its existing preinstalled tools and Skills.
-Changing the CLI profile alone does not migrate desktop users.
+For a standard desktop, provide a [locked export](#signing-and-validation)
+of all four plugins. The package also includes four file-backed Skills,
+`achbit-frontend-design`, `achbit-backend-design`, `achbit-code-simplification`
+and `achbit-skill-creator`. The Documents guide travels with Documents.
+PDF Reader and arXiv each carry their own PDF decoder. Updating one leaves
+the other unchanged.
 
-Individual compatibility builds can set `ACHBIT_BUNDLED_DOCUMENTS=0` and
-`ACHBIT_BUNDLED_GITHUB=0` independently. The table below describes the
-two reader switches with the other defaults unchanged.
+For a custom desktop, set any of `ACHBIT_BUNDLED_PDF`,
+`ACHBIT_BUNDLED_ARXIV`, `ACHBIT_BUNDLED_DOCUMENTS` or
+`ACHBIT_BUNDLED_GITHUB` to `0` throughout the build. A partial selection
+still requires a complete locked export. Only selected plugins are staged.
 
-| ACHBIT_BUNDLED_PDF | ACHBIT_BUNDLED_ARXIV | Bundled readers | PDF text decoder in provider |
-| --- | --- | --- | --- |
-| 1 | 1 | PDF Reader and arXiv | Yes |
-| 0 | 1 | arXiv | Yes, for full-text fallback |
-| 1 | 0 | PDF Reader | Yes |
-| 0 | 0 | Neither | No |
-
-For manual builds, source `scripts/build-readers.sh` and call
-`achbit_build_host cargo build --release -p achbit-kernel-daemon -p achbit-first-party-tools -p achbit-host-web -p achbit-cli`.
-This pairs the distribution policy with the provider features.
-Removing both readers leaves document rendering, GitHub and the rest of
-the provider in place. Each independent binary includes its own decoder so
-either can be installed, updated, disabled or removed without the other.
+The minimal Linux CLI defaults to the core profile
+(`ACHBIT_BUNDLED_PLUGINS=none`). It keeps the CLI, Kernel, SSH Web Host
+and Session runtime. Supply Node.js separately. This build omits native
+preinstalls and bundled Skills. User extensions and preferences stay in the
+user directory. The executing Host determines availability, including over SSH.
 
 | Registration | Session identity | Access after activation |
 | --- | --- | --- |
@@ -42,9 +41,15 @@ either can be installed, updated, disabled or removed without the other.
 | `native:achbit-github` | `plugin://github@first-party` | GitHub reads and individually authorized writes |
 
 Documents provides the Typst renderer, templates and reference files. The
-Host controls output and archiving. Selecting the independent version binds
-its guide to the same executable for the lifetime of the request. Restricting
-external execution also blocks launching its guide reader or PDF renderer.
+Host controls output and archiving. The read-only reference
+`plugin://achbit-documents@builtin` retrieves verified static content from
+the selected release without starting the renderer. Reading this guide
+does not activate `document.render` or authorize a write.
+
+Linux runs a verified private copy in the Host's plugin data directory.
+A volume mounted with `noexec` prevents both preinstalled and user-installed
+programs from starting. Check `runtimeError` in plugin status and consult the
+Host administrator. Reinstalling a plugin cannot change this restriction.
 
 The independent GitHub runner currently requires Linux ARM64, Bubblewrap
 and working user namespaces. Only the Host can access the selected GitHub
@@ -52,8 +57,12 @@ account or perform requests. Plugin installation never authorizes login or
 a remote write. An explicit disconnect disables legacy environment fallback.
 
 A Host exposes signed native plugins by registration ID in `plugins` and keeps
-the old top-level `pdf` status. An absent reader retains the historical
-`removed` state. Use `bundledAvailable` to determine whether Restore exists.
+the old top-level `pdf` status. `effectiveVersion` reports the selected
+version, `bundledVersion` the application copy and `version` the separately
+installed copy. The historical `removed` state includes missing plugins.
+`removedByUser` distinguishes explicit removal. Check `bundledAvailable`,
+`bundledError` and `runtimeError` before offering Restore. An older Host
+may omit the newer fields.
 A saved plan applies only to its original registration and distribution.
 Unqualified local names never identify a signed replacement.
 
@@ -114,11 +123,11 @@ The independent arXiv reader uses Host-owned rate and cache directories.
 It accepts public HTTP(S) endpoints in the Host's HTTPS and all-proxy
 variables and honors no-proxy exclusions. Credential-bearing proxy URLs
 are rejected to avoid exporting secrets or silently bypassing a proxy.
-Use the bundled build for environments that require embedded proxy credentials.
+Configure a supported network route on the executing Host.
 
 ## Before changing a distribution
 
-Run the compatibility CLI beside the existing package as the same OS user. On
+Run the new CLI beside the existing package as the same OS user. On
 SSH, run it on the machine that owns the session. Use the same user directories
 as the intended installation.
 
@@ -137,8 +146,8 @@ platform, current and previous versions, enabled state and most recent operation
 Verify the target before confirming. A running legacy Host may need an orderly
 restart after current work is complete.
 
-In Settings, open Plugins to manage the reader or visit the plugin marketplace.
-Review the version, target and download size. A disabled reader remains disabled
+In **Settings → Plugins**, open the marketplace to find a plugin by name,
+type or topic. Review the selected version and download size. A disabled reader remains disabled
 across installation, repair, update, rollback and restoration. If the model
 accepts PDF input itself, the original document can still be submitted through
 that existing route. If the Host cannot offer in-conversation setup, resolve missing or
@@ -161,6 +170,8 @@ achbit-cli plugins remove native:achbit-pdf --plan
 achbit-cli plugins restore native:achbit-pdf --plan
 ```
 
+These commands are alternatives. Use `install` for a missing plugin and
+`update` for a newer version of a preinstalled or separately installed plugin.
 Each line ending with `--plan` creates a separate preview. Inspect the returned
 JSON and confirm that specific plan with `apply`. Version numbers above are
 isolated test examples. The plan expires after 15 minutes and becomes invalid
@@ -182,16 +193,19 @@ successful receipt confirms completion. Cancellation before commit prevents a
 switch. During commit, query the final result. If the Host stops unexpectedly,
 check the current selection before starting a new operation.
 
-An update must be newer. Rollback exchanges the active and retained versions
-after revalidation. Repair requires the exact signed ZIP of the active version.
-Removal suppresses both the independent and bundled reader on this Host.
-Restore explicitly returns to the bundled reader and drops the independent
-registration. The Host keeps one rollback version and protects files still bound to
-prepared calls. It reclaims retired instances after the last binding is released.
-Startup retries interrupted cleanup. A damaged or revoked copy never silently
-selects the built-in reader. Disabling, removing, restoring or repairing a
-reader invalidates outstanding unstarted bindings. Re-enable or reinstall it
-and submit a new request.
+| Goal | Operation |
+| --- | --- |
+| Undo the first update from the application copy | **Restore preinstalled version** revalidates the application copy and discards the separately installed version and its rollback copy. No download is needed. |
+| Switch between two separately installed versions | **Roll back** exchanges the current and previous verified copies when `previousVersion` exists. |
+| Repair a damaged version | **Repair** requires the identical signed ZIP. If the application receipt itself is unreadable, repair the application. |
+| Hide a preinstalled plugin | **Disable** keeps the plugin available for later re-enablement. |
+| Remove a separately installed plugin | **Remove** also suppresses the application copy on this Host. Use **Restore preinstalled version** to select it again. |
+
+The Host retains one rollback version and protects files still bound to
+prepared calls. Cleanup resumes after an interruption. A damaged or revoked
+selection never silently falls back to the application copy. Disabling,
+removing, restoring or repairing a plugin invalidates unstarted bindings.
+After recovery, submit a new request.
 
 ### Offline and remote use
 
@@ -205,8 +219,9 @@ achbit-cli plugins repair native:achbit-pdf --offline /path/to/original-reader.z
 Transfer the archive to the **executing Host** first. This path does not upload
 files through the management API. Use an absolute path on that machine. An
 offline installation requires the same trusted publisher, ABI, platform and
-file checks. It only knows revocations in the last verified catalog available
-to that Host. The offline ZIP must still be valid for installation.
+file checks. Revocation checks use the signed history available on that Host,
+including the desktop snapshot and later verified catalogs. The offline ZIP
+must still be valid for installation.
 
 ## Compatibility limits
 
@@ -222,9 +237,8 @@ to that Host. The offline ZIP must still be valid for installation.
   native removal or revocation. Restore or disable the reader before switching
   back to a legacy daemon. Do not run old and new daemons against a shared
   configuration at the same time.
-- This compatibility release does not implement a new default distribution or
-  unattended plugin migration. Keep the existing program and a backup of the
-  full user root for a planned application rollback. If the registry format
+- For an application rollback, keep the previous program and a backup of
+  the full user root. If the registry format
   is unknown, use a compatible Host. Do not delete the registry to recover.
 
 ## Signing and validation
@@ -240,14 +254,47 @@ The marketplace repository documents test signing and index generation in
 Each plugin has its own Cargo workspace. Run `cargo test --locked` and
 `cargo build --release --locked` in `plugins/pdf-reader`, `plugins/arxiv`,
 `plugins/documents` and `plugins/github`. Documents also needs the source
-tree for `skills/achbit-documents`. The marketplace can validate a complete
-index with `scripts/check_v2.py` and stage verified ZIPs with
-`scripts/assemble_offline.py`. Use the Host's offline installer for each ZIP.
-The inventory alone confers no authority to install or activate code.
-Keep the shared sources in `plugins/native-support`. To check a pair of
-test builds, run this command in the product checkout with a packaged debug CLI,
-the adjacent marketplace checkout, OpenSSL 3 and a compatible target. On Linux
-the packager also uses readelf.
+tree for `skills/achbit-documents`. Keep the shared sources in
+`plugins/native-support`. Packaging requires OpenSSL 3 and readelf on Linux.
+
+In the marketplace checkout, follow **Prepare a locked desktop baseline**
+in `native/README.md`. Review the output of `scripts/check_v2.py`, then
+pass the reviewed file to `scripts/assemble_offline.py --lock` with the
+same target, previous index, signed catalog, archives and trusted keys.
+The output must contain all four releases. An inventory of loose ZIPs alone
+cannot establish the desktop baseline.
+
+In the product checkout, set the two public keys above and point
+`ACHBIT_PREINSTALL_DIR` at the locked export visible inside the build
+container. Pin the receipt before compiling the Host.
+
+```sh
+ACHBIT_PREINSTALL_SHA256="$(python3 scripts/preinstall.py --digest)" || exit 1
+export ACHBIT_PREINSTALL_SHA256
+bash ./build.sh --stage runtime-linux
+```
+
+The packager verifies the export again and compares the receipt against
+the compiled Host. A change requires a fresh review and rebuild. For local
+Linux ARM64 development, run `bash scripts/build-dev-host.sh -p achbit-cli -p achbit-host-web`
+in the project container. The GUI development scripts and CLI integration
+tests use the same helper. Without signing configuration, it creates isolated
+inputs with `scripts/dev-preinstall.py` and stages the plugins beside the
+debug Host. Use a separate `CARGO_TARGET_DIR` if the target already contains
+an unmanaged preinstall directory. Keep those builds isolated from real
+profiles and public releases.
+
+Run `python3 scripts/tests/preinstall.py` and `python3 scripts/tests/build-platforms.py`.
+In an isolated user directory, check first use without an index server,
+an upgrade from an older Host, an explicit update, restoration without a
+download, a second update with rollback, tampering and withdrawal. Check that
+disabled entries and removals survive application replacement.
+
+### Historical pilot checks
+
+These suites target the older debug builds that allowed installation over
+an unversioned bundled reader. Use matching historical binaries and sources
+when reproducing that baseline.
 
 ```sh
 python3 scripts/tests/native-pilot.py \

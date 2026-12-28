@@ -267,7 +267,6 @@ impl ProductTools {
         self.document_instance
             .as_ref()
             .map(|(_, renderer)| renderer)
-            .filter(|renderer| renderer.is_independent())
     }
 
     #[cfg(test)]
@@ -339,57 +338,16 @@ pub(crate) fn session_diagnostics_schema() -> Value {
     schema
 }
 
-struct ProductSkill {
-    id: &'static str,
-    entry: &'static str,
-    references: &'static [(&'static str, &'static str)],
-}
-
-#[cfg(achbit_minimal)]
-const SKILLS: &[ProductSkill] = &[];
-
-#[cfg(not(achbit_minimal))]
-const SKILLS: &[ProductSkill] = &[ProductSkill {
-    id: "achbit-documents",
-    entry: include_str!("../../../skills/achbit-documents/SKILL.md"),
-    references: &[
-        (
-            "references/design.md",
-            include_str!("../../../skills/achbit-documents/references/design.md"),
-        ),
-        (
-            "references/inline-diagrams.md",
-            include_str!("../../../skills/achbit-documents/references/inline-diagrams.md"),
-        ),
-        (
-            "references/formats.md",
-            include_str!("../../../skills/achbit-documents/references/formats.md"),
-        ),
-        (
-            "assets/document.html",
-            include_str!("../../../skills/achbit-documents/assets/document.html"),
-        ),
-        (
-            "assets/document.typ",
-            include_str!("../../../skills/achbit-documents/assets/document.typ"),
-        ),
-        (
-            "THIRD_PARTY_NOTICES.md",
-            include_str!("../../../skills/achbit-documents/THIRD_PARTY_NOTICES.md"),
-        ),
-    ],
-}];
-
 fn guide_ids(guide_active: bool) -> Vec<&'static str> {
-    let mut ids: Vec<_> = SKILLS.iter().map(|skill| skill.id).collect();
-    if guide_active && !ids.contains(&"achbit-documents") {
-        ids.push("achbit-documents");
+    if guide_active || crate::managed_plugins::has_bundled_guide() {
+        vec!["achbit-documents"]
+    } else {
+        vec![]
     }
-    ids
 }
 
 pub(crate) fn bundled_skill_settings() -> Vec<Value> {
-    guide_ids(SKILLS.is_empty() && crate::local_agent_cli::has_document_guide())
+    guide_ids(crate::local_agent_cli::has_document_guide())
         .into_iter()
         .map(|id| {
             json!({
@@ -420,38 +378,30 @@ fn read_skill(
     }
     let query: Query = serde_json::from_value(input)
         .map_err(|error| SessionServiceError::new("tool_input_invalid", error.to_string()))?;
-    if query.name == "achbit-documents" && prepared.is_some() {
+    if query.name == "achbit-documents" {
         let path = query.path.as_deref().unwrap_or("SKILL.md");
-        let content =
-            crate::local_agent_cli::read_document_guide(prepared, path, cancellation, cleanup)?;
+        // A selected renderer owns its exact guidance. Legacy read-only references
+        // can use the verified application resources without launching a process.
+        let content = if prepared.is_some() {
+            crate::local_agent_cli::read_document_guide(prepared, path, cancellation, cleanup)?
+        } else {
+            crate::managed_plugins::bundled_guide(path)
+                .map_err(|error| SessionServiceError::new("skill_resource_not_found", error))?
+        };
         return Ok(json!({"name":query.name,"path":path,"content":content}));
     }
-    let skill = SKILLS
-        .iter()
-        .find(|skill| skill.id == query.name)
-        .ok_or_else(|| {
-            let location = match query.name.as_str() {
-                "achbit-product" => "See operations.md in Product guides.",
-                "achbit-session" => "See session-query.md in Product guides.",
-                "achbit-iteration" | "achbit-release-audit" => {
-                    "This maintenance guide is available through locally installed Skills."
-                }
-                _ => "Use the Skill's listed reference or open its mounted SKILL.md with the file reader.",
-            };
-            SessionServiceError::new("skill_not_found", format!("{}: {location}", query.name))
-        })?;
-    let path = query.path.as_deref().unwrap_or("SKILL.md");
-    let content = if path == "SKILL.md" {
-        skill.entry
-    } else {
-        skill
-            .references
-            .iter()
-            .find(|(candidate, _)| *candidate == path)
-            .map(|(_, content)| *content)
-            .ok_or_else(|| SessionServiceError::new("skill_resource_not_found", path))?
+    let location = match query.name.as_str() {
+        "achbit-product" => "See operations.md in Product guides.",
+        "achbit-session" => "See session-query.md in Product guides.",
+        "achbit-iteration" | "achbit-release-audit" => {
+            "This maintenance guide is available through locally installed Skills."
+        }
+        _ => "Use the Skill's listed reference or open its mounted SKILL.md with the file reader.",
     };
-    Ok(json!({"name":skill.id,"path":path,"content":content}))
+    Err(SessionServiceError::new(
+        "skill_not_found",
+        format!("{}: {location}", query.name),
+    ))
 }
 
 #[cfg(test)]

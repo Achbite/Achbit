@@ -1,9 +1,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
-const PROVIDER_BINARY: &str = "achbit-first-party-provider";
 const GITHUB_MANIFEST: &str = include_str!("../../achbit-first-party-tools/manifests/github.json");
 const ARXIV_MANIFEST: &str = include_str!("../../achbit-first-party-tools/manifests/arxiv.json");
 const PDF_MANIFEST: &str = include_str!("../../achbit-first-party-tools/manifests/pdf.json");
@@ -79,15 +77,6 @@ pub(crate) fn descriptors() -> Result<Vec<FirstPartyPluginDescriptor>, String> {
         .into_iter()
         .map(decode_manifest)
         .collect()
-}
-
-pub(crate) fn provider_binary() -> Result<PathBuf, String> {
-    let executable = std::env::current_exe()
-        .map_err(|error| format!("Cannot locate first-party provider: {error}"))?;
-    let directory = executable
-        .parent()
-        .ok_or_else(|| "Cannot locate first-party provider directory.".to_string())?;
-    Ok(directory.join(format!("{PROVIDER_BINARY}{}", std::env::consts::EXE_SUFFIX)))
 }
 
 fn decode_manifest(encoded: &str) -> Result<FirstPartyPluginDescriptor, String> {

@@ -160,13 +160,26 @@ pub(super) fn registry(root: &Path) -> Result<Registry, String> {
     Ok(query::<Selection>(root)?.registry)
 }
 
+fn database_exists(root: &Path) -> Result<bool, String> {
+    check_storage(root, root)?;
+    match database(root).symlink_metadata() {
+        Ok(meta) if meta.is_file() => Ok(true),
+        Ok(_) => Err("Expected regular plugin registry".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn query<T: serde::de::DeserializeOwned + Default>(root: &Path) -> Result<T, String> {
     let path = database(root);
-    if !path.try_exists().map_err(|e| e.to_string())? {
+    if !database_exists(root)? {
         return Ok(T::default());
     }
-    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|e| e.to_string())?;
+    let db = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|e| e.to_string())?;
     load(&db)
 }
 
@@ -174,9 +187,9 @@ pub(super) fn write<T>(
     root: &Path,
     f: impl FnOnce(&mut Records) -> Result<T, String>,
 ) -> Result<T, String> {
-    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let path = database(root);
-    if !path.try_exists().map_err(|e| e.to_string())? {
+    if !database_exists(root)? {
+        std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
         // Publish a complete database. Existing empty data is not a new install.
         let file = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
         let db = Connection::open(file.path()).map_err(|e| e.to_string())?;
@@ -192,8 +205,11 @@ pub(super) fn write<T>(
             }
         }
     }
-    let mut db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .map_err(|e| e.to_string())?;
+    let mut db = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|e| e.to_string())?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;

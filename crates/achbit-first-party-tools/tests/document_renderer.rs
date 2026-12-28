@@ -1,16 +1,52 @@
 use achbit_first_party_tools::documents::{prepare, render, DocumentContext};
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-const RENDERER: &str = env!("CARGO_BIN_EXE_achbit-first-party-provider");
+// The renderer has its own Cargo workspace. Exercise that same binary when
+// running this integration test directly as well as through the package suite.
+fn renderer() -> &'static Path {
+    static RENDERER: OnceLock<PathBuf> = OnceLock::new();
+    RENDERER.get_or_init(|| {
+        if let Some(path) = std::env::var_os("ACHBIT_TEST_DOCUMENT_RENDERER") {
+            return std::fs::canonicalize(path).expect("independent Documents renderer");
+        }
+        let manifest =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/documents/Cargo.toml");
+        let output = std::process::Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "--locked",
+                "--message-format=json-render-diagnostics",
+                "--manifest-path",
+            ])
+            .arg(manifest)
+            .output()
+            .expect("build independent Documents renderer");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|msg| {
+                msg["reason"] == "compiler-artifact" && msg["target"]["name"] == "achbit-documents"
+            })
+            .find_map(|msg| msg["executable"].as_str().map(PathBuf::from))
+            .expect("cargo did not report the Documents executable")
+    })
+}
 
 fn context<'a>(target: &'a Path, cancelled: &'a dyn Fn() -> bool) -> DocumentContext<'a> {
     DocumentContext {
         invocation_id: "attempt:real-document",
         workspace_id: "workspace:documents",
         target,
-        renderer: Path::new(RENDERER),
+        renderer: renderer(),
         cancelled,
     }
 }
@@ -87,6 +123,7 @@ fn active_typst_compilation_can_be_cancelled_without_replacing_output() {
     let directory = tempfile::tempdir().unwrap();
     let target = directory.path().join("report.pdf");
     std::fs::write(&target, "original output").unwrap();
+    renderer();
     let started = Instant::now();
     let cancelled = || started.elapsed() >= Duration::from_millis(500);
     // Typst rejects unbounded while loops; finite work must still be active at cancellation.

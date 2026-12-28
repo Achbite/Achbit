@@ -7,7 +7,7 @@ use achbit_host_connection::process::{
     spawn_owned_host_process, terminate_owned_process_tree_checked, OwnedHostProcess,
 };
 use achbit_kernel_runtime::executors::KernelToolExecutionContext;
-pub(crate) use documents::{has_document_guide, read_document_guide};
+pub(crate) use documents::{guide_path, has_document_guide, read_document_guide};
 pub(crate) use native::{unavailable_code, NativeBinding, NativeExecutable};
 use serde_json::{json, Value};
 use std::{
@@ -85,8 +85,7 @@ impl CliClient {
             .reader
             .as_ref()
             .map(|binding| binding.image(executable))
-            .transpose()?
-            .flatten();
+            .transpose()?;
         let mut command = match &image {
             Some(image) if self.reader.as_ref().is_some_and(NativeBinding::github) => {
                 image.github_command()?
@@ -119,9 +118,7 @@ impl CliClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if image.is_none() && self.reader.as_ref().is_some_and(NativeBinding::github) {
-            command.env_clear();
-        } else if image.is_none() {
+        if image.is_none() {
             if let Some(directory) = &context.workspace_root {
                 command.current_dir(directory);
             }

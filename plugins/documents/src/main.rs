@@ -5,7 +5,11 @@ mod typst_renderer;
 
 macro_rules! embed_guides {
     ($($path:literal,)*) => {
-        &[$(($path, include_str!(concat!("../../../skills/achbit-documents/", $path)))),*]
+        // NUL-framed static entries let the Host read this exact release's
+        // guidance without executing a disabled plugin. The two-file ZIP
+        // format and the --read-skill response are unchanged.
+        &[$(($path, concat!("\0Achbit.Documents.v1/", $path, "\0",
+            include_str!(concat!("../../../skills/achbit-documents/", $path)), "\0"))),*]
     };
 }
 
@@ -53,6 +57,10 @@ fn read_skill() -> Result<(), String> {
         .iter()
         .find(|(name, _)| *name == path)
         .ok_or("Unknown Documents guide path")?;
+    let (_, text) = text[1..]
+        .split_once('\0')
+        .ok_or("Invalid resource header")?;
+    let text = text.strip_suffix('\0').ok_or("Invalid resource trailer")?;
     serde_json::to_writer(std::io::stdout(), &serde_json::json!({ "text": text }))
         .map_err(|e| e.to_string())
 }

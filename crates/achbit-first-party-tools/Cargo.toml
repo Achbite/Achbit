@@ -5,41 +5,19 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Out-of-process first-party tool provider for Achbit."
-
-[[bin]]
-name = "achbit-first-party-provider"
-path = "src/main.rs"
+description = "Host-side document writes and authenticated request contracts for Achbit plugins."
 
 [features]
-default = ["bundled-arxiv", "bundled-pdf", "bundled-documents", "bundled-github"]
-bundled-documents = ["dep:typst", "dep:typst-kit", "dep:typst-pdf", "dep:psm"]
-bundled-github = ["dep:base64", "github-host"]
 github-host = ["dep:regex", "dep:reqwest", "dep:url"]
-bundled-arxiv = ["dep:regex", "dep:reqwest", "dep:chrono", "dep:fs2", "dep:htmd", "dep:pdf-extract", "dep:roxmltree"]
-bundled-pdf = ["dep:pdf-extract"]
 
 [dependencies]
-chrono = { optional = true, version = "0.4", default-features = false, features = ["std"] }
-fs2 = { optional = true, version = "0.4" }
-htmd = { optional = true, version = "=0.2.2" }
 regex = { workspace = true, optional = true }
 url = { version = "2", optional = true }
-base64 = { workspace = true, optional = true }
 achbit-host-connection.workspace = true
-pdf-extract = { workspace = true, optional = true }
 reqwest = { optional = true, workspace = true, features = ["blocking"] }
-roxmltree = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
 
-typst = { optional = true, version = "=0.13.1" }
-typst-kit = { optional = true, version = "=0.13.1", default-features = false, features = ["fonts", "embed-fonts"] }
-typst-pdf = { optional = true, version = "=0.13.1" }
-# Keep Typst/stacker compatible with Rust 1.86; newer psm pulls a Rust 1.88 build dependency.
-psm = { optional = true, version = "=0.1.27" }
-
 [dev-dependencies]
-# Keep renderer output assertions even when neither reader ships.
 pdf-extract.workspace = true

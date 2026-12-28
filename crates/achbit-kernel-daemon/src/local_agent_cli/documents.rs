@@ -1,6 +1,6 @@
 //! Documents keeps its original workspace-write and artifact contract. The
 //! approved process receives only Typst source or a named static reference.
-use super::{CliClient, KernelToolExecutionContext, NativeBinding, NativeExecutable};
+use super::{CliClient, KernelToolExecutionContext, NativeExecutable};
 use crate::{managed_plugins, session_service::SessionServiceError};
 use achbit_first_party_tools::{
     documents::{self, DocumentContext, DocumentInput},
@@ -17,12 +17,7 @@ impl NativeExecutable {
         Ok(Self::from_selection(
             plugin,
             managed_plugins::selection(plugin)?,
-            &crate::local_agent_first_party_plugins::provider_binary()?,
         ))
-    }
-
-    pub(crate) fn is_independent(&self) -> bool {
-        matches!(self.binding, NativeBinding::Installed { .. })
     }
 
     pub(crate) fn render_document(
@@ -31,13 +26,11 @@ impl NativeExecutable {
         context: DocumentContext<'_>,
     ) -> Result<Value, ToolError> {
         let denied = |message| ToolError::new("document_renderer_unavailable", message);
-        let image = if input.needs_renderer() {
-            self.binding
-                .image(&self.executable)
-                .map_err(|error| denied(error.message))?
-        } else {
-            None
-        };
+        let image = input
+            .needs_renderer()
+            .then(|| self.binding.image(&self.executable))
+            .transpose()
+            .map_err(|error| denied(error.message))?;
         let command = match &image {
             Some(image) => image.command(),
             None => Command::new(&self.executable),
@@ -60,7 +53,7 @@ pub(crate) fn has_document_guide() -> bool {
 #[path = "../../../../plugins/native-support/document_guide.rs"]
 mod document_guide;
 
-fn guide_path(path: &str) -> bool {
+pub(crate) fn guide_path(path: &str) -> bool {
     macro_rules! declared {
         ($($name:literal,)*) => {matches!(path, $($name)|*)};
     }
@@ -79,7 +72,7 @@ pub(crate) fn read_document_guide(
     }
     // The prepared view already owns the selected lease. Never resolve
     // a newly installed release from a previous read-only tool view.
-    let Some(bound) = prepared.filter(|bound| bound.is_independent()).cloned() else {
+    let Some(bound) = prepared.cloned() else {
         return Err(unavailable("Independent Documents plugin is unavailable."));
     };
     let client = CliClient {

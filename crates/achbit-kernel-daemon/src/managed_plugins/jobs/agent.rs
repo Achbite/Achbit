@@ -121,6 +121,8 @@ pub(super) fn check(
     }
     if let Some(item) = &reg.current {
         access::validate(plugin, root, item, full)?;
+    } else if action == Action::Enable {
+        super::super::preinstall::validate(plugin, full)?;
     }
     Ok(())
 }

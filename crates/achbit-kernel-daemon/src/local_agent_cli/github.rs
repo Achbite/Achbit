@@ -10,16 +10,7 @@ use achbit_host_connection::{plugin_artifact::NativePlugin, UserDirectories};
 
 impl NativeBinding {
     pub(super) fn github(&self) -> bool {
-        matches!(
-            self,
-            Self::Bundled {
-                plugin: NativePlugin::Github,
-                ..
-            } | Self::Installed {
-                plugin: NativePlugin::Github,
-                ..
-            }
-        )
+        self.plugin == NativePlugin::Github
     }
 }
 

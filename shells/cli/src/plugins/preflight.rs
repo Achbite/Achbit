@@ -4,7 +4,7 @@ use achbit_host_connection::{plugin_artifact::NativePlugin, UserDirectories};
 use serde_json::{json, Value};
 use std::{fs, io::Read, path::Path};
 
-fn metadata(path: &Path) -> Result<Option<Value>, String> {
+fn read_metadata(path: &Path) -> Result<Option<Vec<u8>>, String> {
     // Reject links and special files before opening old package metadata.
     match fs::symlink_metadata(path) {
         Ok(meta) if !meta.is_file() => return Err("Expected a regular metadata file".into()),
@@ -27,12 +27,57 @@ fn metadata(path: &Path) -> Result<Option<Value>, String> {
     if content.len() > 4 * 1024 * 1024 {
         return Err("Plugin preflight metadata exceeds 4 MiB".into());
     }
+    Ok(Some(content))
+}
+
+fn metadata(path: &Path) -> Result<Option<Value>, String> {
+    let Some(content) = read_metadata(path)? else {
+        return Ok(None);
+    };
     let value: Value =
         serde_json::from_slice(&content).map_err(|e| format!("Invalid {}: {e}", path.display()))?;
     if !value.is_object() {
         return Err(format!("Invalid metadata: {}", path.display()));
     }
     Ok(Some(value))
+}
+
+// Old package metadata is advisory. Only the running Host can verify trust,
+// current revocations, per-user overrides and the executable selected for a call.
+fn previous_preinstall(
+    previous: &Path,
+    info: &Value,
+    rows: &[Value],
+) -> Result<Option<Value>, String> {
+    use sha2::{Digest, Sha256};
+    let Some(expected) = info["preinstallSha256"].as_str() else {
+        return Ok(None);
+    };
+    let root = previous.join("preinstalled");
+    if root.is_symlink() {
+        return Err("Invalid preinstall directory".into());
+    }
+    let bytes = read_metadata(&root.join("preinstall.json"))?
+        .ok_or("Missing previous preinstall receipt")?;
+    if format!("{:x}", Sha256::digest(&bytes)) != expected {
+        return Err("Previous preinstall receipt changed".into());
+    }
+    let receipt: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if receipt["schemaVersion"] != 1 || receipt["target"] != info["platform"] {
+        return Err("Invalid previous preinstall receipt".into());
+    }
+    for uri in rows {
+        let plugin = uri
+            .as_str()
+            .and_then(NativePlugin::from_uri)
+            .ok_or("Unknown plugin")?;
+        let item = &receipt["plugins"][plugin.slug()];
+        if item["version"].as_str().is_none_or(str::is_empty) || item["target"] != receipt["target"]
+        {
+            return Err("Missing previous plugin identity".into());
+        }
+    }
+    Ok(Some(receipt))
 }
 
 fn inventory(dirs: &UserDirectories, previous: &Path) -> Result<Value, String> {
@@ -65,7 +110,12 @@ fn inventory(dirs: &UserDirectories, previous: &Path) -> Result<Value, String> {
                 .is_some_and(|uri| NativePlugin::from_uri(uri).is_some() && seen.insert(uri))
         })
     });
+    let preinstall = match (old.as_ref(), bundles) {
+        (Some(info), Some(rows)) if !rows.is_empty() => previous_preinstall(previous, info, rows)?,
+        _ => None,
+    };
     let package = match (version, declared, bundles, provider.is_file()) {
+        (Some(_), Some(_), Some(_), false) if preinstall.is_some() => "independentPreinstall",
         (Some(_), None, _, true) => "providerPresent",
         (Some(_), Some(_), Some(rows), false) if rows.is_empty() => "coreOnly",
         (Some(_), Some(_), Some(rows), true) if !rows.is_empty() => "providerPresent",
@@ -83,10 +133,12 @@ fn inventory(dirs: &UserDirectories, previous: &Path) -> Result<Value, String> {
             .join("registry-v2.sqlite3")
             .try_exists()
             .map_err(|e| e.to_string())?;
-        let check = !plugin.bundled() || registry;
+        let check =
+            !plugin.bundled() || registry || preinstall.is_some() || package == "providerPresent";
         entries.push(json!({
             "uri":uri, "registrationId":plugin.registration_id(), "disabled":disabled.iter().any(|id|id==uri),
-            "previouslyBundled":previously_bundled, "bundled":plugin.bundled(), "registryPresent":registry,
+            "previouslyBundled":previously_bundled,
+            "previousBundledVersion":preinstall.as_ref().and_then(|receipt|receipt["plugins"][plugin.slug()]["version"].as_str()), "bundled":plugin.bundled(), "registryPresent":registry,
             "policy":if check {"checkHostRegistration"} else {"keepBundled"}
         }));
     }

@@ -296,3 +296,37 @@ fn discovery_uses_only_fresh_signed_availability_and_keeps_offline_withdrawals()
         assert!(withdrawn.check(NativePlugin::Pdf, &r).is_err());
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn baseline_identity_is_distinct_from_the_machine_abi() {
+    let f = Fixture::new();
+    let mut item = f.release(&target(), "1.0.0");
+    let mut descriptor = serde_json::from_str::<Value>(&item.manifest).unwrap()["payload"].clone();
+    descriptor["minGlibc"] = json!([999, 0]);
+    item.manifest = String::from_utf8(sign(&descriptor, &f.publisher)).unwrap();
+    let bytes = f.index(&[item.clone()], 1, &[]);
+    let (snapshot, catalog) = parse_index(&bytes, &f.trust, None).unwrap();
+    assert!(catalog.releases(NativePlugin::Pdf).is_empty());
+    verify_identity(NativePlugin::Pdf, &item, &snapshot, &catalog).unwrap();
+    item.executable_size += 1;
+    assert!(verify_identity(NativePlugin::Pdf, &item, &snapshot, &catalog).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn redirected_cache_and_registry_cannot_be_treated_as_a_new_user() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("plugins/managed");
+    fs::create_dir_all(&store).unwrap();
+    let cache = store.join("marketplace-v2.json");
+    assert!(open_snapshot(&cache).unwrap().is_none());
+    symlink("missing", &cache).unwrap();
+    assert!(open_snapshot(&cache).is_err());
+    symlink("missing", store.join("registry-v2.sqlite3")).unwrap();
+    assert!(super::super::store::registry(&store).is_err());
+    let directory = store.join("bad");
+    fs::create_dir(&directory).unwrap();
+    assert!(open_snapshot(&directory).is_err());
+}

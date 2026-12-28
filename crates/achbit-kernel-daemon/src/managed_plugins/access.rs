@@ -1,6 +1,6 @@
 //! Re-check revocation at consumption, including after a disable/enable cycle.
 use super::{
-    catalog,
+    catalog, preinstall,
     store::{self, Installed, Registry},
     NativePlugin,
 };
@@ -13,9 +13,6 @@ use std::{
 };
 
 pub(crate) enum Selection {
-    Bundled {
-        generation: u64,
-    },
     Removed,
     Installed {
         executable: PathBuf,
@@ -151,7 +148,10 @@ pub(super) fn revision(plugin: NativePlugin, reg: &Registry) -> Result<u64, Stri
     // Keep JSON integers exactly representable by all clients.
     let bytes = Sha256::digest(
         format!(
-            "{}:{}:{}",
+            "{}:{}:{}:{}",
+            preinstall::release(plugin)
+                .map(|r| r.map_or("absent", |r| r.sha256.as_str()))
+                .unwrap_or("invalid"),
             reg.revision,
             exposure(plugin, reg)?,
             enabled(plugin)?
@@ -215,10 +215,14 @@ fn receipt(path: &Path) -> Result<Value, String> {
 fn checked_path(plugin: NativePlugin, root: &Path, item: &Installed) -> Result<PathBuf, String> {
     catalog::check_installed(plugin, &item.release)?;
     let file = executable(plugin, root, item)?;
+    check_file(&file, item.release.executable_size)?;
+    Ok(file)
+}
+pub(super) fn check_file(file: &Path, expected_size: u64) -> Result<(), String> {
     let meta = file
         .symlink_metadata()
         .map_err(|e| format!("Native plugin: {e}"))?;
-    if !meta.is_file() || meta.len() != item.release.executable_size {
+    if !meta.is_file() || meta.len() != expected_size {
         return Err("Native plugin file has changed. Repair the installed version.".into());
     }
     #[cfg(unix)]
@@ -228,7 +232,7 @@ fn checked_path(plugin: NativePlugin, root: &Path, item: &Installed) -> Result<P
             return Err("Native plugin is not executable".into());
         }
     }
-    Ok(file)
+    Ok(())
 }
 
 pub(super) fn validate(
@@ -276,7 +280,17 @@ pub(crate) fn selection(plugin: NativePlugin) -> Result<Selection, String> {
     let generation = exposure(plugin, &reg)?;
     match reg.current {
         Some(item) => Ok(Selection::Installed {
-            executable: validate(plugin, &root, &item, false)?,
+            executable: {
+                crate::local_agent_cli::NativeExecutable::check_runtime(plugin)?;
+                let program = validate(plugin, &root, &item, false)?;
+                super::status_projection::reject_known_damage(
+                    plugin,
+                    &program,
+                    &item.release.executable_sha256,
+                    false,
+                )?;
+                program
+            },
             lease: super::ReaderLease::acquire(
                 store::objects(plugin, &root)?.join(&item.instance),
             )?,
@@ -284,18 +298,39 @@ pub(crate) fn selection(plugin: NativePlugin) -> Result<Selection, String> {
             generation,
         }),
         None if reg.removed || !plugin.bundled() => Ok(Selection::Removed),
-        None => Ok(Selection::Bundled { generation }),
+        None => {
+            #[cfg(test)]
+            if option_env!("ACHBIT_PREINSTALL_SHA256").is_none() {
+                let executable = PathBuf::from(plugin.entry());
+                return Ok(Selection::Installed {
+                    lease: super::ReaderLease::acquire(executable.clone())?,
+                    executable,
+                    sha256: String::new(),
+                    generation,
+                });
+            }
+            let executable = preinstall::validate(plugin, false)?;
+            let lease = super::ReaderLease::acquire(
+                executable
+                    .parent()
+                    .ok_or("Missing application directory")?
+                    .to_owned(),
+            )?;
+            let release = preinstall::release(plugin)?.ok_or("Missing desktop plugin")?;
+            super::status_projection::reject_known_damage(
+                plugin,
+                &executable,
+                &release.executable_sha256,
+                true,
+            )?;
+            Ok(Selection::Installed {
+                executable,
+                lease,
+                sha256: release.executable_sha256.clone(),
+                generation,
+            })
+        }
     }
-}
-
-pub(crate) fn verify_bundled_execution(
-    plugin: NativePlugin,
-    generation: u64,
-) -> Result<(), String> {
-    if !plugin.bundled() {
-        return Err("This Host does not bundle Native plugin".into());
-    }
-    verify_selection(plugin, generation)
 }
 
 fn verify_selection(plugin: NativePlugin, generation: u64) -> Result<(), String> {
@@ -313,6 +348,21 @@ pub(crate) fn verify_execution(
     generation: u64,
 ) -> Result<(), String> {
     verify_selection(plugin, generation)?;
+    #[cfg(test)]
+    if option_env!("ACHBIT_PREINSTALL_SHA256").is_none()
+        && plugin.bundled()
+        && path == Path::new(plugin.entry())
+        && sha256.is_empty()
+    {
+        return Ok(());
+    }
+    if plugin.bundled() && preinstall::path(plugin).as_deref() == Ok(path) {
+        let release = preinstall::release(plugin)?.ok_or("Missing application release")?;
+        if release.executable_sha256 != sha256 || preinstall::validate(plugin, false)? != path {
+            return Err("The application release no longer matches the request".into());
+        }
+        return Ok(());
+    }
     let root = store::root(plugin)?;
     let directory = path.parent().ok_or("Missing Native plugin directory")?;
     let release = receipt(path)?;

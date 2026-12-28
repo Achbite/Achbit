@@ -432,6 +432,9 @@ fn run(
     if let Some(release) = &plan.release {
         catalog::check_release(plugin, release)?;
     }
+    if plan.action == Restore {
+        super::preinstall::validate(plugin, true)?;
+    }
     let retired = store::write(root, |records| {
         validate(plugin, plan, records)?;
         let reg = &mut records.registry;

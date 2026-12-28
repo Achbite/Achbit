@@ -1,5 +1,5 @@
 //! Bind a native call to the executable selected when preparing the model request.
-use crate::managed_plugins::{verify_bundled_execution, verify_execution, Selection};
+use crate::managed_plugins::{verify_execution, Selection};
 use achbit_host_connection::plugin_artifact::NativePlugin;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -21,23 +21,16 @@ pub(crate) fn unavailable_code(plugin: NativePlugin) -> &'static str {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(crate) enum NativeBinding {
-    Bundled {
-        #[serde(skip)]
-        plugin: NativePlugin,
-        generation: u64,
-    },
-    Installed {
-        #[serde(skip)]
-        plugin: NativePlugin,
-        sha256: String,
-        generation: u64,
-        #[serde(skip)]
-        _lease: std::sync::Arc<crate::managed_plugins::ReaderLease>,
-    },
+pub(crate) struct NativeBinding {
+    #[serde(skip)]
+    pub(crate) plugin: NativePlugin,
+    pub(crate) sha256: String,
+    pub(crate) generation: u64,
+    #[serde(skip)]
+    pub(crate) _lease: std::sync::Arc<crate::managed_plugins::ReaderLease>,
 }
 
-/// A prepared provider is immutable for the life of a model request. Installed
+/// A prepared executable is immutable for the life of a model request. Installed
 /// bytes stay leased while later requests can pick up a different release.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct NativeExecutable {
@@ -53,82 +46,133 @@ const SANDBOX_LIBRARIES: [&str; 4] = [
     "/lib/aarch64-linux-gnu/libgcc_s.so.1",
 ];
 
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const SYSTEM_BWRAP: &str = "/usr/bin/bwrap";
+
+// Never consult PATH or a workspace for a sandbox. The portable Linux package
+// carries the exact helper whose digest was pinned when building this Host.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn github_sandbox() -> Result<Option<(PathBuf, &'static str)>, String> {
+    use std::os::unix::fs::PermissionsExt;
+    if SANDBOX_LIBRARIES
+        .iter()
+        .any(|library| !Path::new(library).is_file())
+        || fs::read_to_string("/proc/sys/user/max_user_namespaces").is_ok_and(|n| n.trim() == "0")
+    {
+        return Err("Independent GitHub requires Bubblewrap, user namespaces and the supported Linux ARM64 runtime on this Host.".into());
+    }
+    if fs::metadata(SYSTEM_BWRAP).is_ok_and(|f| f.is_file() && f.permissions().mode() & 0o111 != 0)
+    {
+        return Ok(None);
+    }
+    let digest = option_env!("ACHBIT_BWRAP_SHA256")
+        .ok_or("Independent GitHub requires Bubblewrap on this Host.")?;
+    let path = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name("bwrap");
+    verify_sandbox(&path, digest)
+        .map_err(|error| format!("Cannot verify packaged Bubblewrap: {error}"))?;
+    Ok(Some((path, digest)))
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn verify_sandbox(path: &Path, expected: &str) -> io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let input = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = input.metadata()?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Expected an executable file",
+        ));
+    }
+    let mut digest = Sha256::new();
+    let limit = 4 * 1024 * 1024;
+    let size = io::copy(&mut input.take(limit + 1), &mut digest)?;
+    if size > limit || format!("{:x}", digest.finalize()) != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Bubblewrap helper changed",
+        ));
+    }
+    Ok(())
+}
+
+// The isolated executable is created under the user data root even for a
+// desktop preload. Check the closest existing parent on a new installation.
+#[cfg(target_os = "linux")]
+fn check_execution_volume(path: &Path) -> Result<(), String> {
+    use rustix::fs::{statvfs, StatVfsMountFlags};
+    for dir in path.ancestors() {
+        match statvfs(dir) {
+            Ok(fs) if fs.f_flag.contains(StatVfsMountFlags::NOEXEC) => {
+                return Err("This Host prohibits execution from the plugin data volume (noexec). Reinstalling the plugin will not help. Contact the Host administrator.".into());
+            }
+            Ok(_) => return Ok(()),
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(e) => return Err(format!("Check plugin execution volume: {e}")),
+        }
+    }
+    Err("Missing plugin execution volume".into())
+}
+
 impl NativeExecutable {
     /// Discovery may inspect local prerequisites, but must never spawn a process.
     pub(crate) fn check_runtime(plugin: NativePlugin) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        {
+            let dirs =
+                achbit_host_connection::UserDirectories::resolve().map_err(|e| e.to_string())?;
+            check_execution_volume(&dirs.data_dir.join("plugins"))?;
+        }
         if plugin != NativePlugin::Github {
             return Ok(());
         }
         #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
         {
-            use std::os::unix::fs::PermissionsExt;
-            if fs::metadata("/usr/bin/bwrap")
-                .is_ok_and(|f| f.is_file() && f.permissions().mode() & 0o111 != 0)
-                && SANDBOX_LIBRARIES
-                    .iter()
-                    .all(|library| Path::new(library).is_file())
-                && !fs::read_to_string("/proc/sys/user/max_user_namespaces")
-                    .is_ok_and(|n| n.trim() == "0")
-            {
-                return Ok(());
-            }
+            github_sandbox().map(|_| ())
         }
-        Err("Independent GitHub requires Bubblewrap, user namespaces and the supported Linux ARM64 runtime on this Host.".into())
+        #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+        {
+            Err("Independent GitHub requires Bubblewrap, user namespaces and the supported Linux ARM64 runtime on this Host.".into())
+        }
     }
 
-    pub(crate) fn from_selection(
-        plugin: NativePlugin,
-        selection: Selection,
-        bundled: &Path,
-    ) -> Option<Self> {
-        let (executable, binding) = match selection {
-            Selection::Removed => return None,
-            Selection::Bundled { generation } => (
-                bundled.to_owned(),
-                NativeBinding::Bundled { plugin, generation },
-            ),
-            Selection::Installed {
-                executable,
-                sha256,
-                generation,
-                lease,
-            } => (
-                executable,
-                NativeBinding::Installed {
-                    plugin,
-                    sha256,
-                    generation,
-                    _lease: lease,
-                },
-            ),
+    pub(crate) fn from_selection(plugin: NativePlugin, selection: Selection) -> Option<Self> {
+        let Selection::Installed {
+            executable,
+            sha256,
+            generation,
+            lease,
+        } = selection
+        else {
+            return None;
         };
         Some(Self {
             executable,
-            binding,
+            binding: NativeBinding {
+                plugin,
+                sha256,
+                generation,
+                _lease: lease,
+            },
         })
     }
 }
 
 impl NativeBinding {
-    pub(super) fn image(
-        &self,
-        executable: &Path,
-    ) -> Result<Option<ReaderImage>, super::McpRuntimeError> {
-        match self {
-            Self::Installed { sha256, .. } => ReaderImage::prepare(executable, sha256)
-                .map(Some)
-                .map_err(|error| self.unavailable(error.to_string())),
-            Self::Bundled { .. } => Ok(None),
-        }
+    pub(super) fn image(&self, executable: &Path) -> Result<ReaderImage, super::McpRuntimeError> {
+        ReaderImage::prepare(executable, &self.sha256)
+            .map_err(|error| self.unavailable(error.to_string()))
     }
 
     pub(super) fn unavailable(&self, message: String) -> super::McpRuntimeError {
-        let plugin = match self {
-            Self::Bundled { plugin, .. } | Self::Installed { plugin, .. } => *plugin,
-        };
         super::McpRuntimeError::new(
-            unavailable_code(plugin),
-            format!("{message} The selected {} is unavailable. Use plugin.search to check alternatives if needed. Do not repeat denied requests or run management commands.", plugin.name()),
+            unavailable_code(self.plugin),
+            format!("{message} The selected {} is unavailable. Use plugin.search to check alternatives if needed. Do not repeat denied requests or run management commands.", self.plugin.name()),
         )
     }
 
@@ -136,26 +180,16 @@ impl NativeBinding {
         &self,
         command: &mut Command,
     ) -> Result<(), super::McpRuntimeError> {
-        if let Self::Installed { plugin, .. } = self {
-            if plugin.descriptor().effect == "networkRead" {
-                proxy_environment(command, |key| std::env::var_os(key)).map_err(|message| {
-                    super::McpRuntimeError::new("native_proxy_unsupported", message)
-                })?;
-            }
+        if self.plugin.descriptor().effect == "networkRead" {
+            proxy_environment(command, |key| std::env::var_os(key)).map_err(|message| {
+                super::McpRuntimeError::new("native_proxy_unsupported", message)
+            })?;
         }
         Ok(())
     }
 
     pub(super) fn authorize(&self, executable: &Path) -> Result<(), String> {
-        match self {
-            Self::Bundled { plugin, generation } => verify_bundled_execution(*plugin, *generation),
-            Self::Installed {
-                plugin,
-                sha256,
-                generation,
-                ..
-            } => verify_execution(*plugin, executable, sha256, *generation),
-        }
+        verify_execution(self.plugin, executable, &self.sha256, self.generation)
     }
 }
 
@@ -176,9 +210,30 @@ impl ReaderImage {
     }
 
     fn copy_from(source: &Path, expected: &str, plugins: &Path) -> io::Result<Self> {
-        let directory = tempfile::Builder::new()
-            .prefix(".reader-")
-            .tempdir_in(plugins)?;
+        // A desktop can execute a baseline plugin before its first market
+        // installation has created the user store.
+        if !plugins.try_exists()? {
+            let mut root = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                root.mode(0o700);
+            }
+            root.recursive(true).create(plugins)?;
+        }
+        if !plugins.symlink_metadata()?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Expected a plugin directory",
+            ));
+        }
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let directory = builder.prefix(".reader-").tempdir_in(plugins)?;
         let path = directory
             .path()
             .join(format!("reader{}", std::env::consts::EXE_SUFFIX));
@@ -255,15 +310,39 @@ impl ReaderImage {
 impl ReaderImage {
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     pub(super) fn github_command(&self) -> Result<Command, super::McpRuntimeError> {
+        let portable = github_sandbox()
+            .map_err(|error| super::McpRuntimeError::new("github_isolation_unavailable", error))?;
+        self.sandboxed_command(
+            portable
+                .as_ref()
+                .map(|(path, digest)| (path.as_path(), *digest)),
+        )
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    fn sandboxed_command(
+        &self,
+        portable: Option<(&Path, &str)>,
+    ) -> Result<Command, super::McpRuntimeError> {
         use std::os::{fd::AsRawFd, unix::process::CommandExt};
         let fd = self._file.as_raw_fd();
-        if fd < 3 || NativeExecutable::check_runtime(NativePlugin::Github).is_err() {
+        if fd < 3 {
             return Err(super::McpRuntimeError::new(
                 "github_isolation_unavailable",
                 "GitHub requires a working Bubblewrap sandbox on this Host.",
             ));
         }
-        let mut command = Command::new("/usr/bin/bwrap");
+        let helper = portable
+            .map(|(path, digest)| Self::copy_from(path, digest, self.directory.path()))
+            .transpose()
+            .map_err(|e| {
+                super::McpRuntimeError::new("github_isolation_unavailable", e.to_string())
+            })?;
+        let mut command = Command::new(
+            helper
+                .as_ref()
+                .map_or(Path::new(SYSTEM_BWRAP), |image| image.program.as_path()),
+        );
         command
             .current_dir(self.directory.path())
             .env_clear()
@@ -294,6 +373,8 @@ impl ReaderImage {
         // grants bwrap this fd, which is consumed before plugin execution.
         unsafe {
             command.pre_exec(move || {
+                // Retain the verified helper's executable descriptor through exec.
+                let _keep_alive = &helper;
                 if libc::lseek(fd, 0, libc::SEEK_SET) < 0 || libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -371,7 +452,9 @@ mod tests {
 
     #[test]
     fn revoked_binding_preserves_failure_and_routes_back_to_discovery() {
-        let binding = NativeBinding::Bundled {
+        let binding = NativeBinding {
+            _lease: crate::managed_plugins::ReaderLease::acquire("test-revoked".into()).unwrap(),
+            sha256: "a".repeat(64),
             plugin: NativePlugin::Github,
             generation: 1,
         };
@@ -381,6 +464,46 @@ mod tests {
         assert!(error.message.contains("plugin.search"));
         assert!(!error.message.contains("achbit-cli"));
         assert!(!error.message.contains("Ask the user"));
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    #[test]
+    fn portable_sandbox_must_be_the_pinned_program_and_stays_bound() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("bwrap");
+        fs::copy(SYSTEM_BWRAP, &path).unwrap();
+        let expected = format!("{:x}", Sha256::digest(fs::read(&path).unwrap()));
+        verify_sandbox(&path, &expected).unwrap();
+        let image = ReaderImage::copy_from(&path, &expected, root.path()).unwrap();
+        let env = Path::new("/usr/bin/env");
+        let env_digest = format!("{:x}", Sha256::digest(fs::read(env).unwrap()));
+        let probe = ReaderImage::copy_from(env, &env_digest, root.path()).unwrap();
+        let mut command = probe.sandboxed_command(Some((&path, &expected))).unwrap();
+        fs::write(&path, b"tamper").unwrap();
+        assert!(probe.sandboxed_command(Some((&path, &expected))).is_err());
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(String::from_utf8(result.stdout)
+            .unwrap()
+            .lines()
+            .all(|line| line == "PWD=/"));
+        assert!(verify_sandbox(&path, &expected).is_err());
+        assert!(ReaderImage::copy_from(&path, &expected, root.path()).is_err());
+        assert!(image
+            .command()
+            .arg("--version")
+            .output()
+            .unwrap()
+            .status
+            .success());
+        fs::remove_file(&path).unwrap();
+        symlink(SYSTEM_BWRAP, &path).unwrap();
+        assert!(verify_sandbox(&path, &expected).is_err());
     }
 
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
@@ -499,6 +622,34 @@ mod tests {
             .unwrap();
         assert!(process.child.wait().unwrap().success());
         assert_eq!(stdout.trim(), "bound");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_clean_install_needs_no_existing_user_plugin_storage() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("program");
+        fs::write(&source, b"preinstalled").unwrap();
+        let expected = format!("{:x}", Sha256::digest(b"preinstalled"));
+        let root = dir.path().join("data/plugins");
+        let image = ReaderImage::copy_from(&source, &expected, &root).unwrap();
+        assert_eq!(
+            image
+                .directory
+                .path()
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o077,
+            0
+        );
+        drop(image);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        let redirect = dir.path().join("redirect");
+        symlink(&root, &redirect).unwrap();
+        assert!(ReaderImage::copy_from(&source, &expected, &redirect).is_err());
     }
 
     #[test]
