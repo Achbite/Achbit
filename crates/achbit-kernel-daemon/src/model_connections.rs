@@ -195,15 +195,45 @@ pub(crate) fn read_secret(
     }
 }
 
+/// Model writes take the GUI lock, then the configuration's model lock,
+/// then (for a combined save) the ordinary user settings lock.
+pub(crate) fn begin_profile_edit(
+    gui: &GuiState,
+    changing_credentials: bool,
+) -> Result<credential_vault::ModelStoreLock, String> {
+    let paths = &gui.paths;
+    let lock = credential_vault::lock_model_store(paths)?;
+    credential_vault::install_pending_profile(paths)?;
+    // A directory blocks profile delivery. A credential edit still commits
+    // its redo record when no competing file exists. Profile-only saves must
+    // always verify a readable snapshot, even for an unchanged default.
+    if changing_credentials && paths.llm_profiles_path.is_dir() {
+        return Ok(lock);
+    }
+    let current =
+        LlmProfileStore::load_with_secrets(&paths.llm_profiles_path, &paths.llm_secrets_path);
+    let value = match current {
+        LlmProfileStore::Ready(value) | LlmProfileStore::InvalidDefault { value, .. } => value,
+        LlmProfileStore::Unavailable(message) => return Err(message),
+    };
+    if &value != stored_document(gui)? {
+        return Err("Model configuration changed. Restart this Host before saving.".into());
+    }
+    Ok(lock)
+}
+
 pub(crate) fn store(
     gui: &mut GuiState,
     next: Value,
     changes: Option<credential_vault::Changes>,
 ) -> Result<(), String> {
-    store_in(gui, next, changes.unwrap_or_default(), None).map_err(String::from)
+    let changes = changes.unwrap_or_default();
+    let writer = begin_profile_edit(gui, !changes.is_empty())?;
+    store_locked(&writer, gui, next, changes, None).map_err(String::from)
 }
 
-pub(crate) fn store_in(
+pub(crate) fn store_locked(
+    _writer: &credential_vault::ModelStoreLock,
     gui: &mut GuiState,
     next: Value,
     changes: credential_vault::Changes,
@@ -215,8 +245,6 @@ pub(crate) fn store_in(
         .iter()
         .map(|(key, value)| (key.clone(), value.is_none()))
         .collect();
-    // A committed index already owns the new references, even when installing
-    // its profile failed. Further edits must compare against that same profile.
     let result = credential_vault::update(&gui.paths, &next, changes, destination);
     if matches!(result, Err(credential_vault::UpdateError::BeforeCommit(_))) {
         return result;
@@ -774,7 +802,7 @@ fn build_catalog() -> ModelCatalog {
 }
 
 pub(crate) fn summary(gui: &GuiState) -> Result<Value, String> {
-    let keys = credential_vault::keys(&gui.paths.llm_secrets_path)?;
+    let revisions = credential_vault::active_revisions(&gui.paths)?;
     let values = connections(gui)?
         .iter()
         .map(|connection| {
@@ -788,16 +816,19 @@ pub(crate) fn summary(gui: &GuiState) -> Result<Value, String> {
                 .credential_ref
                 .as_deref()
                 .and_then(local_secret_ref_key);
-            let configured = key.is_some_and(|key| keys.contains(key));
-            if let Some(binding) = model_auth::subscription_binding(gui, connection) {
+            let revision = key.and_then(|key| revisions.get(key));
+            let configured = revision.is_some();
+            let rejected = key
+                .and_then(|key| gui.rejected_subscriptions.get(key))
+                .is_some_and(|(id, _)| Some(id) == revision);
+            if let Some(binding) =
+                model_auth::binding_for_revision(gui, connection, revision.map(String::as_str))
+            {
                 value["subscriptionBinding"] = json!(binding);
             }
             value["authStatus"] = json!(match connection.credential_kind.as_str() {
                 "none" => "ready",
-                "oauth"
-                    if !configured
-                        || key.is_some_and(|key| gui.rejected_subscriptions.contains_key(key)) =>
-                    "needsLogin",
+                "oauth" if !configured || rejected => "needsLogin",
                 _ if configured => "ready",
                 "apiKey"
                     if connection.credential_ref.is_none()
@@ -1169,7 +1200,10 @@ mod tests {
         assert_eq!(fs::read(&gui.paths.llm_profiles_path).unwrap(), saved);
         // Older edits still load. Unrelated fields can be saved without rewriting the budget.
         validate_llm_profile_store(&next).unwrap();
-        gui.llm_profiles = LlmProfileStore::Ready(next.clone());
+        atomic_write_json(&gui.paths.llm_profiles_path, &next).unwrap();
+        drop(gui);
+        let mut gui = GuiState::open_at(root.path()).unwrap();
+        assert_eq!(document(&gui).unwrap(), next);
         next["profiles"][0]["name"] = json!("Renamed");
         store(&mut gui, next.clone(), None).unwrap();
         use crate::local_agent_provider_runtime::ProviderRuntimeRegistry;

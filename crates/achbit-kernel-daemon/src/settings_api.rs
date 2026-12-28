@@ -546,7 +546,7 @@ fn persist_conversation_defaults(
     previous_raw: &Value,
     changes: &Value,
 ) -> Result<(), String> {
-    credential_vault::install_pending_profile(&gui.paths)?;
+    let _writer = model_connections::begin_profile_edit(gui, false)?;
     let model_changed = previous_profiles != profiles;
     if model_changed {
         atomic_write_json(&gui.paths.llm_profiles_path, profiles)?;
@@ -559,17 +559,27 @@ fn persist_conversation_defaults(
         None,
     ) {
         if model_changed {
-            atomic_write_json(&gui.paths.llm_profiles_path, previous_profiles).map_err(
-                |rollback| format!("{error}; model defaults rollback failed: {rollback}"),
-            )?;
+            rollback_model_defaults(&gui.paths.llm_profiles_path, profiles, previous_profiles)
+                .map_err(|rollback| {
+                    format!("{error}; model defaults rollback failed: {rollback}")
+                })?;
         }
         return Err(error);
     }
     Ok(())
 }
 
+fn rollback_model_defaults(path: &FsPath, written: &Value, previous: &Value) -> Result<(), String> {
+    if read_optional_json_file(path)?.as_ref() != Some(written) {
+        return Err(
+            "Model configuration changed during rollback. The newer file is retained.".into(),
+        );
+    }
+    atomic_write_json(path, previous)
+}
+
 fn select_default_profile(gui: &mut GuiState, id: &str) -> Result<(), String> {
-    credential_vault::install_pending_profile(&gui.paths)?;
+    let _writer = model_connections::begin_profile_edit(gui, false)?;
     gui.llm_profiles
         .select_default(&gui.paths.llm_profiles_path, id)
 }

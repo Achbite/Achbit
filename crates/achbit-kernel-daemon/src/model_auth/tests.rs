@@ -471,3 +471,148 @@ async fn a_committed_deletion_invalidates_pending_sign_in_before_id_reuse() {
     assert!(worker.unwrap().await.unwrap_err().is_cancelled());
     assert!(tx.is_closed());
 }
+
+fn open_other_data_root(gui: &GuiState) -> GuiState {
+    let mut paths = gui.paths.directories.clone();
+    paths.data_dir = paths.data_dir.with_file_name("other-data");
+    GuiState::open_in(&paths).unwrap()
+}
+
+#[test]
+fn shared_config_relogin_rejects_another_hosts_stale_logout() {
+    let (_root, mut first, bound, previous) = fixture();
+    let target = LogoutTarget {
+        expected_binding: subscription_binding(&first, &bound).unwrap(),
+    };
+    let stale_binding = target.expected_binding.clone();
+    let old_revision = credential_vault::active_revisions(&first.paths)
+        .unwrap()
+        .into_values()
+        .next()
+        .unwrap();
+    let mut second = open_other_data_root(&first);
+    let replacement = Credential {
+        refresh_token: "other-login".into(),
+        ..previous
+    };
+    sign_in(&mut second, &bound.id, &replacement);
+    assert_eq!(
+        model_connections::document(&first).unwrap(),
+        model_connections::document(&second).unwrap()
+    );
+    let stale = clear_login(&mut first, &bound.id, Some(target));
+    assert_eq!(stale.error.as_deref(), Some("subscription_binding_changed"));
+    assert!(write_credential(
+        &mut first,
+        &bound.id,
+        &replacement,
+        credential_vault::Storage::System,
+        Some(old_revision)
+    )
+    .is_err());
+    assert_eq!(
+        current_grant(&second, &bound).unwrap().refresh_token,
+        "other-login"
+    );
+    let fresh = subscription_binding(&first, &bound).unwrap();
+    assert_ne!(fresh, stale_binding);
+    assert!(
+        clear_login(
+            &mut first,
+            &bound.id,
+            Some(LogoutTarget {
+                expected_binding: fresh
+            })
+        )
+        .ok
+    );
+    assert!(current_grant(&second, &bound).is_err());
+}
+
+#[test]
+fn shared_config_relogin_preserves_another_connections_grant() {
+    let (_root, mut gui, bound, previous) = fixture();
+    let mut profiles = model_connections::document(&gui).unwrap();
+    let mut other = bound.clone();
+    other.id = "connection:other".into();
+    profiles["connections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(other));
+    model_connections::store(&mut gui, profiles, None).unwrap();
+    sign_in(
+        &mut gui,
+        &bound.id,
+        &Credential {
+            refresh_token: "replacement".into(),
+            ..previous.clone()
+        },
+    );
+    assert_eq!(
+        current_grant(&gui, &other).unwrap().refresh_token,
+        previous.refresh_token
+    );
+    let current = model_connections::connection(&gui, &bound.id).unwrap();
+    assert_ne!(current.credential_ref, other.credential_ref);
+    assert_eq!(
+        current_grant(&gui, &current).unwrap().refresh_token,
+        "replacement"
+    );
+    assert!(clear_login(&mut gui, &bound.id, None).ok);
+    assert_eq!(
+        current_grant(&gui, &other).unwrap().refresh_token,
+        previous.refresh_token
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_config_other_host_startup_keeps_the_active_hosts_ephemeral_login_private() {
+    let (root, mut first, bound, previous) = fixture();
+    save_login(
+        &mut first,
+        &bound.id,
+        &previous,
+        credential_vault::Storage::Ephemeral,
+    )
+    .unwrap();
+    let second = open_other_data_root(&first);
+    assert_eq!(
+        current_grant(&first, &bound).unwrap().refresh_token,
+        previous.refresh_token
+    );
+    assert!(current_grant(&second, &bound).is_err());
+    assert_eq!(
+        model_connections::summary(&second).unwrap()["connections"][0]["authStatus"],
+        "needsLogin"
+    );
+    drop(second);
+    drop(first);
+    let reopened = GuiState::open_at(root.path()).unwrap();
+    assert!(current_grant(&reopened, &bound).is_err());
+    assert_eq!(
+        model_connections::summary(&reopened).unwrap()["connections"][0]["authStatus"],
+        "needsLogin"
+    );
+}
+
+#[test]
+fn shared_config_relogin_supersedes_a_previous_refresh_rejection() {
+    let (_root, mut first, bound, previous) = fixture();
+    let mut second = open_other_data_root(&first);
+    let failure = RefreshFailure {
+        message: "fixture rejection".into(),
+        needs_login: true,
+    };
+    assert!(finish_refresh(&mut first, &bound, &previous, Err(failure)).is_err());
+    assert_eq!(
+        model_connections::summary(&first).unwrap()["connections"][0]["authStatus"],
+        "needsLogin"
+    );
+    sign_in(&mut second, &bound.id, &previous);
+    assert_eq!(
+        model_connections::summary(&first).unwrap()["connections"][0]["authStatus"],
+        "ready"
+    );
+    assert!(current_grant(&first, &bound).is_ok());
+}

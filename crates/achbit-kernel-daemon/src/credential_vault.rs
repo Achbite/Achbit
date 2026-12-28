@@ -1,4 +1,4 @@
-//! The root owner lease serializes writers across Host processes. The index holds
+//! The model store lock serializes writers sharing a configuration root. The index holds
 //! opaque entry references and a redo record. Credential values stay in their backend.
 use crate::{llm_secret_store_is_current, read_optional_json_file, HostPaths};
 use serde::{Deserialize, Serialize};
@@ -339,8 +339,35 @@ fn remove_file(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Profile-only writers hold the GUI lock. Clear any committed redo before
-/// accepting another default, without touching the credential backends.
+pub(crate) struct ModelStoreLock {
+    _file: fs::File,
+}
+
+/// Hosts can share a configuration directory even when their data roots
+/// (and hence their lifetime leases) are different. Never wait for another
+/// Host's credential prompt while holding a GUI or runtime transition lock.
+pub(crate) fn lock_model_store(paths: &HostPaths) -> Result<ModelStoreLock, String> {
+    let directory = &paths.directories.config_dir;
+    fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(directory.join("model-write.lock"))
+        .map_err(|e| e.to_string())?;
+    fs2::FileExt::try_lock_exclusive(&lock).map_err(|e| {
+        if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
+            "Model configuration is busy in another Host. Try again.".to_owned()
+        } else {
+            e.to_string()
+        }
+    })?;
+    Ok(ModelStoreLock { _file: lock })
+}
+
+/// Clear any committed redo under the model store lock before comparing
+/// the previous profile, without touching the credential backends.
 pub(crate) fn install_pending_profile(paths: &HostPaths) -> Result<(), String> {
     if let Some(mut index) = load(&paths.llm_secrets_path)? {
         install_profile(paths, &mut index)?;
@@ -438,10 +465,14 @@ fn get(paths: &HostPaths, key: &str, storage: Storage) -> Result<Option<String>,
     Ok(Some(value))
 }
 
-/// The caller holds the GUI state lock; a retry and a credential edit cannot race.
+/// A read can complete a pending migration and its associated profile install.
 pub(crate) fn read(paths: &HostPaths, key: &str) -> Result<Option<String>, String> {
     let legacy = &paths.llm_secrets_path;
-    if legacy.try_exists().map_err(|e| e.to_string())? {
+    let has_legacy = legacy.try_exists().map_err(|e| e.to_string())?;
+    let _migration = (has_legacy || !native::STORAGE.is_system())
+        .then(|| lock_model_store(paths))
+        .transpose()?;
+    if has_legacy {
         prepare_inner(paths, Some(key)).map_err(String::from)?;
     } else if load(legacy)?
         .and_then(|index| index.pending_imports)
@@ -454,16 +485,39 @@ pub(crate) fn read(paths: &HostPaths, key: &str) -> Result<Option<String>, Strin
 }
 
 pub(crate) fn keys(legacy: &Path) -> Result<BTreeSet<String>, String> {
-    if let Some(index) = load(legacy)? {
-        if let Some(pending) = index.pending_imports {
-            return Ok(index.items.into_keys().chain(pending.into_keys()).collect());
-        }
+    Ok(revisions(legacy, None)?.into_keys().collect())
+}
+
+/// Read only opaque entry identifiers from the vault index. A summary and
+/// its logout bindings must describe the same committed credential versions.
+pub(crate) fn active_revisions(paths: &HostPaths) -> Result<BTreeMap<String, String>, String> {
+    revisions(&paths.llm_secrets_path, Some(paths))
+}
+
+fn revisions(legacy: &Path, _host: Option<&HostPaths>) -> Result<BTreeMap<String, String>, String> {
+    if let Some(mut index) = load(legacy)? {
         // A failed first migration leaves a cleanup intent with no installed entries.
-        if index.legacy_retired || !index.items.is_empty() {
-            return Ok(index.items.into_keys().collect());
+        if index.legacy_retired || !index.items.is_empty() || index.pending_imports.is_some() {
+            index
+                .items
+                .extend(index.pending_imports.into_iter().flatten());
+            #[cfg(target_os = "linux")]
+            if let Some(host) = _host {
+                index.items.retain(|_, item| {
+                    item.storage != Storage::Ephemeral || host.session_credentials.contains(item)
+                });
+            }
+            return Ok(index
+                .items
+                .into_iter()
+                .map(|(key, item)| (key, item.id))
+                .collect());
         }
     }
-    Ok(legacy_values(legacy)?.into_keys().collect())
+    Ok(legacy_values(legacy)?
+        .into_keys()
+        .map(|key| (key, String::new()))
+        .collect())
 }
 
 // Scan the old JSON map while leaving the other values unmaterialized.

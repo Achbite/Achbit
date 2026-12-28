@@ -269,18 +269,33 @@ async fn exchange(
     credential_from_token(checked_json(response).await?, None)
 }
 
-// The same vault reference can be reused for another sign-in. A token refresh
-// keeps the binding, while a Host restart gives restored logins a fresh scope.
-pub(crate) fn subscription_binding(gui: &GuiState, connection: &ModelConnection) -> Option<String> {
+// A new login can reuse the same credential reference. The vault replaces
+// the opaque entry atomically, including when profile delivery is pending.
+fn login_epoch<'a>(gui: &'a GuiState, key: &str, revision: &'a str) -> &'a str {
+    gui.subscription_logins
+        .get(key)
+        .filter(|(id, _)| id == revision)
+        .map_or(revision, |(_, epoch)| epoch.as_str())
+}
+
+pub(crate) fn binding_for_revision(
+    gui: &GuiState,
+    connection: &ModelConnection,
+    revision: Option<&str>,
+) -> Option<String> {
     if connection.credential_kind != "oauth" {
         return None;
     }
     let key = local_secret_ref_key(connection.credential_ref.as_deref()?)?;
-    let login = gui
-        .subscription_logins
-        .get(key)
-        .unwrap_or(&gui.restored_subscription_scope);
-    Some(format!("{login}:{}", connection.id))
+    let epoch = login_epoch(gui, key, revision?);
+    let identity = Sha256::digest(format!("{}:{epoch}", gui.restored_subscription_scope));
+    Some(format!("subscription:{identity:x}:{}", connection.id))
+}
+
+fn subscription_binding(gui: &GuiState, connection: &ModelConnection) -> Option<String> {
+    let key = local_secret_ref_key(connection.credential_ref.as_deref()?)?;
+    let revisions = credential_vault::active_revisions(&gui.paths).ok()?;
+    binding_for_revision(gui, connection, revisions.get(key).map(String::as_str))
 }
 
 fn save_login(
@@ -289,8 +304,7 @@ fn save_login(
     credential: &Credential,
     destination: credential_vault::Storage,
 ) -> Result<(), String> {
-    let binding = new_runtime_ref("subscription")?;
-    write_credential(gui, id, credential, destination, Some(binding))
+    write_credential(gui, id, credential, destination, None)
 }
 
 fn write_credential(
@@ -298,8 +312,9 @@ fn write_credential(
     id: &str,
     credential: &Credential,
     destination: credential_vault::Storage,
-    new_login: Option<String>,
+    refreshed_revision: Option<String>,
 ) -> Result<(), String> {
+    let writer = model_connections::begin_profile_edit(gui, true)?;
     let mut next = model_connections::document(gui)?;
     let item = next["connections"]
         .as_array_mut()
@@ -310,15 +325,27 @@ fn write_credential(
     if item["adapterId"] != "openai-codex" {
         return Err("The connection authentication type changed.".into());
     }
-    let key = item["credentialRef"]
+    let mut key = item["credentialRef"]
         .as_str()
         .and_then(local_secret_ref_key)
         .unwrap_or(id)
         .to_owned();
+    let keep_epoch = if let Some(revision) = refreshed_revision {
+        if credential_vault::active_revisions(&gui.paths)?.get(&key) != Some(&revision) {
+            return Err("Authorization changed. Retry this operation.".into());
+        }
+        Some(login_epoch(gui, &key, &revision).to_owned())
+    } else {
+        if model_connections::shared_secret(gui, &model_connections::connections(gui)?, id, &key) {
+            key = new_runtime_ref("key")?;
+        }
+        None
+    };
     item["credentialRef"] = json!(format!("local-secret:{key}"));
     let value = serde_json::to_string(credential)
         .map_err(|_| "Could not save the authorization credentials.")?;
-    let result = model_connections::store_in(
+    let result = model_connections::store_locked(
+        &writer,
         gui,
         next,
         [(key.clone(), Some(value))].into(),
@@ -329,8 +356,20 @@ fn write_credential(
     if let Err(credential_vault::UpdateError::BeforeCommit(message)) = result {
         return Err(message);
     }
-    if let Some(binding) = new_login {
-        gui.subscription_logins.insert(key, binding);
+    if let Some(epoch) = keep_epoch {
+        let updated = credential_vault::active_revisions(&gui.paths).and_then(|mut entries| {
+            entries
+                .remove(&key)
+                .ok_or_else(|| "The refreshed credentials are unavailable.".to_owned())
+        });
+        match updated {
+            Ok(id) => {
+                gui.subscription_logins.insert(key, (id, epoch));
+            }
+            Err(error) => return result.map_err(String::from).and(Err(error)),
+        }
+    } else {
+        gui.subscription_logins.remove(&key);
     }
     result.map_err(String::from)
 }
@@ -345,8 +384,10 @@ fn current_grant(gui: &GuiState, bound: &ModelConnection) -> Result<Credential, 
         .as_deref()
         .and_then(local_secret_ref_key)
         .ok_or("Sign in to use this subscription.")?;
-    if let Some(reason) = gui.rejected_subscriptions.get(key) {
-        return Err(reason.clone());
+    if let Some((revision, reason)) = gui.rejected_subscriptions.get(key) {
+        if credential_vault::active_revisions(&gui.paths)?.get(key) == Some(revision) {
+            return Err(reason.clone());
+        }
     }
     decode_credential(
         &model_connections::read_secret(gui, &current)?
@@ -362,6 +403,14 @@ fn finish_refresh(
 ) -> Result<Credential, String> {
     // A browser sign-in can complete while the refresh is in flight. Neither a
     // late failure nor a late success may replace the new sign-in.
+    let key = bound
+        .credential_ref
+        .as_deref()
+        .and_then(local_secret_ref_key)
+        .ok_or("Missing connection credential reference.")?;
+    let revision = credential_vault::active_revisions(&gui.paths)?
+        .remove(key)
+        .ok_or("The subscription credential is missing.")?;
     let current = current_grant(gui, bound)?;
     if current.account_id != previous.account_id {
         return Err("The active account binding changed. Start a new turn.".into());
@@ -377,25 +426,14 @@ fn finish_refresh(
     }
     let token = result.map_err(|failure| {
         if failure.needs_login {
-            if let Some(key) = bound
-                .credential_ref
-                .as_deref()
-                .and_then(local_secret_ref_key)
-            {
-                gui.rejected_subscriptions
-                    .insert(key.to_owned(), failure.message.clone());
-            }
+            gui.rejected_subscriptions
+                .insert(key.to_owned(), (revision.clone(), failure.message.clone()));
         }
         failure.message
     })?;
     let refreshed = credential_from_token(token, Some(previous))?;
-    let key = bound
-        .credential_ref
-        .as_deref()
-        .and_then(local_secret_ref_key)
-        .ok_or("Missing connection credential reference.")?;
     let destination = credential_vault::Storage::for_refresh(&gui.paths, key)?;
-    write_credential(gui, &bound.id, &refreshed, destination, None)?;
+    write_credential(gui, &bound.id, &refreshed, destination, Some(revision))?;
     Ok(refreshed)
 }
 
@@ -845,6 +883,10 @@ fn clear_login(gui: &mut GuiState, id: &str, target: Option<LogoutTarget>) -> Js
         Ok(connection) => connection,
         Err(error) => return ApiResponse::error("logout_failed", error),
     };
+    let writer = match model_connections::begin_profile_edit(gui, true) {
+        Ok(writer) => writer,
+        Err(error) => return ApiResponse::error("logout_failed", error),
+    };
     if let Some(target) = target {
         if subscription_binding(gui, &connection).as_deref()
             != Some(target.expected_binding.as_str())
@@ -877,7 +919,7 @@ fn clear_login(gui: &mut GuiState, id: &str, target: Option<LogoutTarget>) -> Js
         {
             item.as_object_mut().unwrap().remove("credentialRef");
         }
-        model_connections::store(gui, next, Some(changes))
+        model_connections::store_locked(&writer, gui, next, changes, None).map_err(String::from)
     })();
     match result {
         Ok(()) => ApiResponse::ok(json!({})),

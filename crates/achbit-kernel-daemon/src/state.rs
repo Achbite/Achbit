@@ -129,9 +129,9 @@ pub(crate) struct GuiState {
     pub(crate) github_login: crate::github_plugin_account::Login,
     pub(crate) llm_profiles: LlmProfileStore,
     pub(crate) restored_subscription_scope: String,
-    pub(crate) subscription_logins: HashMap<String, String>,
+    pub(crate) subscription_logins: HashMap<String, (String, String)>,
     // Only confirmed refresh denials for the currently installed grants. Never persisted.
-    pub(crate) rejected_subscriptions: HashMap<String, String>,
+    pub(crate) rejected_subscriptions: HashMap<String, (String, String)>,
     pub(crate) conversation_catalog: crate::conversation_catalog::ConversationCatalog,
     pub(crate) conversation_catalog_error: Option<String>,
     pub(crate) conversation_title_tasks: HashMap<String, tokio::task::JoinHandle<()>>,
@@ -152,6 +152,7 @@ impl GuiState {
         let config_root_lease = ConfigRootLease::acquire_for_host(&paths.root_owner_lease_path)?;
         crate::managed_plugins::startup(&directories.data_dir);
         achbit_host_connection::startup::timing("kernel.config_lease");
+        let model_writer = crate::credential_vault::lock_model_store(&paths)?;
         crate::credential_vault::prepare_startup(&paths)?;
         let preparation = crate::config_setup::prepare_locked(&paths)?;
         if let Some(backup) = preparation.backup_directory {
@@ -174,6 +175,7 @@ impl GuiState {
         achbit_host_connection::startup::timing("kernel.settings");
         let llm_profiles =
             LlmProfileStore::load_with_secrets(&paths.llm_profiles_path, &paths.llm_secrets_path);
+        drop(model_writer);
         achbit_host_connection::startup::timing("kernel.profiles");
         let (conversation_catalog, conversation_catalog_error) =
             match crate::conversation_catalog::ConversationCatalog::load(&paths.catalog_store_path)

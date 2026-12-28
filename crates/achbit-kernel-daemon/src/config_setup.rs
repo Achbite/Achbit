@@ -24,10 +24,11 @@ pub(crate) fn prepare(
     directories.create().map_err(|error| error.to_string())?;
     let paths = HostPaths::in_directories(directories);
     let _lease = ConfigRootLease::acquire(&paths.root_owner_lease_path)?;
+    let _writer = crate::credential_vault::lock_model_store(&paths)?;
     prepare_locked(&paths)
 }
 
-/// The caller must hold this configuration root's exclusive owner lease.
+/// The caller holds both the data root lease and the model store lock.
 pub(crate) fn prepare_locked(paths: &HostPaths) -> Result<PreparationReport, String> {
     let mut replacements = Vec::new();
     if let Some(mut settings @ Value::Object(_)) = read_optional_json_file(&paths.settings_path)? {

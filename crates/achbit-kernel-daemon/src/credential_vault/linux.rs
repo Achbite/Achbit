@@ -3,7 +3,10 @@ use achbit_host_connection::credential_mode::CredentialMode;
 
 /// Owned by one Host and scoped to its configuration lease. Keep values out of Debug.
 #[derive(Default)]
-pub(crate) struct SessionCredentials(parking_lot::Mutex<BTreeMap<String, String>>);
+pub(crate) struct SessionCredentials {
+    values: parking_lot::Mutex<BTreeMap<String, String>>,
+    lease: std::sync::OnceLock<fs::File>,
+}
 
 impl std::fmt::Debug for SessionCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -13,21 +16,38 @@ impl std::fmt::Debug for SessionCredentials {
 
 impl SessionCredentials {
     pub(super) fn write(&self, item: &Item, value: &str) {
-        self.0.lock().insert(item.id.clone(), value.to_owned());
+        self.values.lock().insert(item.id.clone(), value.to_owned());
     }
 
     pub(super) fn read(&self, item: &Item) -> Result<String, String> {
-        self.0.lock().get(&item.id).cloned().ok_or_else(|| {
+        self.values.lock().get(&item.id).cloned().ok_or_else(|| {
             "The Host session ended. Sign in again or supply the API key again.".into()
         })
     }
 
+    pub(super) fn contains(&self, item: &Item) -> bool {
+        self.values.lock().contains_key(&item.id)
+    }
+
     pub(super) fn remove(&self, item: &Item) {
-        self.0.lock().remove(&item.id);
+        self.values.lock().remove(&item.id);
     }
 }
 
 pub(super) fn expire_session(paths: &HostPaths) -> Result<(), String> {
+    // Only the first live Host may expire old entries. The model write lock
+    // serializes startup while we convert this Linux directory lease to shared.
+    let lease = fs::File::open(&paths.directories.config_dir).map_err(|e| e.to_string())?;
+    let first = match fs2::FileExt::try_lock_exclusive(&lease) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => false,
+        Err(e) => return Err(e.to_string()),
+    };
+    fs2::FileExt::try_lock_shared(&lease).map_err(|e| e.to_string())?;
+    paths.session_credentials.lease.get_or_init(|| lease);
+    if !first {
+        return Ok(());
+    }
     let legacy = &paths.llm_secrets_path;
     if let Some(mut index) = load(legacy)? {
         // The profile retains its reference, preventing accidental use of a global API key.
