@@ -15,7 +15,7 @@ import { modelContextStart } from './modelContext.js';
 import { LoopFailure } from './loopFailure.js';
 import { requestResourceBindings, inputReferenceMessages } from './workspaceBindings.js';
 import { sessionReadScope, sessionReadTool } from './sessionReading.js';
-import { setupBarriers, isPluginSetup } from './pluginSetup.js';
+import { hasCancelledSetup, setupBarriers, isPluginSetup } from './pluginSetup.js';
 import { activeSessionControls, RESPONSE_PHASE_INSTRUCTION } from './sessionControls.js';
 import { applyToolGuidance, hostedToolGuidance } from './toolPromptContributions.js';
 import { journalModelViews } from './modelView.js';
@@ -90,9 +90,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
     || event.type === 'session.plugins.activated' || event.type === 'session.plugins.failed'
       ? [event.callId] : []
   )));
-  let reassessing = false;
   for (const event of input.events) {
-    if (event.type === 'run.started' && event.runId === input.runId && event.payload.reassessedRunId) reassessing = true;
     if ((event.type === 'tool.requested' || event.type === 'session.plugins.requested') && !toolTerminals.has(event.callId)) {
       throw new LoopFailure('tool_result_missing', `Call ${event.callId} has no terminal result. Cannot send incomplete provider history.`);
     }
@@ -149,7 +147,8 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   }
   const readAlias = toolCodec.receiptTools.find(t => t.origin === 'coreBuiltin' && t.canonicalName === 'fs.read')?.wireName;
   const readTool = toolCodec.kernelDefinitions.find(t => t.name === readAlias);
-  const barriers = input.purpose === 'agent' ? setupBarriers(input.historyEvents ?? input.events, input.runId) : undefined;
+  const history = input.historyEvents ?? input.events;
+  const barriers = input.purpose === 'agent' ? setupBarriers(history, input.runId) : undefined;
   const reader = { tool: readTool, handles: toolCodec.workspaceHandleById, tools: toolCodec.receiptTools,
     definitions: toolCodec.kernelDefinitions, setupBarriers: barriers };
   const inputRuntimes = new Map(input.events.flatMap(event => event.type === 'run.started'
@@ -247,10 +246,24 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
       'Briefly explain the actual blocker and what remains unverified. Use the plugin display name. Omit registration IDs, plugin URIs and local paths unless requested. User-supplied locations remain known. Do not attribute your strategy to the user.',
     ].join(' ') },
   });
-  if (reassessing && input.purpose === 'agent') instructions.push({
-    contributionId: 'session:reassess', contributionKind: 'sessionControls', label: 'Task reassessment',
-    message: { role: 'system', content: 'The user requested a fresh assessment after a Host restart. Continue the original task from the recorded results. The pending operations were cancelled without execution. Recheck current targets and permissions. Do not repeat completed or uncertain actions.' },
-  });
+  const start = history.findLast(event => event.type === 'run.started' && event.runId === input.runId);
+  if (start?.type === 'run.started' && start.payload.reassessedRunId && barriers) {
+    const notes = ['The user requested a fresh assessment after a Host restart. Continue the original task from the recorded results. The pending operations were cancelled without execution. Recheck current targets and permissions. Do not repeat completed or uncertain actions.'];
+    if (hasCancelledSetup(history, input.runId, start.payload.reassessedRunId, barriers)) {
+      const search = toolCodec.receiptTools.find(t => t.origin === 'coreBuiltin'
+        && t.canonicalName === 'plugin.search' && t.availability === 'callable');
+      notes.push('The old plugin offer expired on restart. Its unanswered card was cancelled, not a user refusal or a failed attempt. Ignore pre-restart setup instructions.');
+      if (search) notes.push(
+        `If that capability is still needed and not callable, first call ${search.wireName} once in this run with the same capability keyword. Wait for the fresh result.`,
+        'For a matching setup offer, call its setup.tool once with only registrationId. Do not activate it yourself. The new approval card is the only question. Success activates it automatically. Continue the original task.',
+      );
+      notes.push('Do not replace that capability with shell commands, file scans or scripts. If unavailable, report what remains unverified.');
+    }
+    instructions.push({
+      contributionId: 'session:reassess', contributionKind: 'sessionControls', label: 'Task reassessment',
+      message: { role: 'system', content: notes.join(' ') },
+    });
+  }
   if (input.toolStage?.instruction) instructions.push({
     contributionId: 'session:tool-stage',
     contributionKind: 'sessionControls',

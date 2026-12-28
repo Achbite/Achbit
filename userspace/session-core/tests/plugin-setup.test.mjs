@@ -288,3 +288,42 @@ test('denial of enable uses the actual action in both result and retry barrier',
   assert.match(denied.recovery, /unverified.*untried/i);
   assert.equal(setupBarrier(events, events.find(e => e.type === 'tool.completed').runId, registrationId).message, denied.recovery);
 });
+
+for (const action of ['install', 'enable']) test('reassessment refreshes cancelled ' + action + ' offers only', async t => {
+  const { runtimeSnapshot } = await import('./local-agent-fixtures.mjs');
+  const { shell } = await import('./support/reviewerFixture.mjs');
+  const { events } = await setup(t, { action, decision: 'deny' });
+  const old = events.find(e => e.type === 'tool.requested');
+  const gate = events.find(e => e.type === 'approval.requested');
+  const denied = events.find(e => e.type === 'tool.completed');
+  const cancelled = { type: 'tool.not-executed', runId: old.runId, callId: old.callId,
+    payload: { attemptId: old.payload.attemptId, reason: 'cancelled' } };
+  const runId = 'run:reassess';
+  const start = { type: 'run.started', runId, payload: { reassessedRunId: old.runId } };
+  const runtime = runtimeSnapshot(runId, { tools: [tool('plugin.search'), tool('plugin.' + action), shell] });
+  const request = async (before, after = []) => {
+    const { request } = await buildAgentProviderRequest({ sessionId: old.sessionId, runId, runtime, events: [],
+      historyEvents: [...before, start, ...after], workspaceBindings: [workspaceBinding],
+      providerRequestId: 'request:recheck', responseConstraint: 'normal' });
+    assert.ok(request.tools.some(tool => tool.name === 'bash'));
+    return request.messages.filter(m => m.role === 'system').map(m => m.content).join(' ');
+  };
+  const pending = [old, gate, cancelled];
+  const guidance = await request(pending);
+  assert.match(guidance, /old plugin offer.*not.*refus/i);
+  assert.match(guidance, /plugin_search.*once.*fresh/i);
+  assert.match(guidance, /setup.tool.*approval card/i);
+  assert.match(guidance, /shell/i);
+  assert.doesNotMatch(await request([old, gate]), /old plugin offer/i);
+  assert.doesNotMatch(await request([old, { ...gate, callId: 'other' }, cancelled]), /old plugin offer/i);
+  assert.doesNotMatch(await request([old, gate, { ...cancelled, payload: { ...cancelled.payload, reason: 'dependencyFailed' } }]), /old plugin offer/i);
+  const resolved = events.find(e => e.type === 'approval.resolved');
+  assert.doesNotMatch(await request([old, gate, resolved, cancelled]), /old plugin offer/i);
+  assert.doesNotMatch(await request([{ ...old, payload: { ...old.payload, toolName: 'bash' } }, gate, cancelled]), /old plugin offer/i);
+  const priorDecision = await request(events);
+  assert.match(priorDecision, /declined by the user/);
+  assert.doesNotMatch(priorDecision, /old plugin offer/i);
+  const freshDecision = await request(pending, [{ ...denied, runId }]);
+  assert.match(freshDecision, /declined by the user/);
+  assert.doesNotMatch(freshDecision, /old plugin offer/i);
+});

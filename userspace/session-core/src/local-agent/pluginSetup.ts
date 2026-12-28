@@ -24,16 +24,17 @@ export interface SetupBarrier {
   uri?: string;
 }
 
-// A provider continuation resumes the same task under a new run ID. Stop
-// at its original input so the user can choose again on a new request.
+// Continuation and restart reassessment keep the same input. Neither clears
+// a real decision about a sibling plugin. A new user input starts fresh.
 export function setupBarriers(events: readonly SessionEvent[], runId: string): ReadonlyMap<string, SetupBarrier> {
   const barriers = new Map<string, SetupBarrier>();
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i]!;
     if (!('runId' in event) || event.runId !== runId) continue;
     if (event.type === 'run.started') {
-      if (!event.payload.continuation) break;
-      runId = event.payload.continuation.runId;
+      const source = event.payload.continuation?.runId ?? event.payload.reassessedRunId;
+      if (!source) break;
+      runId = source;
       continue;
     }
     if (event.type !== 'tool.completed') continue;
@@ -62,6 +63,37 @@ export function setupBarriers(events: readonly SessionEvent[], runId: string): R
     }
   }
   return barriers;
+}
+
+// Only a pending setup cancelled by this restart needs fresh discovery.
+// Keep the recorded offer intact for replay, but never use it as a new grant.
+export function hasCancelledSetup(events: readonly SessionEvent[], runId: string, source: string,
+  barriers: ReadonlyMap<string, SetupBarrier>): boolean {
+  const cancelled = new Map<string, string>();
+  const pending = new Set<string>();
+  const settled = new Set(barriers.keys());
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (!('runId' in event)) continue;
+    if (event.runId === runId && event.type === 'tool.completed') {
+      const { record } = event.payload;
+      if (coreSetup(record) && typeof record.input.registrationId === 'string') settled.add(record.input.registrationId);
+    }
+    if (event.runId !== source) continue;
+    if (event.type === 'run.started') break;
+    if (event.type === 'tool.not-executed' && event.payload.reason === 'cancelled') {
+      cancelled.set(event.callId, event.payload.attemptId);
+    } else if (event.type === 'approval.resolved') {
+      cancelled.delete(event.callId);
+    } else if (event.type === 'approval.requested' && cancelled.has(event.callId)) {
+      pending.add(event.callId);
+    } else if (event.type === 'tool.requested' && pending.has(event.callId)
+      && event.payload.attemptId === cancelled.get(event.callId) && isPluginSetup(event.payload.toolName)) {
+      const { registrationId } = event.payload.input;
+      if (typeof registrationId === 'string' && !settled.has(registrationId)) return true;
+    }
+  }
+  return false;
 }
 
 export function setupBarrier(events: readonly SessionEvent[], runId: string, registrationId?: string): LocalAgentError | undefined {
