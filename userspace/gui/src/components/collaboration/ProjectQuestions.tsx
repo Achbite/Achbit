@@ -1,5 +1,4 @@
-import {collaboration} from '../../services/collaboration';
-import {useState} from 'react';
+import {useState, type ReactNode} from 'react';
 import {CONVERSATION_COMMAND_VERSION, type CollaborationSnapshot, type CollaborationTask, type InteractionProjection, type SessionProjection} from '@achbit/protocol';
 import {t, type UiLanguage} from '../../i18n';
 import {DisclosureSummary} from '../../ui-components';
@@ -11,6 +10,7 @@ import {CollaborationErrorNotice} from './CollaborationErrorNotice';
 import {memberReadingPreview} from './MemberReadingSection';
 import {presentAssignment} from './attemptPresentation';
 import {useProject, useProjectId} from './projectView';
+import {VendorInputCard} from './VendorInputCard';
 
 export function activeQuestions(source:SessionProjection|null, sessionId:string, runId:string|undefined) {
   if (!source || !runId || source.sessionId!==sessionId || source.run?.runId!==runId
@@ -44,20 +44,24 @@ type QuestionProps={sessionId:string;questions:InteractionProjection[];names:str
 
 export function ProjectQuestionCards({sessionId,questions,names,subject,language,drafts,busy,respond}:QuestionProps) {
   return <ConversationSessionScope.Provider value={sessionId}>{questions.map((question,index)=>
-    <ProjectQuestion key={JSON.stringify([sessionId,question.runId,question.interactionId])} {...{sessionId,question,names,subject,language,drafts,busy,respond}} first={index===0}/>)}
+    <QuestionNotice key={JSON.stringify([sessionId,question.runId,question.interactionId])} sessionId={sessionId}
+      question={question} source={[names.join(' › '), subject].filter(Boolean).join(' · ')} first={index===0}>
+      {key=><InteractionCard language={language} interaction={question} scrollablePrompt disabled={busy} onRespond={respond} draft={drafts.read(key)}
+        onDraftChange={(_,value)=>drafts.write(key,value)} renderError={error=><CollaborationErrorNotice language={language} error={error}/>}/>}
+    </QuestionNotice>)}
   </ConversationSessionScope.Provider>;
 }
 
-function ProjectQuestion({sessionId,question,names,subject,language,drafts,busy,respond,first}:Omit<QuestionProps,'questions'> & {question:InteractionProjection;first:boolean}) {
+function QuestionNotice({sessionId,question,source,first,children}:{
+  sessionId:string; question:InteractionProjection; source:string; first:boolean; children(key:string):ReactNode;
+}) {
   const [open,setOpen]=useState(first);
   const key=JSON.stringify([sessionId,question.runId,question.interactionId]);
   return <details className="project-question-notice" data-question-source={sessionId} data-question-id={question.interactionId} open={open}
     onToggle={event=>{if(event.target===event.currentTarget)setOpen(event.currentTarget.open);}}>
-    <DisclosureSummary><span>{t(language,'agent.interaction.question')} · {names.join(' › ')}</span>
-      {!open && <strong>{memberReadingPreview(question.prompt)}</strong>}</DisclosureSummary>
-    {open && <>{subject && <p className="project-question-subject">{subject}</p>}
-      <InteractionCard language={language} interaction={question} scrollablePrompt disabled={busy} onRespond={respond} draft={drafts.read(key)}
-        onDraftChange={(_,value)=>drafts.write(key,value)} renderError={error=><CollaborationErrorNotice language={language} error={error}/>}/></>}
+    <DisclosureSummary><span>{source}</span>
+      {!open && <strong>{memberReadingPreview(question.prompt.split('\n',1)[0])}</strong>}</DisclosureSummary>
+    {open && children(key)}
   </details>;
 }
 
@@ -91,9 +95,16 @@ export function ProjectQuestions({source,language,drafts}:{source:SessionProject
   return <div className="project-questions" aria-label={t(language,'agent.question.title')}>
     <ProjectQuestionCards sessionId={source.sessionId} questions={questions} names={own?.names ?? [center?.name ?? (t(language, 'collaboration.projectQuestions.coordinator'))]}
       subject={own?.subject} language={language} drafts={drafts} busy={false} respond={respond}/>
-    {snapshot?.pendingVendorInputs?.map(question=><ProjectQuestionCards key={question.interactionId}
-      sessionId={question.vendorSessionId} questions={[question]} names={[snapshot.members.find(member=>member.id===question.memberId)?.name ?? question.memberId]}
-      language={language} drafts={drafts} busy={false} respond={response=>collaboration.answerVendorInput(snapshot.projectId,question,response)}/>)}
+    {snapshot?.pendingVendorInputs?.map(question=>{
+      const member=snapshot.members.find(item=>item.id===question.memberId);
+      const task=snapshot.tasks.find(item=>item.id===question.taskId && item.memberId===question.memberId);
+      const kind=task?.attempts.find(item=>item.id===question.attemptId)?.registration?.kind;
+      return <QuestionNotice key={question.interactionId} sessionId={question.vendorSessionId} question={question} first
+        source={member?.name ?? t(language,'collaboration.question.external')}>
+        {key=><VendorInputCard projectId={snapshot.projectId} {...{question,language,kind}} draft={drafts.read(key)}
+          onDraftChange={value=>drafts.write(key,value)}/>}
+      </QuestionNotice>;
+    })}
     {duties.filter(d=>d.sessionId!==source.sessionId).map(d=><DutyQuestions key={JSON.stringify([d.sessionId,d.runId])} {...d} language={language} drafts={drafts}/>)}
   </div>;
 }
