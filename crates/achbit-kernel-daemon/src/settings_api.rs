@@ -197,14 +197,26 @@ pub(crate) fn publish_settings(
     service_id: Option<&str>,
     node: fn() -> Result<PathBuf, String>,
 ) -> Json<ApiResponse> {
-    // The transition guard keeps this read-modify-write atomic with other settings edits.
+    // The transition guard serializes this Host. Other writers can change
+    // the file between GUI refreshes, so derive single-item edits from the
+    // same snapshot that publication compares under the settings lock.
+    let settings_path = gui_state
+        .lock()
+        .expect("gui state lock")
+        .paths
+        .settings_path
+        .clone();
+    let (previous_raw, previous) = match crate::managed_plugins::preference_snapshot(&settings_path)
+    {
+        Ok(settings) => settings,
+        Err(message) => return ApiResponse::error("write_settings_failed", message),
+    };
     let mcp_patch;
     let patches = if let Some(change) = body.get("mcpServerChange") {
         if body.get("patches").is_some() {
             return ApiResponse::error("invalid_user_settings", "Send the MCP change separately.");
         }
-        let gui = gui_state.lock().expect("gui state lock");
-        mcp_patch = match crate::local_agent_mcp::change_server(&gui.user_settings, change) {
+        mcp_patch = match crate::local_agent_mcp::change_server(&previous, change) {
             Ok(servers) => json!({"mcp.servers": servers}),
             Err(error) => return ApiResponse::error(error.code, error.message),
         };
@@ -221,13 +233,7 @@ pub(crate) fn publish_settings(
     if let Err(message) = crate::session_environment::project_environment_setting(patches) {
         return ApiResponse::error("invalid_agent_runtime_settings", message);
     }
-    let (previous_raw, next_settings, settings_path) = {
-        let gui = gui_state.lock().expect("gui state lock");
-        let (raw, previous) =
-            match crate::managed_plugins::preference_snapshot(&gui.paths.settings_path) {
-                Ok(settings) => settings,
-                Err(message) => return ApiResponse::error("write_settings_failed", message),
-            };
+    let next_settings = {
         if let Some(expected) = body.get("expectedPluginSources") {
             let Some(sources) = expected.as_object() else {
                 return ApiResponse::error(
@@ -256,7 +262,7 @@ pub(crate) fn publish_settings(
                 );
             }
             let matches = if expected.is_null() {
-                raw.get(key).is_none()
+                previous_raw.get(key).is_none()
             } else {
                 previous.get(key) == Some(expected)
             };
@@ -267,9 +273,9 @@ pub(crate) fn publish_settings(
                 );
             }
         }
-        let mut next = previous.clone();
+        let mut next = previous;
         merge_object(&mut next, patches);
-        (raw, next, gui.paths.settings_path.clone())
+        next
     };
     if let Err(message) = validate_agent_runtime_settings(&next_settings) {
         return ApiResponse::error("invalid_agent_runtime_settings", message);

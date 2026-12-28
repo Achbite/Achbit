@@ -271,3 +271,43 @@ fn invalid_legacy_project_environment_blocks_only_project_runs_until_corrected()
     assert_eq!(prepared["environment"]["executionTarget"]["kind"], "native");
     Fixture::release(&fixture.runtime, "parent", &prepared).unwrap();
 }
+
+#[test]
+fn shared_config_mcp_edit_keeps_external_additions_and_checks_the_latest_server() {
+    let original = json!({"id":"demo","name":"Demo","command":"fixture","enabled":false});
+    let fixture = Fixture::new();
+    assert!(
+        fixture
+            .publish_settings(json!({"patches":{"mcp.servers":json!([original]).to_string()}}))
+            .ok
+    );
+    let path = fixture.gui.lock().unwrap().paths.settings_path.clone();
+    let other = json!({"id":"other","name":"Other","command":"fixture","enabled":false,"custom":7});
+    let mut external =
+        json!({"mcp.servers":json!([other,original]).to_string(),"workbench.language":"en-US"});
+    crate::atomic_write_json(&path, &external).unwrap();
+    let mut edited = original.clone();
+    edited["name"] = json!("Renamed");
+    let reply = fixture
+        .publish_settings(json!({"mcpServerChange":{"expected":original,"replacement":edited}}));
+    assert!(reply.ok, "{:?}", reply.message);
+    external["mcp.servers"] = json!([other, edited]).to_string().into();
+    assert_eq!(
+        crate::read_optional_json_file(&path).unwrap().as_ref(),
+        Some(&external)
+    );
+    assert_eq!(
+        fixture.gui.lock().unwrap().user_settings["mcp.servers"],
+        external["mcp.servers"]
+    );
+
+    external["mcp.servers"] = json!([other, original]).to_string().into();
+    crate::atomic_write_json(&path, &external).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let changes = fixture.gui.lock().unwrap().settings_changes.subscribe();
+    let stale =
+        fixture.publish_settings(json!({"mcpServerChange":{"expected":edited,"replacement":null}}));
+    assert_eq!(stale.error.as_deref(), Some("mcp_server_changed"));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    assert!(!changes.has_changed().unwrap());
+}
