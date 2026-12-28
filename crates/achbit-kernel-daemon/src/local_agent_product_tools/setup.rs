@@ -25,7 +25,7 @@ impl SetupPort {
             ("plugin.install","Install the current signed official release from the Host marketplace only when discovery found no available capability.", &self.installs),
             ("plugin.enable","Re-enable an existing disabled official plugin on this Host only if needed for this task.", &self.enables),
         ].into_iter().filter(|(_,_,plugins)|!plugins.is_empty()).map(|(name,description,plugins)| {
-            (name, format!("{description} Use the registrationId returned by plugin discovery. The approval card is the only confirmation. After denial do not retry, ask again or bypass it. Session handles activation on success."),
+            (name, format!("{description} First search in this turn and wait for a matching setup offer. Use only its registrationId. Offers from earlier turns or before a restart are invalid. The approval card is the only confirmation. After denial do not retry, ask again or bypass it. Session handles activation on success."),
             json!({"type":"object","additionalProperties":false,"required":["registrationId"],"properties":{"registrationId":{"type":"string","enum":plugins.iter().map(|p|p.registration_id()).collect::<Vec<_>>()}}}))
         }).collect()
     }

@@ -247,6 +247,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
     ].join(' ') },
   });
   const start = history.findLast(event => event.type === 'run.started' && event.runId === input.runId);
+  let reassessAction: ContextMessageContribution | undefined;
   const refreshSetup = barriers && start?.type === 'run.started' && (start.payload.reassessedRunId || start.payload.continuation)
     && hasCancelledSetup(history, input.runId, barriers);
   if (barriers && start?.type === 'run.started' && (start.payload.reassessedRunId || refreshSetup)) {
@@ -255,10 +256,18 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
       const search = toolCodec.receiptTools.find(t => t.origin === 'coreBuiltin'
         && t.canonicalName === 'plugin.search' && t.availability === 'callable');
       notes.push('The old plugin offer expired on restart. Its unanswered card was cancelled, not a user refusal or a failed attempt. Ignore pre-restart setup instructions.');
-      if (search) notes.push(
-        `If that capability is still needed and not callable, first call ${search.wireName} once in this run with the same capability keyword. Wait for the fresh result.`,
-        'For a matching setup offer, call its setup.tool once with only registrationId. Do not activate it yourself. The new approval card is the only question. Success activates it automatically. Continue the original task.',
-      );
+      if (search) {
+        notes.push(
+          `Call ${search.wireName} once for the missing capability. Wait for the fresh result.`,
+          'For a matching setup offer, call its setup.tool once with only registrationId. The new approval card is the only question. Success activates it automatically.',
+        );
+        // The user chose reassessment AFTER the cancellation. Surface that
+        // action after the old receipt without changing journal history.
+        reassessAction = {
+          contributionId: 'session:reassess-action', contributionKind: 'sessionControls', label: 'Reassess pending plugin',
+          message: { role: 'user', content: `[Session action: /reassess] Continue the original task now. The previous unanswered card expired on restart. If the capability is still missing, call ${search.wireName} now with the previous capability keyword. Use the new offer to request a fresh card. No permission has been granted. Do not ask for a restatement or scan files, shell or session history to recover the offer.` },
+        };
+      }
       notes.push('Do not replace that capability with shell commands, file scans or scripts. If unavailable, report what remains unverified.');
     }
     instructions.push({
@@ -287,6 +296,7 @@ export function buildConversationProviderRequest(input: ConversationRequestInput
   });
   const selected = [...instructions, ...journalMessages,
     ...(input.purpose === 'agent' ? visualContextMessages(input.events, input.runId, input.historyEvents) : [])];
+  if (reassessAction) selected.push(reassessAction);
   if (input.purpose === 'contextCompaction') selected.push({
     contributionId: `context-compaction:${input.providerRequestId}:instructions`,
     contributionKind: 'sessionControls', label: 'Context compaction instructions',

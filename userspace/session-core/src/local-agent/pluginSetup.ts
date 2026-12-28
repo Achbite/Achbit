@@ -84,6 +84,9 @@ export function hasCancelledSetup(events: readonly SessionEvent[], runId: string
         else break;
       } else if (event.type === 'tool.completed') {
         const { record } = event.payload;
+        // A fresh discovery result now supplies the next action. Do not
+        // append the restart request after that result and trigger a loop.
+        if (record.toolName === 'plugin.search' && record.preparedEffect.origin === 'coreBuiltin') return false;
         if (coreSetup(record) && typeof record.input.registrationId === 'string') settled.add(record.input.registrationId);
       }
       continue;

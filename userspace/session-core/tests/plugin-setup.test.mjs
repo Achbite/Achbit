@@ -300,15 +300,24 @@ for (const action of ['install', 'enable']) test('reassessment refreshes cancell
     payload: { attemptId: old.payload.attemptId, reason: 'cancelled' } };
   const runId = 'run:reassess';
   const start = { type: 'run.started', runId, payload: { reassessedRunId: old.runId } };
-  const request = async (before, after = [], current = runId) => {
+  const compose = async (before, after = [], current = runId) => {
     const runtime = runtimeSnapshot(current, { tools: [tool('plugin.search'), tool('plugin.' + action), shell] });
     const { request } = await buildAgentProviderRequest({ sessionId: old.sessionId, runId: current, runtime, events: [],
       historyEvents: [...before, start, ...after], workspaceBindings: [workspaceBinding],
       providerRequestId: 'request:recheck', responseConstraint: 'normal' });
     assert.ok(request.tools.some(tool => tool.name === 'bash'));
-    return request.messages.filter(m => m.role === 'system').map(m => m.content).join(' ');
+    return request.messages;
   };
+  const request = async (...args) => (await compose(...args)).filter(m => m.role === 'system').map(m => m.content).join(' ');
   const pending = [old, gate, cancelled];
+  const latest = (await compose(pending)).at(-1);
+  assert.equal(latest.role, 'user');
+  assert.match(latest.content, /reassess.*plugin_search/i);
+  assert.doesNotMatch((await compose(events)).at(-1).content, /\/reassess/);
+  const { events: lookups } = await setup(t, { action, rediscover: true });
+  const fresh = lookups.find(e => e.type === 'tool.completed' && e.payload.record.toolName === 'plugin.search');
+  assert.ok(fresh);
+  assert.doesNotMatch((await compose(pending, [{ ...fresh, runId }])).at(-1).content, /\/reassess/);
   const guidance = await request(pending);
   assert.match(guidance, /old plugin offer.*not.*refus/i);
   assert.match(guidance, /plugin_search.*once.*fresh/i);
