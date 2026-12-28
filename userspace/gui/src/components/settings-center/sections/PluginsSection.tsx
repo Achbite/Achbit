@@ -106,7 +106,7 @@ function HostPlugins({ active = true, view, setView }: PluginProps) {
   const [busy, setBusy] = useState(false),
     [revision, setRevision] = useState(0);
   const [manageTarget, setManageTarget] = useState<InstalledPluginIdentity | null>(null);
-  const [expanded, setExpandedId] = useState<string | null>(null),
+  const [expanded, setExpanded] = useState<string | null>(null),
     [choosing, setChoosing] = useState(false);
   const [candidate, setCandidate] = useState<LocalPluginInspection | null>(null);
   const [updating, setUpdating] = useState<Item | null>(null);
@@ -124,18 +124,29 @@ function HostPlugins({ active = true, view, setView }: PluginProps) {
   }, [candidate, busy]);
   const [manualPath, setManualPath] = useState('');
   const [connection, setConnection] = useState<Source | null>(null);
-  const [edit, setEdit] = useState<{ item: Item; draft: Source } | null>(null);
+  // Rows unmount while filtering or switching connections. Keep each draft,
+  // its expected server and the departure guard together for this Host.
+  const [edits, setEdits] = useState<Map<string, { item: Item; draft: Source }>>(() => new Map());
+  const pending = [...edits.values()].map(({ item, draft }) => draft.name?.trim() || item.name);
+  if (connection && Object.values(connection).some(Boolean)) {
+    pending.push(connection.name?.trim() || t(language, 'settings.plugins.addConnection'));
+  }
+  useInterfaceReloadGuard(pending.length > 0, pending.join(' · ') || t(language, 'settings.plugins.addConnection'), busy && Boolean(connection || edits.size));
+  const updateDraft = (item: Item, draft?: Source | null) => {
+    setEdits(current => {
+      const next = new Map(current);
+      if (draft && (['name', 'description', 'command', 'args'] as const).some(key => (draft[key] ?? '') !== (item.source?.[key] ?? ''))) {
+        next.set(item.id, { item, draft });
+      } else next.delete(item.id);
+      return next;
+    });
+  };
   const clearItemError = (id: string) => setItemErrors(old => {
     if (!old[id]) return old;
     const next = { ...old };
     delete next[id];
     return next;
   });
-  const setExpanded = (id: string | null) => {
-    if (edit) clearItemError(edit.item.id);
-    setEdit(null);
-    setExpandedId(id);
-  };
   const config = useMemo(() => {
     try {
       return { ui: sourceList(settings['workbench.uiPlugins']), error: null };
@@ -272,7 +283,7 @@ function HostPlugins({ active = true, view, setView }: PluginProps) {
       error: entry.runtimeError ?? entry.error ?? entry.bundledError ?? t(language, 'settings.plugins.unavailable') });
   }
   // A settings event can change or remove the connection while its draft is open.
-  if (edit) {
+  for (const edit of edits.values()) {
     const index = items.findIndex(item => item.id === edit.item.id);
     if (index < 0) items.push(edit.item);
     else items[index] = edit.item;
@@ -374,7 +385,8 @@ function HostPlugins({ active = true, view, setView }: PluginProps) {
     const result = await patchMcpServer(expected, replacement);
     if (result.error === 'mcp_server_changed') {
       await refreshInstallation();
-      throw new Error(t(language, 'settings.plugins.connectionChanged'));
+      throw new Error(t(language, expected && [...edits.values()].some(edit => edit.item.source === expected)
+        ? 'settings.plugins.connectionConflict' : 'settings.plugins.connectionChanged'));
     }
     if (!result.ok) throw new Error(result.message ?? t(language, 'settings.plugins.notSaved'));
   };
@@ -389,14 +401,14 @@ function HostPlugins({ active = true, view, setView }: PluginProps) {
           if (!item.source) throw new Error(t(language, 'settings.plugins.connectionChanged'));
           const next = remove ? null : replacement ?? { ...item.source, enabled };
           await changeConnection(item.source, next);
-          setEdit(current => {
-            if (current?.item !== item) return current;
-            if (replacement || !next) return null;
-            // A successful toggle updates only the switch, leaving typed fields unsaved.
-            return { item: { ...item, source: next, enabled }, draft: { ...current.draft, enabled } };
-          });
+          const edit = edits.get(item.id);
+          if (edit) {
+            // A successful toggle changes the baseline switch, not the fields being edited.
+            if (!replacement && next) updateDraft({ ...item, source: next, enabled }, { ...edit.draft, enabled });
+            else updateDraft(item);
+          }
         }
-        if (remove) setExpandedId(current => current === item.id ? null : current);
+        if (remove) setExpanded(current => current === item.id ? null : current);
         await refreshInstallation();
         return;
       }
@@ -654,8 +666,11 @@ function HostPlugins({ active = true, view, setView }: PluginProps) {
                 {item.key === 'mcp.servers' && item.source && (
                   <PluginConnectionForm
                     source={item.source}
-                    draft={edit?.draft ?? item.source}
-                    setDraft={draft => setEdit(JSON.stringify(draft) === JSON.stringify(item.source) ? null : { item, draft })}
+                    draft={edits.get(item.id)?.draft ?? item.source}
+                    setDraft={draft => {
+                      if (!draft) clearItemError(item.id);
+                      updateDraft(item, draft);
+                    }}
                     busy={busy}
                     save={(source) => void save(item, item.enabled, false, source)}
                   />
@@ -798,13 +813,12 @@ function PluginConnectionForm({
 }: {
   source?: Source;
   draft: Source;
-  setDraft(source: Source): void;
+  setDraft(source: Source | null): void;
   busy: boolean;
   save(source: Source): void;
 }) {
   const language = useUiLanguage();
   const dirty = source ? draft !== source : Object.values(draft).some(Boolean);
-  useInterfaceReloadGuard(dirty, draft.name?.trim() || t(language, 'settings.plugins.addConnection'), busy);
   return (
     <form
       className="plugin-connection"
@@ -833,17 +847,14 @@ function PluginConnectionForm({
           onChange={(event) => setDraft({ ...draft, description: event.target.value })}
         />
       </label>
-      <button
-        className="settings-button"
-        disabled={
-          busy ||
-          !draft.name?.trim() ||
-          !draft.command?.trim() ||
-          !dirty
-        }
-      >
-        {t(language, source ? 'settings.plugins.save' : 'settings.plugins.connect')}
-      </button>
+      <div className="settings-actions">
+        <Button type="submit" size="compact" variant="secondary" disabled={busy || !draft.name?.trim() || !draft.command?.trim() || !dirty}>
+          {t(language, source ? 'settings.plugins.save' : 'settings.plugins.connect')}
+        </Button>
+        {source && dirty && <Button type="button" size="compact" disabled={busy} onClick={() => setDraft(null)}>
+          {t(language, 'settings.edit.discard')}
+        </Button>}
+      </div>
     </form>
   );
 }

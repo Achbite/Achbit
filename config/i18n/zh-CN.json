@@ -2875,6 +2875,7 @@
     "settings.plugins.update": "更新方式",
     "settings.plugins.location": "本地位置",
     "settings.plugins.copy": "复制",
+    "settings.plugins.connectionConflict": "连接已在别处更新，草稿仍保留。请先复制要保留的内容，再点“撤销编辑”查看最新设置。",
     "settings.plugins.connectionChanged": "MCP 连接已变化。请重新打开该连接，核对后再试。",
     "settings.plugins.reload": "重新加载",
     "settings.plugins.remove": "移除",

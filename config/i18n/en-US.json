@@ -2875,6 +2875,7 @@
     "settings.plugins.update": "Updates",
     "settings.plugins.location": "Local location",
     "settings.plugins.copy": "Copy",
+    "settings.plugins.connectionConflict": "The connection changed elsewhere. Your draft is still here. Copy any edits you want to keep, then discard edits to see the latest settings.",
     "settings.plugins.connectionChanged": "The MCP connection changed. Reopen it and review the current settings before retrying.",
     "settings.plugins.reload": "Reload",
     "settings.plugins.remove": "Remove",
