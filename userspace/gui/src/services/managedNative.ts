@@ -27,6 +27,8 @@ export type NativeOperation = {
 export type NativeRegistration = {
   registrationId: NativeId; state: 'bundled' | 'installed' | 'removed' | 'damaged';
   revision: number | null; enabled: boolean; bundledAvailable?: boolean;
+  bundledVersion?: string | null; effectiveVersion?: string | null;
+  bundledError?: string | null; runtimeError?: string | null; removedByUser?: boolean;
   version: string | null; previousVersion: string | null; error: string | null;
   operation: NativeOperation | null;
 };
@@ -45,11 +47,25 @@ export function registrations(host?: NativeStatus | null): NativeRegistration[] 
 
 // Hosts predating the optional field always shipped the built-in reader.
 export function displayState(plugin: NativeRegistration) {
-  return plugin.state === 'removed' && plugin.bundledAvailable === false ? 'missing' : plugin.state;
+  if (plugin.state !== 'removed' && plugin.runtimeError) return 'runtimeUnavailable';
+  if (plugin.state === 'bundled' && plugin.bundledError) return 'damaged';
+  return plugin.state === 'removed' && !plugin.removedByUser && plugin.bundledAvailable === false ? 'missing' : plugin.state;
+}
+
+// A preinstall has no user registration. Keep its version out of the legacy
+// currentVersion field and never treat a removed baseline as active.
+export function effectiveVersion(plugin: NativeRegistration) {
+  return plugin.effectiveVersion ?? plugin.version ?? (plugin.state === 'bundled' ? plugin.bundledVersion ?? null : null);
+}
+
+export function canRestore(plugin: NativeRegistration) {
+  return plugin.bundledAvailable !== false && !plugin.bundledError && !plugin.runtimeError
+    && plugin.state !== 'bundled' && plugin.revision !== null;
 }
 
 const nonempty = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
 const optionalText = (value: unknown) => value === null || nonempty(value);
+const version = (value: unknown) => nonempty(value) && /^\d+\.\d+\.\d+$/u.test(value);
 const size = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
 const digest = (value: unknown) => nonempty(value) && /^[0-9a-f]{64}$/u.test(value);
 const stages = new Map<string, readonly string[]>([
@@ -93,6 +109,13 @@ function validateRegistration(id: NativeId, entry: unknown, legacy = false) {
     || !['installed', 'removed', 'damaged', 'bundled'].includes(entry.state as string)
     || ((!legacy || entry.bundledAvailable !== undefined) && typeof entry.bundledAvailable !== 'boolean')
     || (entry.state === 'bundled' && entry.bundledAvailable === false)
+    || (entry.bundledVersion != null && (!version(entry.bundledVersion) || entry.bundledAvailable === false))
+    || (entry.bundledError !== undefined && !optionalText(entry.bundledError))
+    || (entry.runtimeError !== undefined && !optionalText(entry.runtimeError))
+    || (entry.removedByUser !== undefined && (typeof entry.removedByUser !== 'boolean' ||
+      (entry.removedByUser && entry.state !== 'removed')))
+    || (entry.effectiveVersion !== undefined && (entry.effectiveVersion !== null && !version(entry.effectiveVersion)
+      || entry.effectiveVersion !== (entry.state === 'bundled' ? entry.bundledVersion ?? null : entry.version)))
     || typeof entry.enabled !== 'boolean' || !optionalText(entry.version)
     || !optionalText(entry.previousVersion) || !optionalText(entry.error)) throw new Error('Invalid native plugin registration');
   if (!legacy && entry.operation !== null) operation(entry.operation);
@@ -129,7 +152,7 @@ export function readHostMarketCatalog(signal: AbortSignal): Promise<unknown> {
 
 export function decodeNativeReleases(value: unknown): NativeRelease[] {
   if (!objectRecord(value) || !Array.isArray(value.versions)
-    || !value.versions.every(v => objectRecord(v) && nonempty(v.version) && /^\d+\.\d+\.\d+$/u.test(v.version) && digest(v.sha256) && size(v.bytes))
+    || !value.versions.every(v => objectRecord(v) && version(v.version) && digest(v.sha256) && size(v.bytes))
     || new Set(value.versions.map(v => v.version)).size !== value.versions.length) {
     throw new Error('Invalid native plugin release list');
   }
@@ -166,7 +189,9 @@ export async function planNativeAction(host: NativeStatus, id: NativeId, action:
     || plan.revision !== revision || !size(plan.bytes) || !optionalText(plan.version)
     || !(plan.sha256 === null || digest(plan.sha256))
     || (release && (plan.version !== release.version || plan.sha256 !== release.sha256 || plan.bytes !== release.bytes))
-    || (action === 'repair' && (plan.version !== plugin.version || !digest(plan.sha256)))
+    || (plugin.effectiveVersion !== undefined && plan.effectiveVersion !== plugin.effectiveVersion)
+    || (action === 'repair' && (plan.version !== effectiveVersion(plugin) || !digest(plan.sha256)))
+    || (action === 'restore' && plan.version != null && plan.version !== plugin.bundledVersion)
     || (action === 'rollback' && plan.version !== plugin.previousVersion)) {
     throw new Error('Native plugin plan changed. Refresh and review the selection.');
   }

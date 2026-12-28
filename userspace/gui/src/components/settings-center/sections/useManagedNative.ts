@@ -1,7 +1,7 @@
 import type { PluginCatalogProjection } from '@achbit/protocol';
 import { useEffect, useRef, useState } from 'react';
 import {
-  applyNativePlan, planNativeAction, readNativeOperation, readNativeStatus, registrations,
+  applyNativePlan, displayState, effectiveVersion, planNativeAction, readNativeOperation, readNativeStatus, registrations,
   type NativeAction, type NativeId, type NativeOperation, type NativePlan, type NativeRelease, type NativeStatus,
 } from '../../../services/managedNative';
 import { errorText } from '../../../ui-plugins/runtime';
@@ -66,9 +66,9 @@ export function useManagedNative(refreshInstalled: () => Promise<void>, publishe
     if (signal.aborted) return;
     const plan = reviewedPlan.current;
     if (op.status === 'succeeded' && (entry.operation?.operationId !== op.operationId ||
-      (plan?.version && plan.version !== entry.version) ||
+      (plan?.version && plan.version !== effectiveVersion(entry)) ||
       (op.action === 'enable' && !entry.enabled) || (op.action === 'disable' && entry.enabled) ||
-      (op.action === 'restore' && entry.state !== 'bundled') ||
+      (op.action === 'restore' && displayState(entry) !== 'bundled') ||
       (op.action === 'remove' && entry.state !== 'removed') ||
       (['install', 'update', 'repair', 'rollback'].includes(op.action) && entry.state !== 'installed'))) {
       throw new Error('Native plugin changed after this operation. Refresh before continuing.');

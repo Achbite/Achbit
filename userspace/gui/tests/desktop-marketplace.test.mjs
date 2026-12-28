@@ -126,3 +126,52 @@ test('missing plugins offer install without manage or a redundant version select
   assert.match(management, /<details class="settings-disclosure">.*a7d88d8b0efc-817fd79964dead37.*linux-arm64.*<\/details>/u);
   assert.doesNotMatch(management.split('<details')[0], /linux-arm64|a7d88d8b0efc-817fd79964dead37/u);
 });
+
+test('market compares against the effective preinstall and exposes one appropriate recovery action', async t => {
+  const { NativeMarketEntry, NativeManagement } = await loadGuiModule(t, '/src/components/settings-center/sections/ManagedNative.tsx');
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const entry = { ...registration, state: 'bundled', version: null, bundledAvailable: true, bundledVersion: '1.0.2',
+    effectiveVersion: '1.0.2', removedByUser: false, revision: 11 };
+  const old = { version: '1.0.1', bytes: 123, sha256: 'a'.repeat(64) };
+  const same = { ...old, version: '1.0.2' };
+  const newer = { ...old, version: '1.0.10' };
+  const render = (versions, changes = {}, component = NativeMarketEntry, language = 'en-US') =>
+    renderToStaticMarkup(createElement(component, { manager: { host }, language, entry: { ...entry, ...changes },
+      versions, failed: false, manage() {}, selections: [{}, () => {}] }));
+  for (const versions of [[same], [old], [same, old]]) {
+    const current = render(versions);
+    assert.match(current, /Achbit · v1\.0\.2/);
+    assert.match(current, />Manage</);
+    assert.doesNotMatch(current, />Install<|>Update<|<select|class="plugin-native__releases/);
+  }
+  const upgrade = render([newer, same, old]);
+  assert.match(upgrade, /Achbit · v1\.0\.2/);
+  assert.match(upgrade, />Update</);
+  assert.match(upgrade, /v1\.0\.10/);
+  assert.doesNotMatch(upgrade, />Install<|<select/);
+  const user = { state: 'installed', effectiveVersion: '1.0.10', version: '1.0.10', previousVersion: '1.0.4' };
+  const actions = render([], user, NativeManagement, 'zh-CN');
+  assert.match(actions, /回退 · 1\.0\.4/);
+  assert.match(actions, /恢复预装版 · 1\.0\.2/);
+  const broken = { bundledError: 'untrusted detail' };
+  const repair = render([same], broken);
+  assert.match(repair, />Repair</);
+  assert.doesNotMatch(repair, /untrusted detail|>Install<|>Update</);
+  assert.match(render([], broken, NativeManagement), /Preinstalled · v1\.0\.2/);
+  const withdrawn = render([newer], broken);
+  assert.match(withdrawn, />Update</);
+  assert.doesNotMatch(withdrawn, />Repair<|>Install</);
+  const runtime = { ...broken, runtimeError: 'raw prerequisite error' };
+  const blocked = render([newer, same], runtime);
+  assert.match(blocked, /runtime requirements/);
+  assert.doesNotMatch(blocked, />Install<|>Repair<|>Update<|raw prerequisite error/);
+  assert.doesNotMatch(render([], runtime, NativeManagement), />Repair<|>Restore</);
+  const missingData = render([], { ...broken, bundledVersion: null, effectiveVersion: null }, NativeManagement);
+  assert.match(missingData, /Repair Achbit/);
+  assert.doesNotMatch(missingData, />Repair<|>Install</);
+  assert.doesNotMatch(render([], { ...user, ...broken }, NativeManagement), /Restore|Repair/);
+  const removed = render([same, old], { state: 'removed', removedByUser: true, effectiveVersion: null });
+  assert.match(removed, /Restore preinstalled version/);
+  assert.doesNotMatch(removed, />Install<|>Update<|<select/);
+});

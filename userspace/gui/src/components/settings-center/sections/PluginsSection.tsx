@@ -5,7 +5,7 @@ import PluginMarketplace from './PluginMarketplace';
 import GitHubPluginAccount from './GitHubPluginAccount';
 import { patchMcpServer } from '../../../services/apiClient';
 import { manageLocalPlugin } from '../../../services/pluginManagement';
-import { nativeIdFor, nativePlugins, pdfReaderUri, registrations as nativeRegistrations, type NativeId, type NativeRegistration } from '../../../services/managedNative';
+import { displayState, nativeIdFor, nativePlugins, pdfReaderUri, registrations as nativeRegistrations, type NativeId, type NativeRegistration } from '../../../services/managedNative';
 import { useManagedNative } from './useManagedNative';
 import { NativeFeedback, NativeManagement } from './ManagedNative';
 import { fetchInstalledMarketplacePlugins, type InstalledPluginIdentity } from '../../../services/pluginMarketplace';
@@ -67,6 +67,11 @@ const filename = (path: string) => path.split(/[\\/]/u).filter(Boolean).at(-1) ?
 const registrationTarget = (kind: LocalPluginInspection['kind'], id: string | undefined, path: string | undefined) =>
   id ? `${kind}:${id}` : path;
 const managedSettings = { guidance: 'skills.mounts', cli: 'plugins.sources', service: 'plugins.services', ui: 'workbench.uiPlugins' };
+
+function nativeFailure(entry: NativeRegistration) {
+  const status = displayState(entry);
+  return status === 'damaged' || status === 'runtimeUnavailable' ? 'settings.native.state.' + status : undefined;
+}
 
 /** Inventory reads the existing settings owners and live display registry; saving does not invent runtime state. */
 export interface PluginsView { tab: 'all' | 'enabled' | 'discover'; search: string }
@@ -250,7 +255,8 @@ function HostPlugins({ active = true, view, setView }: PluginProps) {
         managementTarget: owner.key === 'skills.mounts' ? registrationTarget('guidance', owner.id, owner.path)
           : owner.key === 'plugins.sources' ? registrationTarget('cli', owner.id, owner.path) : undefined,
         native: entry,
-        error: entry?.error ?? (plugin.error ? `${plugin.error.code}: ${plugin.error.message}` : undefined),
+        error: entry?.runtimeError ?? entry?.error ?? (entry?.state === 'bundled' ? entry.bundledError : null)
+          ?? (plugin.error ? `${plugin.error.code}: ${plugin.error.message}` : undefined),
         status: enabled ? (plugin.available ? t(language, 'settings.plugins.chooseReady') : t(language, 'settings.plugins.unavailable')) : t(language, 'settings.plugins.disabled'),
         kind: owner.key === 'skills.mounts' || plugin.contributionKind === 'skill' ? 'guidance' : 'tool',
         source,
@@ -258,11 +264,12 @@ function HostPlugins({ active = true, view, setView }: PluginProps) {
     });
   for (const entry of entries) {
     const { slug, uri } = nativePlugins[entry.registrationId];
-    if (entry.state !== 'damaged' || items.some(item => item.id === uri)) continue;
+    const failure = nativeFailure(entry);
+    if (!failure || items.some(item => item.id === uri)) continue;
     items.push({ id: uri, sourceId: uri, kind: 'tool', key: 'plugins.disabled', native: entry,
       name: t(language, 'plugins.builtin.' + slug + '.name'), description: t(language, 'plugins.builtin.' + slug + '.description'),
-      enabled: entry.enabled, status: t(language, 'settings.native.state.damaged'),
-      error: entry.error ?? t(language, 'settings.plugins.unavailable') });
+      enabled: entry.enabled, status: t(language, failure),
+      error: entry.runtimeError ?? entry.error ?? entry.bundledError ?? t(language, 'settings.plugins.unavailable') });
   }
   // A settings event can change or remove the connection while its draft is open.
   if (edit) {
@@ -585,7 +592,8 @@ function HostPlugins({ active = true, view, setView }: PluginProps) {
                   aria-label={`${t(language, 'settings.pluginsSection.enable')} ${item.name}`}
                   checked={item.enabled}
                   disabled={busy || (!!nativeIdFor(item.id) && native.host === undefined) ||
-                    (!!item.native && (native.busy || item.native.state === 'damaged'))}
+                    (!!item.native && (native.busy || displayState(item.native) === 'damaged' ||
+                      (!!item.native.runtimeError && !item.enabled)))}
                   onChange={event => item.native
                     ? native.review(event.currentTarget, item.native.registrationId, event.target.checked ? 'enable' : 'disable')
                     : void save(item, event.target.checked)}
@@ -598,14 +606,15 @@ function HostPlugins({ active = true, view, setView }: PluginProps) {
                />
             </div>
             {(item.error || itemErrors[item.id]) && (item.native
-              ? <PluginFailure language={language} summary={t(language, 'settings.plugins.failed')} detail={itemErrors[item.id] ?? item.error} />
+              ? <PluginFailure language={language} summary={t(language, nativeFailure(item.native) ?? 'settings.plugins.failed')}
+                  detail={itemErrors[item.id] ?? item.error} />
               : <p role="alert" className="settings-error">{itemErrors[item.id] ?? item.error}</p>)}
             {expanded === item.id && (
               <div className="plugin-manager__detail">
-                <dl>
+                {!(item.native && item.error) && <dl>
                   <dt>{t(language, 'settings.plugins.status')}</dt>
                   <dd>{item.status}</dd>
-                </dl>
+                </dl>}
                 {item.native && <NativeManagement language={language} manager={native} entry={item.native} openMarket={openMarket} />}
                 {item.service && (
                   <div className="plugin-manager__service">

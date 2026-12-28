@@ -410,3 +410,38 @@ test('reader setup requires an opted-in Host and an unbound file with no usable 
   assert.equal(preview({ ...ready, plugins: [reader, other] }, pdf, [], false).issue, 'choose');
   assert.deepEqual(select({ ...ready, plugins: [reader, other] }, pdf, [], true), []);
 });
+
+test('preinstalled releases are versioned independently of user installs and bind plans to that baseline', async t => {
+  const { readNativeStatus, registrations, planNativeAction, displayState } = await loadGuiModule(t, nativeService);
+  const id = host.pdf.registrationId;
+  const entry = { ...host.pdf, bundledAvailable: true, bundledVersion: '1.0.0', effectiveVersion: '1.0.0',
+    bundledError: null, removedByUser: false, operation: null };
+  const inventory = { ...host, plugins: { [id]: entry } };
+  let result = inventory;
+  installGuiFetch(t, () => ok(result));
+  const status = await readNativeStatus(signal);
+  assert.deepEqual(registrations(status), [entry]);
+  for (const change of [{ bundledVersion: 'not a version' }, { effectiveVersion: '1.0.1' }, { removedByUser: true },
+    { bundledError: false }, { runtimeError: false }, { state: 'removed', removedByUser: true, effectiveVersion: '1.0.0' }]) {
+    result = { ...host, plugins: { [id]: { ...entry, ...change } } };
+    await assert.rejects(readNativeStatus(signal), /Invalid native plugin/);
+  }
+  const preview = { ...plan, action: 'update', registrationId: id, effect: 'workspaceRead', platform: host.platform,
+    enabled: entry.enabled, currentVersion: null, effectiveVersion: entry.effectiveVersion };
+  result = preview;
+  assert.deepEqual(await planNativeAction(status, id, 'update', signal, release), preview);
+  for (const effectiveVersion of [null, undefined, '0.9.0']) {
+    result = { ...preview, effectiveVersion };
+    await assert.rejects(planNativeAction(status, id, 'update', signal, release), /plan changed/);
+  }
+  const damaged = { ...entry, bundledError: 'Program mismatch' };
+  assert.equal(displayState(damaged), 'damaged');
+  result = { ...preview, action: 'repair', version: damaged.bundledVersion };
+  const needsRepair = { ...host, plugins: { [id]: damaged } };
+  assert.deepEqual(await planNativeAction(needsRepair, id, 'repair', signal), result);
+  result = { ...result, version: '1.0.1' };
+  await assert.rejects(planNativeAction(needsRepair, id, 'repair', signal), /plan changed/);
+  const absent = { ...entry, state: 'removed', bundledAvailable: false, bundledVersion: null, effectiveVersion: null };
+  assert.equal(displayState(absent), 'missing');
+  assert.equal(displayState({ ...absent, removedByUser: true }), 'removed');
+});
