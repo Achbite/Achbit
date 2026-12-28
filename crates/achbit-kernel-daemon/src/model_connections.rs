@@ -843,27 +843,45 @@ pub(crate) async fn patch(
     ReadyState(state): ReadyState,
     Json(edit): Json<Edit>,
 ) -> Json<ApiResponse> {
-    let removed = edit.remove_connection_id.clone();
-    let result = {
+    let (response, task) = {
         let _transition = match state.local_agent.runtime_transition() {
             Ok(value) => value,
             Err(error) => return ApiResponse::error("runtime_transition_lock_failed", error),
         };
-        let mut gui = state.gui.lock().expect("gui state");
-        if let Err(error) = apply_edit(&mut gui, edit) {
-            return error;
-        }
-        summary(&gui)
+        publish_edit(&state.gui, &state.model_auth, edit)
     };
-    match result {
-        Ok(value) => {
-            if let Some(id) = removed {
-                state.model_auth.cancel_connection(&id).await;
-            }
-            ApiResponse::ok(value)
-        }
-        Err(error) => ApiResponse::error("connection_save_failed", error),
+    if let Some(task) = task {
+        let _ = task.await;
     }
+    response
+}
+
+pub(crate) fn publish_edit(
+    gui: &Mutex<GuiState>,
+    auth: &model_auth::AuthService,
+    edit: Edit,
+) -> (Json<ApiResponse>, Option<tokio::task::JoinHandle<()>>) {
+    let mut gui = gui.lock().expect("gui state");
+    let removing = edit
+        .remove_connection_id
+        .as_ref()
+        .filter(|id| connection(&gui, id).is_ok())
+        .cloned();
+    let result = apply_edit(&mut gui, edit);
+    // Removal can commit before profile installation or the response fails.
+    // Detach only the old connection's login, before another edit can reuse its ID.
+    let removed = removing.filter(|id| result.is_ok() || connection(&gui, id).is_err());
+    let response = match result {
+        Ok(()) => match summary(&gui) {
+            Ok(value) => ApiResponse::ok(value),
+            Err(error) => ApiResponse::error("connection_save_failed", error),
+        },
+        Err(error) => error,
+    };
+    // The login callback locks auth flows before GUI state.
+    drop(gui);
+    let task = removed.and_then(|id| auth.detach_connection(&id));
+    (response, task)
 }
 
 pub(crate) fn shared_secret(

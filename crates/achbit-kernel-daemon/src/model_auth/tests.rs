@@ -401,3 +401,73 @@ async fn abandoned_and_cancelled_starts_do_not_block_or_restart_a_login() {
     assert!(!flows.contains_key("failed"));
     assert!(flows.contains_key("other"));
 }
+
+#[tokio::test]
+async fn a_committed_deletion_invalidates_pending_sign_in_before_id_reuse() {
+    let (_root, mut gui, bound, credential) = fixture();
+    let mut spare = bound.clone();
+    spare.id = "subscription:other".into();
+    spare.name = "Other".into();
+    spare.credential_ref = None;
+    let mut doc = model_connections::document(&gui).unwrap();
+    doc["connections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(spare));
+    model_connections::store(&mut gui, doc, None).unwrap();
+    sign_in(&mut gui, &spare.id, &credential);
+    let current = model_connections::connection(&gui, &spare.id).unwrap();
+    let path = gui.paths.llm_profiles_path.clone();
+    let gui = Mutex::new(gui);
+    let auth = AuthService::default();
+    let pending = device_flow("pending", &spare.id);
+    // No poll yet. A deletion can win the transition lock before the join runs.
+    let reservation = auth.begin(&pending);
+    assert!(auth.flows.lock().unwrap().contains_key("pending"));
+    let edit =
+        |args| model_connections::publish_edit(&gui, &auth, serde_json::from_value(args).unwrap());
+    let remove = |expected: &ModelConnection| {
+        edit(json!({"removeConnectionId":spare.id,"expectedConnection":expected}))
+    };
+    assert_eq!(
+        remove(&spare).0.error.as_deref(),
+        Some("connection_changed")
+    );
+    assert_eq!(
+        auth.flows.lock().unwrap()["pending"].state.status,
+        "pending"
+    );
+    let saved = path.with_extension("saved");
+    std::fs::rename(&path, &saved).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let failure = remove(&current).0;
+    assert_eq!(failure.error.as_deref(), Some("connection_save_failed"));
+    assert!(failure.message.as_ref().is_some_and(|s| !s.is_empty()));
+    assert!(model_connections::connection(&gui.lock().unwrap(), &spare.id).is_err());
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(saved, path).unwrap();
+    assert!(
+        edit(json!({"connection":spare,"expectedConnection":null}))
+            .0
+            .ok
+    );
+    let start = reservation.await;
+    assert!(start.launch(&pending, async {}).is_err());
+    assert_eq!(
+        auth.flows.lock().unwrap()["pending"].state.status,
+        "cancelled"
+    );
+    let active = device_flow("active", &spare.id);
+    let (tx, rx) = oneshot::channel::<()>();
+    assert!(auth
+        .begin(&active)
+        .await
+        .launch(&active, async move {
+            let _ = rx.await;
+        })
+        .is_ok());
+    let (response, worker) = remove(&spare);
+    assert!(response.ok);
+    assert!(worker.unwrap().await.unwrap_err().is_cancelled());
+    assert!(tx.is_closed());
+}

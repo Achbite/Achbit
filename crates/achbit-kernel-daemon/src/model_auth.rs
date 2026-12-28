@@ -434,21 +434,37 @@ impl AuthService {
         )
     }
 
-    // Reserve the connection before waiting for a callback port or device code.
-    async fn begin(&self, flow: &AuthFlow) -> StartingFlow<'_> {
+    // Reserve synchronously under the connection edit lock. Only joining
+    // the previous worker needs to wait until after the lock is released.
+    fn begin(&self, flow: &AuthFlow) -> impl std::future::Future<Output = StartingFlow<'_>> {
         let start = StartingFlow {
             auth: self,
             id: flow.id.clone(),
         };
-        self.replace_flow(&flow.connection_id, Some(flow)).await;
-        start
+        let previous = self.replace_flow(&flow.connection_id, Some(flow));
+        async move {
+            if let Some(task) = previous {
+                let _ = task.await;
+            }
+            start
+        }
     }
 
     pub(crate) async fn cancel_connection(&self, id: &str) {
-        self.replace_flow(id, None).await;
+        if let Some(task) = self.detach_connection(id) {
+            let _ = task.await;
+        }
     }
 
-    async fn replace_flow(&self, id: &str, next: Option<&AuthFlow>) {
+    pub(crate) fn detach_connection(&self, id: &str) -> Option<tokio::task::JoinHandle<()>> {
+        self.replace_flow(id, None)
+    }
+
+    fn replace_flow(
+        &self,
+        id: &str,
+        next: Option<&AuthFlow>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         let task = {
             let mut flows = self.flows.lock().expect("auth flows");
             let mut task = None;
@@ -470,10 +486,10 @@ impl AuthService {
             }
             task
         };
-        if let Some(task) = task {
+        if let Some(task) = &task {
             task.abort();
-            let _ = task.await;
         }
+        task
     }
 }
 
@@ -562,17 +578,6 @@ async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, Start
     if !matches!(input.method.as_str(), "browser" | "deviceCode") {
         return Err("Invalid sign-in method.".into());
     }
-    let (labels, destination) = {
-        let gui = state.gui.lock().expect("gui state");
-        let connection = model_connections::connection(&gui, &input.connection_id)?;
-        if connection.adapter_id != "openai-codex" {
-            return Err("This connection does not support subscription sign-in.".into());
-        }
-        (
-            host_labels::for_settings(&gui.user_settings),
-            credential_vault::Storage::for_login(&gui.paths)?,
-        )
-    };
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
@@ -588,7 +593,19 @@ async fn start_flow(state: AppState, input: StartAuth) -> Result<AuthFlow, Start
         error: None,
     };
     let verifier = random_code()?;
-    let start = state.model_auth.begin(&flow).await;
+    let (labels, destination, reservation) = {
+        let _transition = state.local_agent.runtime_transition()?;
+        let gui = state.gui.lock().expect("gui state");
+        let connection = model_connections::connection(&gui, &flow.connection_id)?;
+        if connection.adapter_id != "openai-codex" {
+            return Err("This connection does not support subscription sign-in.".into());
+        }
+        let labels = host_labels::for_settings(&gui.user_settings);
+        let destination = credential_vault::Storage::for_login(&gui.paths)?;
+        drop(gui);
+        (labels, destination, state.model_auth.begin(&flow))
+    };
+    let start = reservation.await;
     let mut listener = None;
     let mut callback_rx = None;
     let mut callback_app = None;
