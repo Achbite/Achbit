@@ -5,6 +5,7 @@ mod document_guide;
 mod preinstall;
 pub(crate) use document_guide::{bundled_guide, has_bundled_guide};
 mod catalog;
+pub(crate) use catalog::local_preinstall_only;
 mod jobs;
 mod leases;
 pub(crate) mod market_search;

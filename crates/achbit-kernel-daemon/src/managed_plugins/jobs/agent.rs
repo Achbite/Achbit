@@ -10,7 +10,7 @@ use store::Registry;
 
 pub(crate) fn can_offer_install(plugin: NativePlugin) -> bool {
     !plugin.bundled()
-        && catalog::distinct_signers()
+        && catalog::can_install_from_market()
         && inspect(plugin, Action::Install, false).is_ok()
 }
 
@@ -116,7 +116,7 @@ pub(super) fn check(
     if action == Action::Install || reg.current.is_some() {
         crate::local_agent_cli::NativeExecutable::check_runtime(plugin)?;
     }
-    if action == Action::Install && !catalog::distinct_signers() {
+    if action == Action::Install && !catalog::can_install_from_market() {
         return Err("This Host has no trusted signed plugin marketplace.".into());
     }
     if let Some(item) = &reg.current {

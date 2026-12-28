@@ -151,6 +151,8 @@ impl Setup {
             Some(_) => return None,
             None if !plugin.bundled() && crate::local_agent_cli::NativeExecutable::check_runtime(plugin).is_err() =>
                 ("check",format!("{name} cannot run on the executing Host because a required runtime is unavailable. Do not ask to install it.")),
+            None if crate::managed_plugins::local_preinstall_only() =>
+                ("unavailable",format!("{name} is missing from this local development build. Its temporary signing keys only verify preinstalled plugins. Marketplace installation is unavailable.")),
             None => ("install", format!("{name} is missing on the executing Host. Install it via Settings > Plugins or preview achbit-cli plugins install --market {} --plan if the marketplace is configured. Offline installation requires a trusted signed ZIP.",plugin.id())),
         };
         Some(Self {
@@ -166,6 +168,9 @@ impl Setup {
     }
 
     pub(super) fn details(&self) -> Value {
+        if self.action == "unavailable" {
+            return json!({"recovery":format!("{} Briefly report the limitation. Do not suggest installation, ask for approval or use shell workarounds.", self.message)});
+        }
         let verb = self.action;
         let name = self.plugin.name();
         let request = if verb == "check" {

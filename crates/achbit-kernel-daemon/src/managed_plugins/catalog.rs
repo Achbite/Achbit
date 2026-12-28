@@ -90,15 +90,20 @@ pub(crate) fn target() -> String {
     format!("{}-{arch}", std::env::consts::OS)
 }
 
-pub(super) fn distinct_signers() -> bool {
-    Trust::load().is_ok_and(|trust| trust.publisher != trust.market)
+pub(crate) fn local_preinstall_only() -> bool {
+    option_env!("ACHBIT_DEV_PREINSTALL") == Some("1")
+}
+
+pub(super) fn can_install_from_market() -> bool {
+    // Local development signers only attest preinstalls. They cannot authorize a download.
+    signed_source_requested() && Trust::load().is_ok_and(|trust| trust.publisher != trust.market)
 }
 
 // An invalid or incomplete signed source must fail closed, never silently
 // switch directory or trust level after a failed lookup.
 pub(super) fn signed_source_requested() -> bool {
     // Development keys authenticate only the local baseline.
-    if option_env!("ACHBIT_DEV_PREINSTALL") == Some("1") {
+    if local_preinstall_only() {
         return false;
     }
     option_env!("ACHBIT_MARKET_PUBLIC_KEY").is_some()
@@ -108,7 +113,7 @@ pub(super) fn signed_source_requested() -> bool {
 }
 
 pub(crate) fn configured() -> bool {
-    option_env!("ACHBIT_DEV_PREINSTALL") != Some("1") && Trust::load().is_ok()
+    !local_preinstall_only() && Trust::load().is_ok()
 }
 
 fn now() -> Result<u64, String> {
@@ -464,7 +469,7 @@ fn with_snapshot<T>(
 ) -> Result<T, String> {
     // Local builds use ephemeral signers. Never publish their index into a user's
     // signed release history or reuse the previous development key.
-    if option_env!("ACHBIT_DEV_PREINSTALL") == Some("1") {
+    if local_preinstall_only() {
         let (snapshot, _) = parse_index(
             super::preinstall::signed_index()?.ok_or("Missing local index")?,
             trust,
@@ -566,7 +571,7 @@ fn fetch_for_operation(
     cancelled: &mut tokio::sync::watch::Receiver<()>,
 ) -> Result<Catalog, String> {
     let trust = Trust::load()?;
-    if option_env!("ACHBIT_DEV_PREINSTALL") == Some("1") {
+    if local_preinstall_only() {
         return Err("Local builds cannot fetch signed production updates".into());
     }
     let bytes = trust.index(cancelled)?;
