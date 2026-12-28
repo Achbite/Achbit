@@ -528,3 +528,206 @@ fn terminal_approval_github_login_preserves_the_command_and_raw_operation() {
     approval.preview.review_policy = None;
     assert!(!render(&approval).contains(command));
 }
+
+#[test]
+fn compact_chat_keeps_one_prompt_and_the_full_record_remains_available() {
+    let mut p = projection();
+    p.messages.push(
+        serde_json::from_value(json!({
+            "messageId":"message:input", "role":"user","content":"检查目录 Check the folder",
+            "filesystemReferences":[], "pluginSelections":[], "sequence":1, "createdAt":"now"
+        }))
+        .unwrap(),
+    );
+    p.timeline.push(
+        serde_json::from_value(json!({
+            "kind":"message", "timelineId":"first", "sequence":1, "messageId":"message:input"
+        }))
+        .unwrap(),
+    );
+    commit(&mut p, "## 结果\n\n`Atlas`");
+    p.run.as_mut().unwrap().status = "completed".into();
+    let mut chat = vec![];
+    render_chat_projection(&mut chat, &p).unwrap();
+    let chat = String::from_utf8(chat).unwrap();
+    assert_eq!(chat.matches("检查目录 Check the folder").count(), 1);
+    assert!(chat.contains("achbit> 检查目录 Check the folder\n\n## 结果\n\n`Atlas`"));
+    assert!(!chat.contains("run:test") && !chat.contains("\\n"));
+    let mut history = crate::chat_style::ChatBuffer::new(true);
+    render_chat_projection(&mut history, &p).unwrap();
+    let mut live = crate::chat_style::ChatBuffer::new(true);
+    let mut state = CliRenderState::default().interactive(true);
+    state.render(&mut live, &p).unwrap();
+    state.render(&mut live, &p).unwrap();
+    crate::chat_style::summary(&mut live, &p).unwrap();
+    assert_eq!(history.bytes, live.bytes);
+    let screen = String::from_utf8(history.bytes).unwrap();
+    assert_eq!(screen.matches("› ").count(), 1);
+    assert_eq!(screen.matches("• ").count(), 1);
+    assert_eq!(screen.matches("Check the folder").count(), 1);
+    assert_eq!(screen.matches("Atlas").count(), 1);
+    let mut full = vec![];
+    render_projection(&mut full, &p).unwrap();
+    let full = String::from_utf8(full).unwrap();
+    assert!(full.contains("run:test:completed") && full.contains("user: 检查目录"));
+    assert!(!full.contains('\x1b'));
+}
+
+#[test]
+fn interactive_approval_keeps_the_scope_and_moves_ids_to_details() {
+    let p = crate::conversation_input::fixtures::approval_projection(&["one"]);
+    let mut chat = Vec::new();
+    render_chat_projection(&mut chat, &p).unwrap();
+    let chat = String::from_utf8(chat).unwrap();
+    assert!(chat.contains("Operation one") && chat.contains("/reply 1"));
+    assert!(chat.contains("F2") && chat.contains("/decision"), "{chat}");
+    assert!(!chat.contains("approval:one"), "{chat}");
+    let mut details = Vec::new();
+    render_action_required_if_any(&mut details, &p).unwrap();
+    let details = String::from_utf8(details).unwrap();
+    assert!(details.contains("approval:one") && details.contains("run:test"));
+
+    let mut request = p.human_approvals().next().unwrap().clone();
+    request.preview.file_access = Some(json!({"write": ["a.txt"]}));
+    request.preview.logical_targets = vec!["a.txt".into(), "b.txt".into()];
+    let mut output = Vec::new();
+    render_approval(&mut output, &request, ApprovalAction::Chat("/reply")).unwrap();
+    let output = String::from_utf8(output).unwrap();
+    assert!(output.contains("write: a.txt") && output.contains("b.txt"));
+    assert_eq!(output.matches("a.txt").count(), 1);
+    let p = crate::conversation_input::fixtures::approval_projection(&["one", "two"]);
+    let mut chat = Vec::new();
+    render_chat_projection(&mut chat, &p).unwrap();
+    let chat = String::from_utf8(chat).unwrap();
+    for id in ["one", "two"] {
+        assert!(
+            chat.contains(&format!("/reply --approval approval:{id} 1")),
+            "{chat}"
+        );
+    }
+}
+
+#[test]
+fn main_screen_commits_markdown_once_and_never_replays_terminal_controls() {
+    let mut p = projection();
+    let mut state = CliRenderState::default().interactive(true);
+    let mut screen = crate::chat_style::ChatBuffer::new(true);
+    draft(&mut p, "## 结果\n\n检查 ");
+    state.render(&mut screen, &p).unwrap();
+    state.render_action_required(&mut screen, &p).unwrap();
+    assert_eq!(state.preview(), "## 结果\n\n检查 ");
+    assert!(screen.bytes.is_empty());
+    let text = "## 结果\n\n检查 **atlas-web** \x1b[2J";
+    commit(&mut p, text);
+    state.render(&mut screen, &p).unwrap();
+    state.render(&mut screen, &p).unwrap();
+    assert!(state.preview().is_empty());
+    writeln!(screen, "tool \x1b[2J").unwrap();
+    let transcript = String::from_utf8(screen.bytes).unwrap();
+    assert_eq!(transcript.matches("atlas-web").count(), 1);
+    assert_eq!(transcript.matches("## 结果").count(), 1);
+    assert!(!transcript.contains("\x1b[2J"));
+}
+
+#[test]
+fn chat_quotes_the_recorded_question_and_only_its_own_choice() {
+    let mut p = projection();
+    p.run = None;
+    for (id, prompt, label) in [
+        ("a", "Which columns?", "Only visible columns"),
+        ("b", "Which order?", "Page order"),
+    ] {
+        p.interactions.push(serde_json::from_value(json!({
+            "interactionId":id, "runId":"run:test","callId":id, "status":"answered", "response":"same-id",
+            "kind":"question", "prompt":prompt, "options":[{"id":"same-id","label":label}],
+            "allowFreeform":true,"sequence":1,"createdAt":"now"
+        })).unwrap());
+        p.activities.push(serde_json::from_value(json!({
+            "activityId":id,"kind":"interaction","status":"completed","runId":"run:test","callId":id,
+            "sequence":1,"label":prompt
+        })).unwrap());
+        p.timeline.push(
+            serde_json::from_value(
+                json!({"kind":"toolGroup","timelineId":format!("tools:{id}"),
+            "sequence":1,"providerRequestId":id,"activityIds":[id]}),
+            )
+            .unwrap(),
+        );
+        p.messages.push(serde_json::from_value(json!({
+            "messageId":id, "role":"user","content":"same-id","replyToInteraction":{"interactionId":id,"prompt":prompt},
+            "filesystemReferences":[],"pluginSelections":[],"sequence":2,"createdAt":"now"
+        })).unwrap());
+        p.timeline.push(
+            serde_json::from_value(
+                json!({"kind":"message","timelineId":id,"sequence":2,"messageId":id}),
+            )
+            .unwrap(),
+        );
+    }
+    let mut chat = crate::chat_style::ChatBuffer::new(true);
+    render_chat_projection(&mut chat, &p).unwrap();
+    let mut live = crate::chat_style::ChatBuffer::new(true);
+    let mut state = CliRenderState::default().interactive(true);
+    state.render(&mut live, &p).unwrap();
+    state.render(&mut live, &p).unwrap();
+    assert_eq!(chat.bytes, live.bytes);
+    let text = String::from_utf8(chat.bytes).unwrap();
+    assert_eq!(text.matches("↪ ").count(), 2);
+    assert!(!text.contains("same-id"));
+    let mut tail = text.as_str();
+    for part in [
+        "Re: Which columns?",
+        "Only visible columns",
+        "Re: Which order?",
+        "Page order",
+    ] {
+        assert_eq!(text.matches(part).count(), 1);
+        tail = tail.split_once(part).unwrap().1;
+    }
+    let mut full = Vec::new();
+    render_projection(&mut full, &p).unwrap();
+    assert_eq!(
+        String::from_utf8(full)
+            .unwrap()
+            .matches("user: same-id")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn chat_keeps_forked_answers_and_does_not_guess_missing_choices() {
+    let mut p = projection();
+    p.run = None;
+    for (id, source) in [
+        (
+            "fork",
+            json!({"branchOrigin":{"sessionId":"session:source","messageId":"fork","sequence":3,
+            "tip":false,"question":"Column names?","choice":"Keep original names"}}),
+        ),
+        (
+            "old",
+            json!({"replyToInteraction":{"interactionId":"missing","prompt":"Missing list?"}}),
+        ),
+    ] {
+        let mut message = json!({"messageId":id,"role":"user","content":"legacy-id","filesystemReferences":[],
+            "pluginSelections":[],"sequence":3,"createdAt":"now"});
+        message
+            .as_object_mut()
+            .unwrap()
+            .extend(source.as_object().unwrap().clone());
+        p.messages.push(serde_json::from_value(message).unwrap());
+        p.timeline.push(
+            serde_json::from_value(
+                json!({"kind":"message","timelineId":id,"sequence":3,"messageId":id}),
+            )
+            .unwrap(),
+        );
+    }
+    let mut chat = crate::chat_style::ChatBuffer::new(true);
+    render_chat_projection(&mut chat, &p).unwrap();
+    let text = String::from_utf8(chat.bytes).unwrap();
+    assert!(text.contains("Re: Column names?") && text.contains("Keep original names"));
+    assert!(text.contains("Re: Missing list?"));
+    assert_eq!(text.matches("legacy-id").count(), 1);
+}

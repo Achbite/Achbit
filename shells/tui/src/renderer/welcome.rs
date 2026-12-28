@@ -1,5 +1,5 @@
 //! First-turn presentation only. It reads current view facts and does not create a Session.
-use super::{clipped, Renderer, AC_MARK};
+use super::{brand_rows, clipped, Renderer};
 use crate::app::TuiApp;
 use ratatui::{
     layout::Rect,
@@ -153,19 +153,15 @@ pub(super) fn draw(renderer: &Renderer, f: &mut Frame<'_>, area: Rect, app: &Tui
             }
         }
     };
+    let mark = brand_rows(accent.add_modifier(Modifier::BOLD));
     if split {
         let left = (inner.width / 3).clamp(21, 28);
         let id = Rect {
             width: left,
             ..inner
         };
-        for (n, mark) in AC_MARK.into_iter().enumerate() {
-            row(
-                f,
-                id,
-                n as u16,
-                Line::styled(mark, accent.add_modifier(Modifier::BOLD)),
-            );
+        for (n, line) in mark.into_iter().enumerate() {
+            row(f, id, n as u16, line);
         }
         if id.height >= 5 {
             row(
@@ -186,28 +182,18 @@ pub(super) fn draw(renderer: &Renderer, f: &mut Frame<'_>, area: Rect, app: &Tui
         let x = divider.right() + 2;
         guide(f, Rect::new(x, inner.y, inner.right() - x, inner.height));
     } else {
-        let gap = 11;
+        let [mut top, mut bottom] = mark;
+        let gap = top.width() as u16 + 2;
         let place = inner.width.saturating_sub(gap);
-        row(
-            f,
-            inner,
-            0,
-            Line::from(vec![
-                Span::styled(AC_MARK[0], accent.add_modifier(Modifier::BOLD)),
-                Span::raw("  "),
-                Span::styled(clipped(lang.text("tui.welcome.workspace"), place), quiet),
-            ]),
-        );
-        row(
-            f,
-            inner,
-            1,
-            Line::from(vec![
-                Span::styled(AC_MARK[1], accent.add_modifier(Modifier::BOLD)),
-                Span::raw("  "),
-                Span::raw(directory_label(dir, place)),
-            ]),
-        );
+        top.push_span("  ");
+        top.push_span(Span::styled(
+            clipped(lang.text("tui.welcome.workspace"), place),
+            quiet,
+        ));
+        bottom.push_span("  ");
+        bottom.push_span(directory_label(dir, place));
+        row(f, inner, 0, top);
+        row(f, inner, 1, bottom);
         let offset = if h >= 9 { 3 } else { 2 };
         guide(
             f,

@@ -68,6 +68,19 @@ impl<'a> Document<'a> {
         }
     }
 
+    pub(super) fn append_prefixed(&mut self, prefix: Span<'a>, line: Line<'a>, width: u16) {
+        let start = self.len();
+        let available = width.saturating_sub(prefix.width() as u16);
+        if available < 2 {
+            self.append(Text::from(line), width, |_| {});
+            return;
+        }
+        self.append(Text::from(line), available, |_| {});
+        for row in &mut self.0[start..] {
+            row.spans.insert(0, prefix.clone());
+        }
+    }
+
     pub(super) fn maximum(&self, height: u16) -> usize {
         self.0.len().saturating_sub(usize::from(height))
     }

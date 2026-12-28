@@ -1,21 +1,36 @@
 //! Markdown presentation only. Session content is never rewritten.
-use crate::i18n::Language;
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use crate::{i18n::Language, mascot::Palette};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
 };
 
+#[derive(Clone, Copy)]
+pub(crate) struct MarkdownStyle {
+    pub base: Style,
+    pub palette: Palette,
+}
+
 #[cfg(test)]
 fn render(language: Language, input: &str, width: u16, style: Style) -> Vec<Line<'static>> {
-    render_blocks(language, input, width, style, |_| {})
+    render_blocks(
+        language,
+        input,
+        width,
+        MarkdownStyle {
+            base: style,
+            palette: Palette::Rgb,
+        },
+        |_| {},
+    )
 }
 
 pub(crate) fn render_blocks(
     language: Language,
     input: &str,
     width: u16,
-    style: Style,
+    style: MarkdownStyle,
     mut block: impl FnMut(std::ops::Range<usize>),
 ) -> Vec<Line<'static>> {
     let mut events = Parser::new_ext(
@@ -75,6 +90,7 @@ pub(crate) fn render_blocks(
 
 struct Writer {
     language: Language,
+    palette: Palette,
     lines: Vec<Line<'static>>,
     current: Line<'static>,
     styles: Vec<Style>,
@@ -85,12 +101,13 @@ struct Writer {
 }
 
 impl Writer {
-    fn new(language: Language, style: Style, width: usize) -> Self {
+    fn new(language: Language, style: MarkdownStyle, width: usize) -> Self {
         Self {
             language,
+            palette: style.palette,
             lines: vec![],
             current: Line::default(),
-            styles: vec![style],
+            styles: vec![style.base],
             prefixes: vec![],
             lists: vec![],
             links: vec![],
@@ -108,9 +125,10 @@ impl Writer {
 
     fn begin_line(&mut self) {
         if self.current.spans.is_empty() && !self.prefixes.is_empty() {
-            self.current
-                .spans
-                .push(Span::styled(self.prefixes.concat(), self.style()));
+            self.current.spans.push(Span::styled(
+                self.prefixes.concat(),
+                self.palette.secondary(),
+            ));
         }
     }
 
@@ -130,6 +148,16 @@ impl Writer {
                 }
             }
         }
+    }
+
+    fn secondary(&mut self, text: &str) {
+        self.push_style(
+            Style::default()
+                .fg(self.palette.secondary())
+                .remove_modifier(Modifier::UNDERLINED | Modifier::BOLD | Modifier::ITALIC),
+        );
+        self.text(text);
+        self.styles.pop();
     }
 
     fn newline(&mut self) {
@@ -155,7 +183,7 @@ impl Writer {
         if display {
             self.blank();
         }
-        match crate::math::render(self.language, source, available) {
+        match crate::math::render(self.language, source, available, display) {
             Ok(lines) => {
                 if !display && lines.len() == 1 {
                     self.text(&lines[0]);
@@ -188,9 +216,15 @@ impl Writer {
     fn event(&mut self, event: Event<'_>) {
         match event {
             Event::Start(tag) => match tag {
-                Tag::Heading { .. } => {
+                Tag::Heading { level, .. } => {
                     self.blank();
-                    self.push_style(Style::default().add_modifier(Modifier::BOLD));
+                    let weight = match level {
+                        HeadingLevel::H1 => Modifier::BOLD | Modifier::UNDERLINED,
+                        HeadingLevel::H2 => Modifier::BOLD,
+                        HeadingLevel::H3 => Modifier::BOLD | Modifier::ITALIC,
+                        _ => Modifier::ITALIC,
+                    };
+                    self.push_style(Style::default().add_modifier(weight));
                 }
                 Tag::Strong => self.push_style(Style::default().add_modifier(Modifier::BOLD)),
                 Tag::Emphasis => self.push_style(Style::default().add_modifier(Modifier::ITALIC)),
@@ -205,9 +239,7 @@ impl Writer {
                     self.blank();
                     if let CodeBlockKind::Fenced(language) = kind {
                         if !language.is_empty() {
-                            self.push_style(Style::default().fg(Color::DarkGray));
-                            self.text(&format!("  {language}"));
-                            self.styles.pop();
+                            self.secondary(&format!("  {language}"));
                             self.newline();
                         }
                     }
@@ -228,14 +260,14 @@ impl Writer {
                         }
                         _ => "• ".into(),
                     };
-                    self.text(&marker);
+                    self.secondary(&marker);
                     self.prefixes.push(" ".repeat(Line::from(marker).width()));
                 }
                 Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
                     self.links.push(dest_url.to_string());
                     self.push_style(
                         Style::default()
-                            .fg(Color::Cyan)
+                            .fg(self.palette.accent())
                             .add_modifier(Modifier::UNDERLINED),
                     );
                 }
@@ -278,18 +310,25 @@ impl Writer {
                     }
                 }
                 TagEnd::Link | TagEnd::Image => {
+                    self.styles.pop();
                     if let Some(url) = self.links.pop() {
                         if !self.current.to_string().ends_with(&url) {
-                            self.text(&format!(" ({url})"));
+                            self.secondary(&format!(" ({url})"));
                         }
                     }
-                    self.styles.pop();
                 }
                 _ => {}
             },
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => self.text(&text),
             Event::Code(text) => {
-                self.push_style(Style::default().add_modifier(Modifier::BOLD));
+                let code = if !self.links.is_empty() {
+                    Style::default()
+                } else if self.palette == Palette::Mono {
+                    Style::default().add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(self.palette.color([155, 199, 157]))
+                };
+                self.push_style(code);
                 self.text(&text);
                 self.styles.pop();
             }
@@ -340,7 +379,7 @@ fn render_cell(
     language: Language,
     events: &[Event<'_>],
     width: usize,
-    style: Style,
+    style: MarkdownStyle,
 ) -> Vec<Line<'static>> {
     let mut writer = Writer::new(language, style, width);
     for event in events {
@@ -374,7 +413,7 @@ fn table_lines(
     rows: Vec<Row<'_>>,
     alignments: &[Alignment],
     width: usize,
-    style: Style,
+    style: MarkdownStyle,
 ) -> Vec<Line<'static>> {
     let columns = alignments.len();
     if columns == 0 {
@@ -487,6 +526,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn simple_inline_fractions_keep_the_sentence_and_group_compound_terms() {
+        for width in [32, 120] {
+            for (source, expected) in [
+                (
+                    r"平均每行数据量为 $\frac{s}{n}$。",
+                    "平均每行数据量为 s/n。",
+                ),
+                (r"Mean $\frac{a+b}{2}$.", "Mean (a + b)/2."),
+                (r"比例 $p = \frac{1}{2a}$。", "比例 p = 1/(2a)。"),
+                (r"取 $\frac{\alpha}{12}$。", "取 α/12。"),
+                (r"$\frac{1}{x}+\frac{1}{y}$", "1/x + 1/y"),
+            ] {
+                let lines = render(Language::ZhCn, source, width, Style::default());
+                assert_eq!(
+                    Text::from(lines).to_string(),
+                    expected,
+                    "{source} at {width}"
+                );
+            }
+        }
+        let table = "| Name | Ratio |\n|---|---|\n| Mean | $\\frac{s}{n}$ |";
+        let lines = render(Language::EnUs, table, 32, Style::default());
+        assert!(lines.iter().any(|row| {
+            let text = row.to_string();
+            text.contains("Mean") && text.contains("s/n")
+        }));
+    }
+
+    #[test]
+    fn display_and_structured_fractions_retain_their_vertical_layout() {
+        for source in [
+            r"$$\frac{s}{n}$$",
+            r"$\dfrac{s}{n}$",
+            r"$\frac{\frac{1}{x}}{y}$",
+            r"$\frac{x}{y}^2$",
+            r"$2\frac{1}{3}$",
+            r"$\frac{1}{2}x$",
+        ] {
+            let lines = render(Language::EnUs, source, 80, Style::default());
+            let text = Text::from(lines).to_string();
+            assert!(
+                text.contains('─') && !text.contains('⚠'),
+                "{source}: {text}"
+            );
+        }
+        let lines = render(Language::EnUs, r"$\frac{s}{n}$", 2, Style::default());
+        assert_eq!(Text::from(lines).to_string(), "s\n─\nn");
+    }
+
+    #[test]
     fn formulas_render_symbols_fractions_and_scripts_without_changing_code() {
         let source = r"公式 $E = mc^2$；$a_{ij}^{(k)}$。
 
@@ -548,6 +637,73 @@ $$\nabla \cdot \mathbf{F} = \frac{\partial P}{\partial x} + \frac{\partial Q}{\p
             text.contains("aᵢⱼ⁽ᵏ⁾") && !text.contains("\\frac"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn tui_tone_uses_weight_for_prose_and_only_underlines_the_link_label() {
+        let lines = render(Language::ZhCn, "# 标题\n### 小节\n**结论** [**阅读**](artifact://result)\n\n|状态|命令|\n|---|---|\n|成功|`cmd`|", 80, Style::default());
+        let style = |label: &str| {
+            lines
+                .iter()
+                .flat_map(|line| &line.spans)
+                .find(|span| span.content == label)
+                .unwrap()
+                .style
+        };
+        assert!(style("结论").add_modifier.contains(Modifier::BOLD));
+        assert_eq!(style("结论").fg, None);
+        assert!(style("标题")
+            .add_modifier
+            .contains(Modifier::BOLD | Modifier::UNDERLINED));
+        assert!(style("小节")
+            .add_modifier
+            .contains(Modifier::BOLD | Modifier::ITALIC));
+        assert!(style("阅读")
+            .add_modifier
+            .contains(Modifier::BOLD | Modifier::UNDERLINED));
+        let url = style(" (artifact://result)");
+        assert_ne!(style("阅读").fg, url.fg);
+        assert!(!url
+            .add_modifier
+            .intersects(Modifier::UNDERLINED | Modifier::BOLD));
+        // Table wrapping splits a cell into graphemes.
+        assert!(lines.iter().any(|line| line.to_string().contains("cmd")));
+        for glyph in ["c", "m", "d"] {
+            assert_eq!(style(glyph).fg, Some(Color::Rgb(155, 199, 157)));
+            assert!(!style(glyph).add_modifier.contains(Modifier::BOLD));
+        }
+    }
+
+    #[test]
+    fn tui_tone_respects_palette_and_keeps_code_links_identifiable() {
+        for palette in [Palette::Rgb, Palette::Indexed, Palette::Mono] {
+            let style = MarkdownStyle {
+                base: Style::default(),
+                palette,
+            };
+            let lines = render_blocks(
+                Language::EnUs,
+                "[`file`](path) and `code`",
+                80,
+                style,
+                |_| {},
+            );
+            let line = &lines[0];
+            assert_eq!(line.to_string(), "file (path) and code");
+            let file = line.spans[0].style;
+            assert!(file.add_modifier.contains(Modifier::UNDERLINED));
+            assert_eq!(file.fg, Some(palette.accent()));
+            let code = line.spans.last().unwrap().style;
+            if palette == Palette::Mono {
+                assert!(code.add_modifier.contains(Modifier::BOLD));
+                assert!(line
+                    .spans
+                    .iter()
+                    .all(|s| matches!(s.style.fg, None | Some(Color::Reset))));
+            } else {
+                assert_eq!(code.fg, Some(palette.color([155, 199, 157])));
+            }
+        }
     }
 
     #[test]

@@ -23,6 +23,8 @@ spec = importlib.util.spec_from_file_location('terminal_support', Path(__file__)
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
 
+CLI_PROMPT = '» '.encode()
+
 
 class Provider(h.MockProviderHandler):
     def do_POST(self):
@@ -144,11 +146,11 @@ def check_local_commands(term, state, host, target):
 
         def committed():
             term.pump()
-            return re.search(rb'achbit> ([^\r\n\x1b]*)\r*\n', term.data[mark:])
+            return re.search(re.escape(CLI_PROMPT) + rb'([^\r\n\x1b]*)\r*\n', term.data[mark:])
 
         line = h.wait_until(committed, 8, f'No submitted line for {command!r}')
         h.require(line.group(1) == command, f'Expected {command!r}, got {line.group(1)!r}')
-        term.seen(b'achbit> ', mark + line.end())
+        term.seen(CLI_PROMPT, mark + line.end())
         if command in (b'n', b'y'):
             h.require((target in sessions(host)) == (command == b'n'), 'Wrong delete confirmation result')
     h.require(len(state.requests) == requests, 'A local command reached the Provider')
@@ -164,7 +166,7 @@ def exercise(hst, state, workspace, tui, env):
     term = Pty(args, env, workspace)
     state.release.clear()
     try:
-        term.seen(b'\x1b[?2004h'); term.seen(b'Ready' if tui else b'achbit> ')
+        term.seen(b'\x1b[?2004h'); term.seen(b'Ready' if tui else CLI_PROMPT)
         if tui: h.require(sessions(hst)==before, 'Opening a TUI draft created a Session')
         else: check_local_commands(term, state, hst, target)
         term.send('xy'); term.send(b'\x1b[D'); term.send('中'); term.send(b'\r')

@@ -45,3 +45,5 @@ fn screen_rows(app: &TuiApp, width: u16, height: u16) -> Vec<String> {
 mod commands;
 mod interaction;
 mod navigation;
+mod tools;
+mod viewport;

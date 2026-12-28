@@ -436,8 +436,7 @@ fn unavailable_plugin_selection_preserves_the_catalog_error() {
     assert!(error.contains("manifest parse failed"));
 }
 
-#[test]
-fn plugin_picker_keeps_ninth_and_wrapped_selection_visible_and_selectable() {
+fn plugin_picker_app() -> TuiApp {
     let mut app = test_app();
     app.plugin_catalog = Some(serde_json::from_value(json!({"revision":"catalog:test", "plugins":
         (1..=10).map(|index| json!({
@@ -448,6 +447,33 @@ fn plugin_picker_keeps_ninth_and_wrapped_selection_visible_and_selectable() {
         })).collect::<Vec<_>>()
     })).unwrap());
     app.push_input('@');
+    app
+}
+
+#[tokio::test]
+async fn pet_picker_hides_plugin_choices_until_the_editor_regains_focus() {
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    let mut app = plugin_picker_app();
+    app.initialized = true;
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    app.terminal_key(key(KeyCode::Down), 120).await;
+    let before = screen_rows(&app, 120, 30);
+    assert!(before.join("\n").contains("> Plugin 02"));
+    app.terminal_key(key(KeyCode::F(4)), 120).await;
+    let during = screen_rows(&app, 120, 30).join("\n");
+    assert!(
+        during.contains(app.language().text("tui.pet.title")),
+        "{during}"
+    );
+    assert!(!during.contains("Plugin 0"), "{during}");
+    assert_eq!(during.matches("Esc").count(), 1);
+    app.terminal_key(key(KeyCode::Esc), 120).await;
+    assert_eq!(screen_rows(&app, 120, 30), before);
+}
+
+#[test]
+fn plugin_picker_keeps_ninth_and_wrapped_selection_visible_and_selectable() {
+    let mut app = plugin_picker_app();
     for _ in 0..8 {
         app.plugin_picker_move(1);
     }
@@ -598,5 +624,72 @@ fn turn_navigation_keeps_shortcuts_complete_in_narrow_windows() {
             let input = &rows[12];
             assert!(!input.contains('…'), "width {width}: {input}");
         }
+    }
+}
+
+#[test]
+fn modal_pickers_keep_the_last_choice_near_the_draft_and_teach_keys_only_in_the_footer() {
+    fn check(app: &TuiApp, title: &str, target: &str) {
+        for (width, height) in super::viewport::SIZES {
+            let rows = screen_rows(app, width, height);
+            let screen = rows.join("\n");
+            let row = |item: &str| {
+                rows.iter()
+                    .position(|line| line.contains(item))
+                    .unwrap_or_else(|| panic!("missing {item}: {screen}"))
+            };
+            assert!(
+                (1..=3).contains(&row("保留 draft").saturating_sub(row(target))),
+                "{screen}"
+            );
+            assert!(screen.contains("末行"), "{screen}");
+            if height > 10 {
+                assert_eq!(screen.matches(title).count(), 1, "{screen}");
+            }
+            for key in ["Enter", "Esc"] {
+                assert_eq!(screen.matches(key).count(), 1, "{screen}");
+                assert!(rows.last().unwrap().contains(key), "{screen}");
+            }
+        }
+    }
+    for language in [Language::ZhCn, Language::EnUs] {
+        let mut app = test_app();
+        app.initialized = true;
+        app.host.language = language;
+        app.push_input_text("保留 draft\nCheck CSV\n核对导出\n末行");
+        app.model_profiles = (1..=8).map(|number| {
+            serde_json::from_value(json!({
+                "id":format!("profile:{number}"), "connectionId":"atlas", "name":format!("Model {number}"),
+                "model":"atlas", "kind":"chat","providerFlavor":"openai","enabled":true
+            })).unwrap()
+        }).collect();
+        app.model_picker = Some(ModelPicker {
+            connection_id: Some("atlas".into()),
+            selected: 0,
+        });
+        app.model_picker_move(-1);
+        check(&app, app.model_picker_title(), "> Model 8");
+        app.model_picker = None;
+        app.session_list = Some(vec![serde_json::from_value(json!({
+            "id":"session:standalone", "title":"Dialog", "workspaceBindings":[],
+            "createdAt":"1", "updatedAt":"1"
+        }))
+        .unwrap()]);
+        app.session_picker = Some(0);
+        check(&app, language.text("tui.sessionsTitle"), ">   1. Dialog");
+        app.session_picker = None;
+        let mut projection: achbit_kernel_client::SessionProjection =
+            serde_json::from_value(crate::conversation_input::fixtures::projection_value())
+                .unwrap();
+        projection.agent_children = Some(
+            serde_json::from_value(json!([{
+                "agentSessionId":"session:child", "displayName":"Researcher", "closed":false,
+                "capabilities":{"messaging":true,"continuation":true,"delegation":false}
+            }]))
+            .unwrap(),
+        );
+        app.projection = Some(projection);
+        app.agent_picker = Some(0);
+        check(&app, language.text("agent.team.title"), "> 1. Researcher");
     }
 }

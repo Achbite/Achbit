@@ -237,7 +237,10 @@ fn single_column_layout_keeps_long_input_cursor_inside_editor() {
         .draw(|frame| app.renderer().draw(frame, &app))
         .unwrap();
     let contents = format!("{:?}", terminal.backend().buffer());
-    assert!(contents.contains("▄▀▀▄ ▄▀▀▀") && contents.contains("█▀▀█ ▀▄▄▄"));
+    assert!(
+        contents.contains(crate::renderer::expected_mark(&app)[0])
+            && contents.contains(crate::renderer::expected_mark(&app)[1])
+    );
     assert!(contents.contains("最后一行"));
     assert!(!contents.contains("本对话暂无任务"));
     let cursor = terminal.get_cursor_position().unwrap();

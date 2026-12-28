@@ -25,6 +25,10 @@ pub enum Action {
     Quit,
 }
 impl ChatEditor {
+    pub fn commands_open(&self) -> bool {
+        self.commands.open() && !self.mentions.open() && !self.approvals.open()
+    }
+
     pub fn rows(&self, c: &PluginCatalogProjection) -> Vec<String> {
         if self.approvals.open() {
             let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
@@ -35,14 +39,16 @@ impl ChatEditor {
             );
         }
         if !self.mentions.open() {
-            if !self.commands.open() {
+            if !self.commands_open() {
                 return vec![];
             }
             let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
             let occupied = self.editor.layout(Regular::width()).rows.len().min(4) as u16;
-            return self
-                .commands
-                .rows(w, h.saturating_sub(occupied.saturating_sub(1)));
+            return self.commands.described_rows(
+                language(),
+                w,
+                h.saturating_sub(occupied.saturating_sub(1)),
+            );
         }
         let rows = self.mentions.candidates(Some(c), language());
         let sel = self.mentions.selected();
@@ -91,6 +97,10 @@ impl ChatEditor {
             Event::Key(k) if k.kind != KeyEventKind::Release => k,
             _ => return Action::Redraw,
         };
+        // A held Esc must not fall through from a dismissed picker to cancellation.
+        if k.code == K::Esc && k.kind == KeyEventKind::Repeat {
+            return Action::Redraw;
+        }
         let ctrl_c = k.code == K::Char('c') && k.modifiers.contains(M::CONTROL);
         if !ctrl_c {
             self.interrupt.disarm();
@@ -129,7 +139,12 @@ impl ChatEditor {
             return Action::Redraw;
         }
         self.commands.close();
-        if ctrl_c {
+        let cancel_with_escape = k.code == K::Esc
+            && k.modifiers.is_empty()
+            && self.editor.text().is_empty()
+            && !self.mentions.open()
+            && p.run.as_ref().is_some_and(|run| run.status == "running");
+        if ctrl_c || cancel_with_escape {
             if self.mentions.open() {
                 self.mentions.close();
                 return Action::Redraw;
@@ -139,11 +154,16 @@ impl ChatEditor {
                 .as_ref()
                 .filter(|r| matches!(r.status.as_str(), "running" | "waiting"))
                 .map(|r| (p.session_id.as_str(), r.run_id.as_str()));
-            self.notice = language().text("terminal.quitHint").into();
-            match self
+            let action = self
                 .interrupt
-                .press(Instant::now(), run, !self.editor.text().is_empty())
-            {
+                .press(Instant::now(), run, !self.editor.text().is_empty());
+            if ctrl_c {
+                self.notice = language().text("terminal.quitHint").into();
+            } else {
+                // Only two consecutive Ctrl+C presses can exit the client.
+                self.interrupt.disarm();
+            }
+            match action {
                 InterruptAction::Quit => return Action::Quit,
                 InterruptAction::Clear => self.editor.clear(),
                 InterruptAction::Cancel => {
@@ -156,11 +176,23 @@ impl ChatEditor {
                     )
                     .await
                     {
-                        Ok(true) => self.notice = language().text("terminal.cancelSent").into(),
+                        Ok(true) => {
+                            self.notice = language()
+                                .text(if ctrl_c {
+                                    "terminal.cancelSent"
+                                } else {
+                                    "cli.cancelCurrent"
+                                })
+                                .into()
+                        }
                         Ok(false) => {}
                         Err(e) => {
                             self.interrupt.failed();
-                            self.notice = format!("{e} · {}", language().text("terminal.quitHint"))
+                            self.notice = if ctrl_c {
+                                format!("{e} · {}", language().text("terminal.quitHint"))
+                            } else {
+                                e
+                            }
                         }
                     }
                 }
@@ -234,5 +266,144 @@ impl ChatEditor {
             }
             _ => Action::Redraw,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conversation_input::fixtures::projection_value;
+    use achbit_kernel_client::KernelClientConfig;
+    use crossterm::event::KeyEvent;
+
+    fn press(code: K) -> Event {
+        Event::Key(KeyEvent::new(code, M::NONE))
+    }
+
+    #[tokio::test]
+    async fn menus_search_and_waiting_decisions_consume_escape_without_cancellation() {
+        let client = HttpKernelClient::new(
+            KernelClientConfig::new("http://127.0.0.1:1")
+                .with_host_shell_token(format!("achost_{}", "01".repeat(32))),
+        )
+        .unwrap();
+        let catalog = PluginCatalogProjection {
+            revision: "test".into(),
+            plugins: vec![],
+        };
+        let mut p = crate::conversation_input::fixtures::approval_projection(&["local"]);
+        let mut editor = ChatEditor::default();
+        editor.key(press(K::Esc), &client, &p, &catalog).await;
+        assert!(editor.notice.is_empty());
+        p.pending_approval = None;
+        p.pending_approvals = None;
+        p.run.as_mut().unwrap().status = "running".into();
+        for key in [K::Char('/'), K::Char('s'), K::Down] {
+            editor.key(press(key), &client, &p, &catalog).await;
+        }
+        assert!(editor.commands_open());
+        let action = editor.key(press(K::Enter), &client, &p, &catalog).await;
+        assert!(matches!(action, Action::Submit(s) if s=="/s"));
+        editor.editor.reset_text();
+        editor
+            .key(Event::Paste("/s".into()), &client, &p, &catalog)
+            .await;
+        assert!(!editor.commands_open());
+        assert_eq!(editor.editor.text(), "/s");
+        editor.editor.reset_text();
+        editor.key(press(K::Char('@')), &client, &p, &catalog).await;
+        assert!(editor.mentions.open());
+        editor.key(press(K::Esc), &client, &p, &catalog).await;
+        assert!(!editor.mentions.open());
+        assert_eq!(editor.editor.text(), "@");
+        editor.editor.reset_text();
+        let search = Event::Key(KeyEvent::new(K::Char('r'), M::CONTROL));
+        editor.key(search, &client, &p, &catalog).await;
+        assert!(editor.editor.search_query().is_some());
+        editor.key(press(K::Esc), &client, &p, &catalog).await;
+        assert!(editor.editor.search_query().is_none());
+        assert!(editor.notice.is_empty());
+        let repeated = Event::Key(KeyEvent::new_with_kind(
+            K::Esc,
+            M::NONE,
+            KeyEventKind::Repeat,
+        ));
+        editor.key(repeated, &client, &p, &catalog).await;
+        assert!(editor.notice.is_empty());
+    }
+
+    #[tokio::test]
+    async fn escape_keeps_the_slash_draft_and_only_cancels_the_displayed_running_turn() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = HttpKernelClient::new(
+            KernelClientConfig::new(format!("http://{}", listener.local_addr().unwrap()))
+                .with_host_shell_token(format!("achost_{}", "01".repeat(32))),
+        )
+        .unwrap();
+        let catalog = PluginCatalogProjection {
+            revision: "test".into(),
+            plugins: vec![],
+        };
+        let mut sample = projection_value();
+        sample["run"]["status"] = "running".into();
+        let projection = serde_json::from_value(sample.clone()).unwrap();
+        let mut editor = ChatEditor::default();
+        for key in [K::Char('/'), K::Down, K::Esc] {
+            editor.key(press(key), &client, &projection, &catalog).await;
+        }
+        assert!(!editor.commands.open());
+        assert_eq!(editor.editor.text(), "/");
+        editor
+            .key(press(K::Esc), &client, &projection, &catalog)
+            .await;
+        assert!(editor.editor.text().is_empty());
+        assert!(editor.notice.is_empty());
+
+        // Another run starts between rendering and pressing Esc. The client must
+        // read the fresh projection and never send a cancellation to the new run.
+        sample["run"]["runId"] = "run:next".into();
+        let server = async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            drop(listener);
+            let mut lines = BufReader::new(&mut socket).lines();
+            assert!(lines
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap()
+                .starts_with("GET "));
+            while lines
+                .next_line()
+                .await
+                .unwrap()
+                .is_some_and(|line| !line.is_empty())
+            {}
+            let body = serde_json::json!({"ok":true,"data":sample}).to_string();
+            socket.write_all(format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()
+            ).as_bytes()).await.unwrap();
+        };
+        let (_, result) = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+            tokio::join!(
+                server,
+                editor.key(press(K::Esc), &client, &projection, &catalog)
+            )
+        })
+        .await
+        .unwrap();
+        assert!(matches!(result, Action::Redraw));
+        assert!(editor.notice.is_empty(), "{}", editor.notice);
+        let ctrl_c = Event::Key(KeyEvent::new(K::Char('c'), M::CONTROL));
+        assert!(matches!(
+            editor
+                .key(ctrl_c.clone(), &client, &projection, &catalog)
+                .await,
+            Action::Redraw
+        ));
+        assert!(matches!(
+            editor.key(ctrl_c, &client, &projection, &catalog).await,
+            Action::Quit
+        ));
     }
 }

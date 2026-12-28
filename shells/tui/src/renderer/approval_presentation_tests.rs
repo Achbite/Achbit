@@ -6,7 +6,7 @@ fn terminal_approval_tui_displays_commands_for_each_human_route_only() {
     let p = crate::conversation_input::fixtures::approval_projection(&["model", "one", "two"]);
     for text in [
         decision_details(Language::EnUs, Some(&p)),
-        decision_lines(Language::EnUs, Some(&p))
+        decision_lines(Language::EnUs, Some(&p), u16::MAX)
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
@@ -37,7 +37,7 @@ fn terminal_approval_recovery_preserves_the_operation_and_replaces_only_actions(
         assert_eq!(run_label(locale, Some(&p)), locale.text("tui.waiting"));
         for display in [
             decision_details(locale, Some(&p)),
-            decision_lines(locale, Some(&p))
+            decision_lines(locale, Some(&p), u16::MAX)
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
@@ -113,7 +113,7 @@ fn terminal_approval_github_login_keeps_the_operation_and_reply_in_both_language
         assert!(details.contains("original {0}"));
         for text in [
             details,
-            decision_lines(language, Some(&p))
+            decision_lines(language, Some(&p), u16::MAX)
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()

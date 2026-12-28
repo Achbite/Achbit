@@ -7,7 +7,7 @@ mod resources;
 mod sessions;
 use crate::conversation_input::new_id;
 use crate::i18n::Language;
-use crate::renderer::Renderer;
+use crate::renderer::{Renderer, ToolFolds, ToolTarget};
 use crate::terminal_approval::ApprovalMenu;
 use crate::terminal_editor::{Draft, Editor, Interrupt};
 use crate::terminal_mentions::Mentions;
@@ -119,6 +119,7 @@ struct AgentReturnView {
     input: Editor,
     next_message_profile_id: Option<String>,
     transcript_scroll: Option<usize>,
+    tool_folds: ToolFolds,
 }
 
 type ProjectionRead = Pin<
@@ -167,6 +168,7 @@ pub struct TuiApp {
     detail_scroll_max: Cell<usize>,
     viewport_height: Cell<u16>,
     pub(crate) turn_selection: Cell<Option<usize>>,
+    pub(crate) tool_folds: ToolFolds,
     transcript_scroll: Cell<Option<usize>>,
     transcript_scroll_max: Cell<usize>,
 }
@@ -215,6 +217,7 @@ impl TuiApp {
             viewport_height: Cell::new(1),
             turn_selection: Cell::new(None),
             transcript_scroll: Cell::new(None),
+            tool_folds: Default::default(),
             transcript_scroll_max: Cell::new(0),
         }
     }
@@ -360,6 +363,12 @@ impl TuiApp {
         // Switching views or applying a command result supersedes any read
         // started from the previous snapshot, including same-revision drafts.
         self.pending_refresh = None;
+        if self.projection.as_ref().map(|p| &p.session_id)
+            != projection.as_ref().map(|p| &p.session_id)
+        {
+            self.tool_folds = ToolFolds::default();
+            self.renderer.blur_tools();
+        }
         self.projection = projection;
     }
 
@@ -692,11 +701,24 @@ impl TuiApp {
         self.connection_error.as_deref()
     }
 
+    fn toggle_tool(&mut self, id: Option<ToolTarget>) {
+        if self.transcript_scroll.get().is_none() {
+            self.transcript_scroll
+                .set(Some(self.transcript_scroll_max.get()));
+        }
+        self.tool_folds.toggle(id);
+    }
+    pub(crate) fn finish_fold(&self, max: usize) {
+        if self.transcript_scroll.get().is_some_and(|row| row >= max) {
+            self.transcript_scroll.set(None);
+        }
+    }
     pub fn scroll_content(&mut self, down: bool) {
         self.scroll_lines(down, self.viewport_height.get().saturating_sub(1).max(1));
     }
 
     pub fn scroll_lines(&mut self, down: bool, lines: u16) {
+        self.renderer.blur_tools();
         // An open picker owns navigation; do not scroll the obscured document.
         let delta = if down { 1 } else { -1 };
         if self.turn_selection.get().is_some() {
@@ -806,10 +828,12 @@ impl TuiApp {
     pub(crate) fn welcome_directory(&self) -> Option<std::borrow::Cow<'_, str>> {
         if let Some(p) = &self.projection {
             return p
-                .session_directory_indexes
-                .first()
-                .or_else(|| p.workspace_bindings.first())
-                .map(|dir| dir.display_name.as_str().into());
+                .workspace_bindings
+                .iter()
+                .chain(&p.session_directory_indexes)
+                .map(|dir| dir.display_name.trim())
+                .find(|name| !name.is_empty())
+                .map(Into::into);
         }
         self.host
             .workspace_path
@@ -848,6 +872,10 @@ impl TuiApp {
 
     pub fn input(&self) -> &str {
         self.input.text()
+    }
+
+    pub(crate) fn input_failed(&self) -> bool {
+        self.input_failed
     }
 
     pub fn status(&self) -> &str {

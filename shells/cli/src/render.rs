@@ -1,3 +1,4 @@
+use crate::chat_style::Transcript;
 mod decisions;
 mod tools;
 
@@ -13,6 +14,7 @@ use tools::{render_live_tool_output, render_tool_activity};
 /// Output-local bookkeeping; Session remains the owner of ordering and state.
 #[derive(Default)]
 pub(crate) struct CliRenderState {
+    interactive: bool,
     items: HashSet<String>,
     plans: HashMap<(String, u64), String>,
     activities: HashMap<String, ActivityProjection>,
@@ -20,6 +22,8 @@ pub(crate) struct CliRenderState {
     text: HashMap<String, String>,
     active_stream: Option<String>,
     line_open: bool,
+    preview_start: Option<usize>,
+    history_only: bool,
     plan_preview: Option<(String, String)>,
     summarized_runs: HashSet<String>,
     queued_inputs: HashMap<String, String>,
@@ -61,9 +65,14 @@ impl CliRenderState {
         }
     }
 
+    pub(super) fn interactive(mut self, enabled: bool) -> Self {
+        self.interactive = enabled;
+        self
+    }
+
     pub(crate) fn render(
         &mut self,
-        out: &mut impl Write,
+        out: &mut impl Transcript,
         projection: &SessionProjection,
     ) -> io::Result<()> {
         if let Some(previous) = &self.draft_attempt {
@@ -172,9 +181,19 @@ impl CliRenderState {
                         .iter()
                         .find(|message| message.message_id == *message_id)
                         .expect("validated Session timeline message reference");
-                    if let Some(stream) = stream_id {
+                    if self.interactive && message.role == "user" {
+                        if let Some(screen) = out.screen() {
+                            screen.user(message, &projection.interactions)?;
+                        } else {
+                            writeln!(out, "achbit> {}\n", message.display_text())?;
+                        }
+                    } else if let Some(stream) = stream_id {
                         self.write_text(out, stream, message.display_text())?;
                         self.finish_text(out)?;
+                    } else if let ("assistant", Some(screen)) =
+                        (message.role.as_str(), out.screen())
+                    {
+                        screen.assistant(message.display_text())?;
                     } else {
                         writeln!(out, "{}: {}", message.role, message.display_text())?;
                     }
@@ -237,6 +256,13 @@ impl CliRenderState {
                             .find(|activity| activity.activity_id == *id)
                             .expect("validated Session timeline activity reference");
                         if self.activities.get(id) != Some(activity) {
+                            if self.interactive
+                                && out.screen().is_some()
+                                && question_in_chat(projection, activity)
+                            {
+                                self.activities.insert(id.clone(), activity.clone());
+                                continue;
+                            }
                             let previous = self.activities.get(id);
                             if let Some(previous) = previous.filter(|previous| {
                                 activity.kind == "tool"
@@ -268,7 +294,9 @@ impl CliRenderState {
             render_todo(out, projection)?;
             self.todo = projection.todo_list.clone();
         }
-        self.render_draft(out, projection)?;
+        if !self.history_only {
+            self.render_draft(out, projection)?;
+        }
         // Only a live draft can receive more deltas. Committed items are
         // deduplicated by their timeline IDs, so their text can be released.
         self.text.retain(|stream, _| {
@@ -282,8 +310,14 @@ impl CliRenderState {
         out.flush()
     }
 
-    fn write_text(&mut self, out: &mut impl Write, stream: &str, content: &str) -> io::Result<()> {
+    fn write_text(
+        &mut self,
+        out: &mut impl Transcript,
+        stream: &str,
+        content: &str,
+    ) -> io::Result<()> {
         let previous = self.text.get(stream).map(String::as_str).unwrap_or("");
+        let start = previous.len();
         let delta = content.strip_prefix(previous).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -296,9 +330,14 @@ impl CliRenderState {
         if self.active_stream.as_deref() != Some(stream) {
             self.finish_text(out)?;
         }
-        // No splitting, trimming or reformatting of Markdown / Unicode deltas.
-        out.write_all(delta.as_bytes())?;
-        self.line_open = !content.ends_with('\n');
+        // The inline editor owns the changing preview until the block settles.
+        // Raw output clients continue to receive untouched deltas immediately.
+        if out.screen().is_some() {
+            self.preview_start.get_or_insert(start);
+        } else {
+            out.write_all(delta.as_bytes())?;
+            self.line_open = !content.ends_with('\n');
+        }
         self.active_stream = Some(stream.to_owned());
         self.text
             .entry(stream.to_owned())
@@ -309,7 +348,7 @@ impl CliRenderState {
 
     fn render_draft(
         &mut self,
-        out: &mut impl Write,
+        out: &mut impl Transcript,
         projection: &SessionProjection,
     ) -> io::Result<()> {
         let Some(draft) = projection.assistant_draft.as_ref() else {
@@ -355,7 +394,27 @@ impl CliRenderState {
         Ok(())
     }
 
-    pub(crate) fn finish_text(&mut self, out: &mut impl Write) -> io::Result<()> {
+    pub(crate) fn preview(&self) -> &str {
+        match (&self.active_stream, self.preview_start) {
+            (Some(id), Some(offset)) => &self.text[id][offset..],
+            _ => "",
+        }
+    }
+
+    pub(crate) fn finish_text(&mut self, out: &mut impl Transcript) -> io::Result<()> {
+        if self.preview_start.is_some() {
+            if let Some(screen) = out.screen() {
+                screen.assistant(self.preview())?;
+            } else {
+                writeln!(
+                    out,
+                    "{}",
+                    self.preview()
+                        .replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), "")
+                )?;
+            }
+            self.preview_start = None;
+        }
         if self.line_open {
             writeln!(out)?;
         }
@@ -366,9 +425,17 @@ impl CliRenderState {
 
     pub(crate) fn render_action_required(
         &mut self,
-        out: &mut impl Write,
+        out: &mut impl Transcript,
         projection: &SessionProjection,
     ) -> io::Result<()> {
+        if out.screen().is_some()
+            && projection.approval_recovery().is_none()
+            && projection.pending_plan.is_none()
+            && projection.pending_interaction.is_none()
+            && projection.current_approvals().next().is_none()
+        {
+            return Ok(());
+        }
         self.render_human_decisions(out, projection)?;
         if !crate::approval_action_required(projection) {
             for approval in projection.current_approvals() {
@@ -380,7 +447,7 @@ impl CliRenderState {
 
     pub(crate) fn render_human_decisions(
         &mut self,
-        out: &mut impl Write,
+        out: &mut impl Transcript,
         projection: &SessionProjection,
     ) -> io::Result<()> {
         self.finish_text(out)?;
@@ -446,23 +513,33 @@ impl CliRenderState {
         }
         if let Some(interaction) = projection.pending_interaction.as_ref() {
             render_interaction(out, interaction)?;
-            writeln!(
-                out,
-                "{}",
-                crate::language().format("cli.continueReply", &[projection.session_id.to_string()])
-            )?;
+            if self.interactive && out.screen().is_some() {
+                writeln!(out, "  {}\n", crate::language().text("cli.answerHint"))?;
+            } else {
+                writeln!(
+                    out,
+                    "{}",
+                    crate::language()
+                        .format("cli.continueReply", &[projection.session_id.to_string()])
+                )?;
+            }
         }
         let multiple = projection.human_approvals().nth(1).is_some();
         for approval in projection.human_approvals() {
             let prefix = crate::conversation_input::approval_reply_prefix(approval, multiple);
-            render_approval(out, approval, ApprovalAction::Reply(&prefix))?;
+            let action = if self.interactive {
+                ApprovalAction::Chat(&prefix)
+            } else {
+                ApprovalAction::Reply(&prefix)
+            };
+            render_approval(out, approval, action)?;
         }
         out.flush()
     }
 
     pub(crate) fn finish_run(
         &mut self,
-        out: &mut impl Write,
+        out: &mut impl Transcript,
         projection: &SessionProjection,
     ) -> io::Result<()> {
         self.finish_text(out)?;
@@ -611,14 +688,14 @@ fn render_plan_document(
 }
 
 pub(crate) fn render_action_required_if_any(
-    out: &mut impl Write,
+    out: &mut impl Transcript,
     projection: &SessionProjection,
 ) -> io::Result<()> {
     CliRenderState::default().render_action_required(out, projection)
 }
 
 pub(crate) fn render_projection(
-    out: &mut impl Write,
+    out: &mut impl Transcript,
     projection: &SessionProjection,
 ) -> io::Result<()> {
     writeln!(
@@ -631,35 +708,60 @@ pub(crate) fn render_projection(
             |run| format!("{}:{}", run.run_id, run.status)
         )
     )?;
+    projection_contents(out, projection, false)
+}
+
+/// Interactive chat uses the compact turn summary.
+/// Keep /show and redirected output complete, even for an unused session.
+pub(super) fn render_chat_projection(
+    out: &mut impl Transcript,
+    projection: &SessionProjection,
+) -> io::Result<()> {
     projection_contents(out, projection, true)
 }
 
-/// Interactive chat already identifies the session above the transcript.
-/// Keep /show and redirected output complete, even for an unused session.
-pub(super) fn render_chat_projection(
-    out: &mut impl Write,
-    projection: &SessionProjection,
-) -> io::Result<()> {
-    let usage = &projection.token_usage;
-    projection_contents(
-        out,
-        projection,
-        usage.provider_call_count > 0 || usage.input_tokens > 0 || usage.output_tokens > 0,
-    )
+// Pending questions have their own prompt. Answered ones are quoted by the
+// user message. Keep orphaned and cancelled activities in the transcript.
+fn question_in_chat(projection: &SessionProjection, activity: &ActivityProjection) -> bool {
+    if activity.kind != "interaction" {
+        return false;
+    }
+    let Some(question) = projection.interactions.iter().find(|q| {
+        q.run_id == activity.run_id && activity.call_id.as_deref() == Some(q.call_id.as_str())
+    }) else {
+        return false;
+    };
+    projection
+        .pending_interaction
+        .as_ref()
+        .is_some_and(|q| q.interaction_id == question.interaction_id)
+        || projection.messages.iter().any(|m| {
+            m.reply_to_interaction
+                .as_ref()
+                .is_some_and(|r| r.interaction_id == question.interaction_id)
+        })
 }
 
 fn projection_contents(
-    out: &mut impl Write,
+    out: &mut impl Transcript,
     projection: &SessionProjection,
-    show_usage: bool,
+    interactive: bool,
 ) -> io::Result<()> {
-    if !projection.session_directory_indexes.is_empty() {
+    if !projection.session_directory_indexes.is_empty()
+        && (!interactive || projection.session_directory_indexes.len() > 1)
+    {
         writeln!(out, "{}", crate::language().text("cli.directoryIndex"))?;
         for binding in &projection.session_directory_indexes {
-            writeln!(out, "  {} ({})", binding.display_name, binding.workspace_id)?;
+            if interactive {
+                writeln!(out, "  {}", binding.display_name)?;
+            } else {
+                writeln!(out, "  {} ({})", binding.display_name, binding.workspace_id)?;
+            }
         }
     }
-    let mut state = CliRenderState::default();
+    let mut state = CliRenderState::default().interactive(interactive);
+    // The first live poll draws any unfinished block in the editable region.
+    state.history_only = out.screen().is_some();
     state.render(out, projection)?;
     state.finish_text(out)?;
     for activity in projection
@@ -667,6 +769,12 @@ fn projection_contents(
         .iter()
         .filter(|activity| activity.kind != "tool")
     {
+        if state.history_only
+            && (question_in_chat(projection, activity)
+                || (activity.kind == "run" && activity.status == "completed"))
+        {
+            continue;
+        }
         writeln!(
             out,
             "{} [{}]: {}",
@@ -683,8 +791,14 @@ fn projection_contents(
         }
         state.render_file_changes(out, projection, &round.run_id)?;
     }
-    if show_usage {
+    if !interactive {
         render_usage(out, projection)?;
+    } else if projection
+        .run
+        .as_ref()
+        .is_some_and(|run| is_terminal_run_status(&run.status))
+    {
+        crate::chat_style::summary(out, projection)?;
     }
     state.render_action_required(out, projection)?;
     render_terminal_error(out, projection)
@@ -816,6 +930,17 @@ pub(crate) fn render_run_state(
 ) -> io::Result<()> {
     if let Some(run) = projection.run.as_ref() {
         writeln!(out, "run {}: {}", run.run_id, run.status)?;
+        render_remaining(out, projection)?;
+        render_usage(out, projection)?;
+    }
+    Ok(())
+}
+
+pub(super) fn render_remaining(
+    out: &mut impl Write,
+    projection: &SessionProjection,
+) -> io::Result<()> {
+    if let Some(run) = &projection.run {
         if achbit_kernel_client::is_terminal_run_status(&run.status) {
             if let Some(todo) = projection
                 .todo_list
@@ -837,7 +962,6 @@ pub(crate) fn render_run_state(
                 }
             }
         }
-        render_usage(out, projection)?;
     }
     Ok(())
 }

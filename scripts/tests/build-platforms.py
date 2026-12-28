@@ -1430,6 +1430,17 @@ exec "$ACHBIT_TEST_PYTHON" -c 'import json,sys; print(json.dumps(sys.argv[1:]));
                             if shell == 'TUI' else []) + arguments
                 self.assertEqual(json.loads(result.stdout), expected)
 
+    def test_macos_tui_resources_only_ship_native_launcher_and_fonts(self):
+        with tempfile.TemporaryDirectory(prefix='achbit-native-tui-') as directory:
+            resources = Path(directory)
+            package.macos_tui_resources(ROOT, resources)
+            tui = resources / 'tui'
+            launcher = ROOT / 'shells/tui/macos'
+            files = ('window.mjs', 'font-preferences.mjs', 'font-bridge.js')
+            self.assertEqual({entry.name for entry in tui.iterdir()}, {*files, 'fonts'})
+            for name in files:
+                self.assertEqual((tui / name).read_bytes(), (launcher / name).read_bytes())
+
     def test_macos_tui_resources_include_four_native_fonts_and_licenses(self):
         with tempfile.TemporaryDirectory(prefix='achbit-tui-resources-') as directory:
             resources = Path(directory)

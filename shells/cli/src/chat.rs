@@ -1,5 +1,12 @@
 use super::*;
 
+fn finished_run(p: &SessionProjection) -> Option<String> {
+    p.run
+        .as_ref()
+        .filter(|r| is_terminal_run_status(&r.status))
+        .map(|r| r.run_id.clone())
+}
+
 fn show_session(
     projection: &SessionProjection,
     interactive: bool,
@@ -7,37 +14,27 @@ fn show_session(
 ) -> io::Result<()> {
     let mut out = io::stdout().lock();
     if interactive {
-        write!(out, "Achbit CLI · {}", projection.session_id)?;
-        if let Some(run) = &projection.run {
-            write!(out, " · {}:{}", run.run_id, run.status)?;
+        let size = crossterm::terminal::size().unwrap_or((80, 24));
+        if startup {
+            regular::begin_chat(&mut out, size.1)?;
         }
-        writeln!(out)?;
+        if projection.mode.as_deref() == Some("minimal") {
+            let hint =
+                chat_style::clip("minimal · /fullloop", usize::from(size.0.saturating_sub(1)));
+            writeln!(out, "{}", chat_style::Theme::terminal().subtle(&hint))?;
+        }
+        let mut history = chat_style::ChatBuffer::new(true);
+        render::render_chat_projection(&mut history, projection)?;
+        out.write_all(&history.bytes)
     } else {
         writeln!(out, "session: {}", projection.session_id)?;
-    }
-    if startup && projection.mode.as_deref() == Some("minimal") {
-        writeln!(
-            out,
-            "{}",
-            language().format("cli.nextMode", &["minimal".into()])
-        )?;
-    }
-    if interactive {
-        if startup {
-            let cols = regular::Regular::width() as usize;
-            let hint = language().text("cli.sessionHint");
-            use unicode_width::UnicodeWidthStr;
-            let line = if hint.width() <= cols {
-                hint
-            } else if cols >= 24 {
-                "/help   /sessions   /exit"
-            } else {
-                "/help"
-            };
-            writeln!(out, "{line}")?;
+        if startup && projection.mode.as_deref() == Some("minimal") {
+            writeln!(
+                out,
+                "{}",
+                language().format("cli.nextMode", &["minimal".into()])
+            )?;
         }
-        render::render_chat_projection(&mut out, projection)
-    } else {
         render_projection(&mut out, projection)
     }
 }
@@ -83,15 +80,18 @@ pub(super) async fn run_chat(
     let mut editor = chat_editor::ChatEditor::default();
     editor.editor.draft.extra_plugins = std::mem::take(&mut selected_plugins);
     let (mut screen, mut keys, mut lines) = if rich {
-        let (s, rx) = regular::Regular::enter().map_err(|e| e.to_string())?;
+        let welcome =
+            session_id.is_none() && projection.timeline.is_empty() && projection.run.is_none();
+        let (s, rx) = regular::Regular::enter(welcome).map_err(|e| e.to_string())?;
         (Some(s), Some(rx), None)
     } else {
         (None, None, Some(chat_input_lines()?))
     };
     let mut refresh = tokio::time::interval(POLL_INTERVAL);
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut output = CliRenderState::after(&projection);
+    let mut output = CliRenderState::after(&projection).interactive(rich);
     let mut rendered_revision = projection.revision;
+    let mut summary_id = finished_run(&projection);
     let mut rendered_agent_decisions = projection.pending_agent_decisions.clone();
     let mut session_list: Option<Vec<achbit_kernel_client::ConversationSessionSummary>> = None;
     let mut confirm_delete: Option<(String, String)> = None;
@@ -101,9 +101,12 @@ pub(super) async fn run_chat(
         if prompt_needed {
             if let Some(s) = screen.as_mut() {
                 s.draw(
-                    &editor.editor,
+                    &editor,
                     &editor.rows(&plugin_catalog),
-                    &editor.notice,
+                    &projection,
+                    next_message_profile_id.as_deref(),
+                    output.preview(),
+                    confirm_delete.is_some(),
                 )
                 .map_err(|e| e.to_string())?
             } else {
@@ -117,12 +120,26 @@ pub(super) async fn run_chat(
             event = async { keys.as_mut().unwrap().recv().await }, if rich => {
                 match event.transpose().map_err(|e| e.to_string())? {
                     None => None,
+                    Some(crossterm::event::Event::Key(key)) if confirm_delete.is_some()
+                        && key.code == crossterm::event::KeyCode::Esc
+                        && key.kind == crossterm::event::KeyEventKind::Press
+                        && editor.editor.text().is_empty() && editor.editor.search_query().is_none()
+                        && editor.rows(&plugin_catalog).is_empty() => {
+                            screen.as_mut().unwrap().finish_tail().map_err(|e|e.to_string())?;
+                            Some(Ok(String::new()))
+                        }
                     Some(event) => match editor.key(event, client, &projection, &plugin_catalog).await {
                         chat_editor::Action::Redraw => { prompt_needed = true; continue; }
                         chat_editor::Action::Quit => return Ok(Outcome::Done),
                         chat_editor::Action::Submit(text) => {
                             screen.as_mut().unwrap().finish_tail().map_err(|e| e.to_string())?;
-                            if !text.trim().is_empty() { println!("achbit> {text}"); }
+                            // Ordinary messages are displayed once by the shared timeline, including
+                            // submissions from other windows. Local commands have no message of their own.
+                            if !text.trim().is_empty() && (confirm_delete.is_some()
+                                || conversation_input::slash_command(&text).is_some_and(|(name, _)|
+                                    name != "reply" || projection.pending_interaction.is_none())) {
+                                println!("{}{}",crate::regular::PROMPT,text.replace(|c:char| c.is_control() && !matches!(c,'\t'|'\n'),""));
+                            }
                             Some(Ok(text))
                         }
                     },
@@ -130,13 +147,21 @@ pub(super) async fn run_chat(
             },
             _ = refresh.tick() => {
                 let updated = refresh_projection(client, &projection.session_id).await?;
-                let mut live=Vec::new();let mut errors=Vec::new();
+                let mut live=chat_style::ChatBuffer::new(rich);
+                let mut errors=Vec::new();
+                let previous_preview = output.preview().len();
                 output.render(&mut live, &updated).map_err(|error| error.to_string())?;
                 if updated.revision != rendered_revision || updated.approval_recovery() != projection.approval_recovery() {
                     let terminal = updated.run.as_ref().is_some_and(|run| is_terminal_run_status(&run.status));
                     if terminal {
                         output.finish_run(&mut live, &updated).map_err(|error| error.to_string())?;
-                        render_run_state(&mut live, &updated).map_err(|error| error.to_string())?;
+                        if rich && summary_id != finished_run(&updated) {
+                            summary_id = finished_run(&updated);
+                            render::render_remaining(&mut live, &updated).map_err(|error| error.to_string())?;
+                            chat_style::summary(&mut live, &updated).map_err(|error| error.to_string())?;
+                        } else if !rich {
+                            render_run_state(&mut live, &updated).map_err(|error| error.to_string())?;
+                        }
                         render_terminal_error(&mut errors, &updated).map_err(|error| error.to_string())?;
                     }
                     if !terminal || updated.approval_recovery().is_some() {
@@ -144,14 +169,19 @@ pub(super) async fn run_chat(
                     }
                 }
                 if let Some(screen) = screen.as_mut() {
-                    if !live.is_empty() || !errors.is_empty() {
-                        screen.output(&live).map_err(|e| e.to_string())?;
+                    if !live.bytes.is_empty() || !errors.is_empty() {
+                        screen.output(&live.bytes).map_err(|e| e.to_string())?;
                         prompt_needed = true;
                     }
+                    prompt_needed |= previous_preview != output.preview().len();
+                    prompt_needed |= chat_style::activity(&updated) != chat_style::activity(&projection);
                     prompt_needed |= editor.tick().await;
+                    if !prompt_needed {
+                        screen.pulse().map_err(|e| e.to_string())?;
+                    }
                 } else {
                     let mut out = io::stdout().lock();
-                    out.write_all(&live).and_then(|_| out.flush()).map_err(|e| e.to_string())?;
+                    out.write_all(&live.bytes).and_then(|_| out.flush()).map_err(|e| e.to_string())?;
                 }
                 if !errors.is_empty() {
                     if let Some(screen) = screen.as_mut() { screen.finish_tail().map_err(|e| e.to_string())?; }
@@ -172,6 +202,7 @@ pub(super) async fn run_chat(
                 if let Some(run) = projection.run.as_ref().filter(|run| !is_terminal_run_status(&run.status)) {
                     submit_checked(client, &projection.session_id, &cancel_command(&projection.session_id, &new_id("command"), &run.run_id)).await?;
                 }
+                if let Some(s) = screen.as_mut(){ s.finish_tail().map_err(|e|e.to_string())?; }
                 output.finish_text(&mut io::stdout().lock()).map_err(|error| error.to_string())?;
                 return Ok(Outcome::Interrupted);
             }
@@ -340,8 +371,9 @@ pub(super) async fn run_chat(
                         projection = next;
                         editor = chat_editor::ChatEditor::default();
                         next_message_profile_id = None;
-                        output = CliRenderState::after(&projection);
+                        output = CliRenderState::after(&projection).interactive(rich);
                         rendered_revision = projection.revision;
+                        summary_id = finished_run(&projection);
                         rendered_agent_decisions = projection.pending_agent_decisions.clone();
                         show_session(&projection, rich, false)
                             .map_err(|error| error.to_string())?;

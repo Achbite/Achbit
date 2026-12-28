@@ -1,9 +1,11 @@
 //! A decision is bound to the operation the human actually inspected, not its displayed ordinal.
 use crate::i18n::Language;
+use crate::terminal_editor::wrapped_lines;
 use achbit_kernel_client::{
     approval_response_command, cancel_command, reassess_command, ApprovalProjection,
     ApprovalRecovery, EffectPreview, HttpKernelClient, SessionProjection, AUTHORIZATION_OPTIONS,
 };
+use unicode_width::UnicodeWidthStr;
 
 /// Old Hosts embedded login instructions in their summary. Leave that text and
 /// custom warnings intact and add guidance only to a plain operation summary.
@@ -50,6 +52,47 @@ fn recovery_actions(l: Language, recovery: ApprovalRecovery) -> Vec<(&'static st
         actions.push(("cancel", l.text("agent.approval.stopRun").into()));
     }
     actions
+}
+
+/// Keep explicit read/write directions even when both refer to the same path.
+/// A future or malformed access payload is still inspectable in its original form.
+pub fn file_scope(preview: &EffectPreview, edit_path: Option<&str>) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut shown = std::collections::HashSet::new();
+    if let Some(value) = &preview.file_access {
+        let known = value.as_object().is_some_and(|fields| {
+            fields.iter().all(|(name, paths)| {
+                matches!(name.as_str(), "read" | "write")
+                    && paths
+                        .as_array()
+                        .is_some_and(|list| list.iter().all(serde_json::Value::is_string))
+            })
+        });
+        if known {
+            for access in ["read", "write"] {
+                for path in value[access]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str())
+                {
+                    lines.push(format!("{access}: {path}"));
+                    shown.insert(path);
+                }
+            }
+        } else {
+            lines.push(value.to_string());
+        }
+    }
+    for target in edit_path
+        .into_iter()
+        .chain(preview.logical_targets.iter().map(String::as_str))
+    {
+        if shown.insert(target) {
+            lines.push(target.to_owned());
+        }
+    }
+    lines
 }
 
 #[derive(Clone)]
@@ -155,21 +198,22 @@ impl ApprovalMenu {
         self.offset = self.offset.saturating_add_signed(n)
     }
     pub fn rows(&self, l: Language, height: usize, width: u16) -> Vec<String> {
-        if !self.open() {
+        if !self.open() || height == 0 || width == 0 {
             return vec![];
         }
         let t = &self.items[self.request];
         let a = &t.approval;
-        let mut rows = vec![
-            format!(
-                "{} {}/{} · {}",
-                l.text("terminal.decisions"),
-                self.request + 1,
-                self.items.len(),
-                t.session
-            ),
-            a.preview.summary.lines().next().unwrap_or("").to_owned(),
-        ];
+        let title = format!(
+            "{} {}/{}",
+            l.text("terminal.decisions"),
+            self.request + 1,
+            self.items.len()
+        );
+        let header = format!("{title} · {}", t.session);
+        // /decision retains record IDs. Distinguish child sessions and concurrent requests here.
+        let identify = self.origin != t.session || self.items.len() > 1 || t.recovery.is_some();
+        let show_session = identify && header.width() <= usize::from(width);
+        let mut rows = vec![if show_session { header } else { title }];
         let mut details = Vec::new();
         if let Some(recovery) = t.recovery {
             details.push(recovery_reason(l, recovery).to_owned());
@@ -180,18 +224,22 @@ impl ApprovalMenu {
                 details.push(hint.to_owned());
             }
         }
+        let mut edit_path = None;
         if let Some(op) = &a.preview.operation {
-            details.push(format!(
-                "{} · {} {}",
-                op.tool_name,
-                op.workspace_root.as_deref().unwrap_or(""),
-                op.execution_scope.as_deref().unwrap_or("")
-            ));
+            details.push(
+                [
+                    Some(op.tool_name.as_str()),
+                    op.workspace_root.as_deref(),
+                    op.execution_scope.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · "),
+            );
             if op.tool_name == "fs.edit" && op.arguments.get("edits").is_some_and(|v| v.is_array())
             {
-                if let Some(path) = op.arguments["path"].as_str() {
-                    details.push(path.into())
-                }
+                edit_path = op.arguments.get("path").and_then(|v| v.as_str());
                 details.push(l.text("terminal.proposed").into());
                 for e in op.arguments["edits"].as_array().unwrap() {
                     for (field, sign) in [("oldText", "−"), ("newText", "+")] {
@@ -213,19 +261,21 @@ impl ApprovalMenu {
                 )
             }
         }
-        details.extend(a.preview.logical_targets.iter().cloned());
-        if let Some(v) = &a.preview.file_access {
-            details.push(v.to_string())
-        }
+        details.extend(file_scope(&a.preview, edit_path));
         if let Some(v) = &a.preview.review {
             if let Some(reason) = v["reason"].as_str() {
                 details.push(reason.into())
             }
         }
-        details.push(format!("{} · {} · {}", a.run_id, a.call_id, a.approval_id));
+        if identify {
+            if !show_session {
+                details.push(t.session.clone());
+            }
+            details.push(format!("{} · {} · {}", a.run_id, a.call_id, a.approval_id));
+        }
         let details: Vec<_> = details
             .iter()
-            .flat_map(|s| crate::terminal_editor::wrapped_lines(s, width))
+            .flat_map(|s| wrapped_lines(s, width))
             .collect();
         let options = if let Some(ix) = self.action {
             self.choices(l)
@@ -237,18 +287,39 @@ impl ApprovalMenu {
             vec![l.text("terminal.chooseRequest").into()]
         };
         let max_opts = height.saturating_sub(5).max(1);
-        let begin = self.action.unwrap_or(0).saturating_sub(max_opts - 1);
-        let options: Vec<_> = options.into_iter().skip(begin).take(max_opts).collect();
-        let room = height.saturating_sub(rows.len() + options.len() + 1).max(1);
+        let selected = self.action.unwrap_or(0);
+        let begin = selected.saturating_sub(max_opts - 1);
+        let mut option_lines: Vec<_> = options
+            .iter()
+            .skip(begin)
+            .take(max_opts)
+            .flat_map(|label| wrapped_lines(label, width))
+            .collect();
+        if option_lines.len() > max_opts {
+            // Keep the full selected scope, including task vs. conversation.
+            option_lines = wrapped_lines(&options[selected], width);
+        }
+        let hint = [
+            l.text("terminal.decisionKeys"),
+            "↑/↓ · PgUp/PgDn · Enter · Esc",
+            "↑/↓ PgUp/PgDn Enter Esc",
+            "Enter Esc",
+        ]
+        .into_iter()
+        .find(|s| s.width() <= usize::from(width));
+        let room =
+            height.saturating_sub(rows.len() + option_lines.len() + usize::from(hint.is_some()));
+        // Both shells send four lines per PgUp/PgDn. Shorter viewports must not skip warnings.
+        let offset = self.offset / 4 * room.min(4);
         rows.extend(
             details
                 .iter()
-                .skip(self.offset.min(details.len().saturating_sub(room)))
+                .skip(offset.min(details.len().saturating_sub(room)))
                 .take(room)
                 .cloned(),
         );
-        rows.extend(options);
-        rows.push(l.text("terminal.decisionKeys").into());
+        rows.extend(option_lines);
+        rows.extend(hint.map(str::to_owned));
         rows
     }
     pub async fn enter(
@@ -317,4 +388,106 @@ fn advertised(p: &SessionProjection, sid: &str, a: &ApprovalProjection) -> bool 
                 .as_ref()
                 .is_some_and(|v| v.call_id == a.call_id && v.approval_id == a.approval_id)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn menu(summary: &str) -> ApprovalMenu {
+        let p = crate::conversation_input::fixtures::approval_projection(&["one"]);
+        let mut approval = p.human_approvals().next().unwrap().clone();
+        approval.preview.summary = summary.into();
+        ApprovalMenu {
+            items: vec![Target {
+                session: p.session_id,
+                recovery: None,
+                approval,
+            }],
+            action: Some(1),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn approval_menu_fits_summary_and_keys_once() {
+        for l in [Language::ZhCn, Language::EnUs] {
+            let m = menu("Write export checklist · docs/export-checklist.md");
+            for (height, width) in [(18, 116), (5, 30), (6, 46)] {
+                let rows = m.rows(l, height, width);
+                let text = rows.concat();
+                assert_eq!(
+                    text.matches("Write export checklist").count(),
+                    1,
+                    "{rows:?}"
+                );
+                assert!(text.contains("docs/export-checklist.md"), "{rows:?}");
+                assert!(
+                    rows.len() <= height
+                        && rows.iter().all(|row| row.width() <= usize::from(width)),
+                    "{rows:?}"
+                );
+                let hint = rows.last().unwrap();
+                for key in ["↑/↓", "PgUp/PgDn", "Enter", "Esc"] {
+                    assert!(hint.contains(key), "{rows:?}");
+                }
+                assert!(rows.contains(&format!("> {}", l.text("terminal.allow"))));
+            }
+        }
+    }
+
+    #[test]
+    fn approval_menu_distinguishes_access_without_repeating_the_same_target() {
+        let mut m = menu("Write checklist");
+        let item = &mut m.items[0];
+        m.origin = item.session.clone();
+        let p = &mut item.approval.preview;
+        p.operation = Some(
+            serde_json::from_value(serde_json::json!({
+              "toolName": "fs.edit", "arguments":{
+                "path":"notes.txt", "edits":[{"oldText":"a", "newText":"b"}]
+              }
+            }))
+            .unwrap(),
+        );
+        p.logical_targets = vec!["notes.txt".into(), "other.txt".into()];
+        p.file_access = Some(serde_json::json!({"write":["notes.txt"], "read":["ref.txt"]}));
+        let screen = m.rows(Language::EnUs, 20, 100).join("\n");
+        assert_eq!(screen.matches("notes.txt").count(), 1, "{screen}");
+        for text in [
+            "write: notes.txt",
+            "read: ref.txt",
+            "other.txt",
+            "− a",
+            "+ b",
+        ] {
+            assert!(screen.contains(text), "{screen}");
+        }
+        assert!(!screen.contains("approval:one"), "{screen}");
+        m.items[0].session = "session:child".into();
+        let child = m.rows(Language::EnUs, 20, 100).join("\n");
+        assert!(child.contains("session:child") && child.contains("approval:one"));
+    }
+
+    #[test]
+    fn approval_menu_short_pages_keep_every_warning_line() {
+        let warning = "Warning\nline 2\nline 3\nline 4\nline 5\nline 6";
+        let mut m = menu(warning);
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            seen.extend(m.rows(Language::EnUs, 5, 30));
+            m.scroll(4);
+        }
+        for line in warning.lines() {
+            assert!(
+                seen.iter().any(|row| row == line),
+                "{line} missing in {seen:?}"
+            );
+        }
+        m.scroll(-12);
+        assert!(m
+            .rows(Language::EnUs, 5, 30)
+            .iter()
+            .any(|row| row == "Warning"));
+    }
 }

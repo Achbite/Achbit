@@ -219,14 +219,20 @@ fn welcome_reflows_without_mutating_or_moving_the_draft() {
                 assert!(ready.iter().any(|r| r.contains("研究台")));
                 assert!(ready.iter().any(|r| r.contains("/sessions")));
                 assert!(ready.iter().any(|r| r.contains("/model")));
-                let input_title = ready
-                    .iter()
-                    .find(|r| r.contains(language.text("tui.inputTitle").trim()))
-                    .unwrap();
-                assert!(!input_title.contains('…'), "{input_title}");
+                let placeholder = language.text("tui.inputTitle").trim();
+                assert!(!ready.join("\n").contains(placeholder));
+                assert!(ready.iter().any(|row| row == " › draft 草稿"), "{ready:?}");
+                let mut empty = test_app();
+                empty.host.language = language;
+                empty.initialized = true;
+                let empty = screen_rows(&empty, width, height);
+                assert!(
+                    empty.iter().any(|row| row == &format!(" › {placeholder}")),
+                    "{empty:?}"
+                );
                 let logo = ready
                     .iter()
-                    .position(|row| row.contains("▄▀▀▄ ▄▀▀▀"))
+                    .position(|row| row.contains(crate::renderer::expected_mark(&app)[0]))
                     .unwrap();
                 let guide = ready
                     .iter()
@@ -316,9 +322,12 @@ fn transcript_renders_user_lines_and_markdown_without_repeating_run_activities()
         let rows = screen_rows(&app, width, 30);
         let text = rows.join("\n");
         assert!(text.contains("✓ 本轮完成"), "{text}");
-        assert!(text.contains("你：第一行\n\n       **原样保留**"), "{text}");
         assert!(
-            text.contains("答：能力\n\n       • 读文件\n       • 跑测试"),
+            text.contains("你：第一行\n\n         **原样保留**"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Achbit：能力\n\n         • 读文件\n         • 跑测试"),
             "{text}"
         );
         assert!(!text.contains("**读文件**"));
@@ -346,7 +355,10 @@ fn compact_role_and_two_row_brand_in_a_terminal_buffer() {
             rows.iter().any(|line| line.contains("你：二维问题")),
             "{rows:?}"
         );
-        assert!(rows[0].contains("▄▀▀▄ ▄▀▀▀") && rows[1].contains("█▀▀█ ▀▄▄▄"));
+        assert!(
+            rows[0].contains(crate::renderer::expected_mark(&app)[0])
+                && rows[1].contains(crate::renderer::expected_mark(&app)[1])
+        );
     }
 }
 
@@ -565,7 +577,7 @@ fn streaming_markdown_updates_without_a_journal_revision_change() {
     app.appearance.palette = crate::mascot::Palette::Mono;
     assert!(screen_rows(&app, 80, 24)
         .join("\n")
-        .contains("答：草稿\n\n       第一段"));
+        .contains("Achbit：草稿\n\n         第一段"));
     if let achbit_kernel_client::AssistantDraftBlockProjection::FinalMessage { content, .. } =
         &mut app
             .projection

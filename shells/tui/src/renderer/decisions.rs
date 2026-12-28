@@ -101,6 +101,7 @@ fn approval_actions(
 pub(super) fn decision_lines(
     language: Language,
     projection: Option<&SessionProjection>,
+    width: u16,
 ) -> Vec<Line<'static>> {
     let Some(projection) = projection else {
         return vec![];
@@ -193,14 +194,24 @@ pub(super) fn decision_lines(
             })
             .collect();
     };
+    // Don't spend the entire dock wrapping the help label before the request
+    // and its actions. /decision still opens the complete, scrollable record.
+    let compact = !actions.is_empty() && Span::raw(title).width() > usize::from(width);
+    let heading = if compact {
+        clipped(&format!("/decision · {summary}"), width)
+    } else {
+        title.to_owned()
+    };
     let mut lines = vec![Line::from(Span::styled(
-        title,
+        heading,
         Style::default()
             .fg(Color::Yellow)
             .add_modifier(Modifier::BOLD),
     ))];
     lines.extend(actions.lines().map(|line| Line::from(line.to_owned())));
-    lines.push(Line::from(summary));
+    if !compact {
+        lines.push(Line::from(summary));
+    }
     lines.push(Line::from(Span::styled(
         language.text("tui.inputQueuedHint"),
         Style::default().fg(Color::DarkGray),
