@@ -267,6 +267,7 @@ pub(crate) trait Transcript: Write {
     }
 }
 impl Transcript for Vec<u8> {}
+impl Transcript for io::Stdout {}
 impl Transcript for io::StdoutLock<'_> {}
 
 pub(crate) struct ChatBuffer {

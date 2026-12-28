@@ -55,16 +55,15 @@ pub async fn cancel_displayed_run(
     session: &str,
     run: &str,
     command_id: &str,
+    allow_waiting: bool,
 ) -> Result<bool, String> {
     let fresh = client
         .conversation_projection(session)
         .await
         .map_err(|e| e.to_string())?;
-    if !fresh
-        .run
-        .as_ref()
-        .is_some_and(|r| r.run_id == run && matches!(r.status.as_str(), "running" | "waiting"))
-    {
+    if !fresh.run.as_ref().is_some_and(|r| {
+        r.run_id == run && (r.status == "running" || (allow_waiting && r.status == "waiting"))
+    }) {
         return Ok(false);
     }
     let cmd = achbit_kernel_client::cancel_command(session, command_id, run);

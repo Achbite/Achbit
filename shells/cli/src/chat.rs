@@ -123,14 +123,20 @@ pub(super) async fn run_chat(
                     Some(crossterm::event::Event::Key(key)) if confirm_delete.is_some()
                         && key.code == crossterm::event::KeyCode::Esc
                         && key.kind == crossterm::event::KeyEventKind::Press
-                        && editor.editor.text().is_empty() && editor.editor.search_query().is_none()
-                        && editor.rows(&plugin_catalog).is_empty() => {
+                        && editor.idle() => {
                             screen.as_mut().unwrap().finish_tail().map_err(|e|e.to_string())?;
                             Some(Ok(String::new()))
                         }
                     Some(event) => match editor.key(event, client, &projection, &plugin_catalog).await {
                         chat_editor::Action::Redraw => { prompt_needed = true; continue; }
                         chat_editor::Action::Quit => return Ok(Outcome::Done),
+                        chat_editor::Action::Decisions(bytes, shown) => {
+                            // F2 inspects a decision without consuming the draft or a delete confirmation.
+                            screen.as_mut().unwrap().output(&bytes).map_err(|e| e.to_string())?;
+                            projection = *shown;
+                            prompt_needed = true;
+                            continue;
+                        }
                         chat_editor::Action::Submit(text) => {
                             screen.as_mut().unwrap().finish_tail().map_err(|e| e.to_string())?;
                             // Ordinary messages are displayed once by the shared timeline, including
@@ -312,9 +318,16 @@ pub(super) async fn run_chat(
                 Err(error) => eprintln!("{error}"),
             },
             "decision" => {
-                render_action_required_if_any(&mut io::stdout().lock(), &projection)
-                    .map_err(|e| e.to_string())?;
-                render_pending_agent_decisions(client, &projection).await?;
+                let fresh = refresh_projection(client, &projection.session_id).await?;
+                let details = decision_details(client, &fresh, rich).await?;
+                if details.is_empty() {
+                    println!("{}", language().text("tui.noPendingDecision"));
+                } else {
+                    io::stdout()
+                        .write_all(&details)
+                        .map_err(|e| e.to_string())?;
+                }
+                projection = fresh;
             }
             "sessions" | "resume" if argument.is_empty() => {
                 session_list = None;
@@ -637,10 +650,29 @@ async fn refresh_projection(
         .map_err(|error| error.to_string())
 }
 
-/// Management contains identities only. Read the selected child decision from its own Session.
+pub(super) async fn decision_details(
+    client: &HttpKernelClient,
+    projection: &SessionProjection,
+    rich: bool,
+) -> Result<Vec<u8>, String> {
+    let mut details = chat_style::ChatBuffer::new(rich);
+    render_action_required_if_any(&mut details, projection).map_err(|e| e.to_string())?;
+    write_pending_agent_decisions(client, projection, &mut details).await?;
+    Ok(details.bytes)
+}
+
 pub(super) async fn render_pending_agent_decisions(
     client: &HttpKernelClient,
     parent: &SessionProjection,
+) -> Result<bool, String> {
+    write_pending_agent_decisions(client, parent, &mut io::stdout()).await
+}
+
+/// Management contains identities only. Read the selected child decision from its own Session.
+async fn write_pending_agent_decisions(
+    client: &HttpKernelClient,
+    parent: &SessionProjection,
+    out: &mut impl chat_style::Transcript,
 ) -> Result<bool, String> {
     let mut waiting = false;
     for decision in parent.pending_decision_children() {
@@ -653,9 +685,8 @@ pub(super) async fn render_pending_agent_decisions(
             continue;
         }
         waiting = true;
-        let mut stdout = io::stdout().lock();
         writeln!(
-            stdout,
+            out,
             "{}",
             crate::language().format(
                 "cli.childWaiting",
@@ -667,7 +698,7 @@ pub(super) async fn render_pending_agent_decisions(
         )
         .map_err(|error| error.to_string())?;
         CliRenderState::default()
-            .render_human_decisions(&mut stdout, &child)
+            .render_human_decisions(out, &child)
             .map_err(|error| error.to_string())?;
         if child.approval_recovery().is_some() {
             continue;
@@ -681,7 +712,7 @@ pub(super) async fn render_pending_agent_decisions(
             _ => crate::language().text("cli.answerHint").into(),
         };
         writeln!(
-            stdout,
+            out,
             "{}",
             crate::language().format(
                 "cli.replyChild",

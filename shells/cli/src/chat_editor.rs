@@ -21,12 +21,21 @@ pub struct ChatEditor {
 }
 pub enum Action {
     Redraw,
+    Decisions(Vec<u8>, Box<SessionProjection>),
     Submit(String),
     Quit,
 }
 impl ChatEditor {
     pub fn commands_open(&self) -> bool {
         self.commands.open() && !self.mentions.open() && !self.approvals.open()
+    }
+
+    pub fn idle(&self) -> bool {
+        self.editor.text().is_empty()
+            && self.editor.search_query().is_none()
+            && !self.commands.open()
+            && !self.mentions.open()
+            && !self.approvals.open()
     }
 
     pub fn rows(&self, c: &PluginCatalogProjection) -> Vec<String> {
@@ -141,8 +150,7 @@ impl ChatEditor {
         self.commands.close();
         let cancel_with_escape = k.code == K::Esc
             && k.modifiers.is_empty()
-            && self.editor.text().is_empty()
-            && !self.mentions.open()
+            && self.idle()
             && p.run.as_ref().is_some_and(|run| run.status == "running");
         if ctrl_c || cancel_with_escape {
             if self.mentions.open() {
@@ -173,6 +181,7 @@ impl ChatEditor {
                         sid,
                         rid,
                         &new_id("command"),
+                        ctrl_c,
                     )
                     .await
                     {
@@ -185,7 +194,8 @@ impl ChatEditor {
                                 })
                                 .into()
                         }
-                        Ok(false) => {}
+                        // No request was sent. A later Ctrl+C can still stop the waiting run.
+                        Ok(false) => self.interrupt.failed(),
                         Err(e) => {
                             self.interrupt.failed();
                             self.notice = if ctrl_c {
@@ -200,14 +210,24 @@ impl ChatEditor {
             }
             return Action::Redraw;
         }
-        if k.code == K::F(2) || (k.code == K::Enter && self.editor.text() == "/decision") {
+        if k.code == K::F(2)
+            || (k.code == K::Enter
+                && k.modifiers.is_empty()
+                && self.editor.text().trim_end() == "/decision")
+        {
             if k.code == K::Enter {
                 self.editor.reset_text()
             }
             match self.approvals.load(c, p).await {
                 Err(e) => self.notice = e,
-                Ok(()) if !self.approvals.open() => {
-                    self.notice = language().text("tui.noPendingDecision").into()
+                Ok(fresh) if !self.approvals.open() => {
+                    match crate::chat::decision_details(c, &fresh, true).await {
+                        Ok(bytes) if !bytes.is_empty() => {
+                            return Action::Decisions(bytes, Box::new(fresh))
+                        }
+                        Ok(_) => self.notice = language().text("tui.noPendingDecision").into(),
+                        Err(e) => self.notice = e,
+                    }
                 }
                 _ => {}
             }
@@ -272,9 +292,10 @@ impl ChatEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversation_input::fixtures::projection_value;
+    use crate::conversation_input::fixtures::{pending_decisions, projection_value};
     use achbit_kernel_client::KernelClientConfig;
     use crossterm::event::KeyEvent;
+    use serde_json::{json, Value};
 
     fn press(code: K) -> Event {
         Event::Key(KeyEvent::new(code, M::NONE))
@@ -292,6 +313,14 @@ mod tests {
             plugins: vec![],
         };
         let mut p = crate::conversation_input::fixtures::approval_projection(&["local"]);
+        for modifier in [M::ALT, M::SHIFT] {
+            let mut editor = ChatEditor::default();
+            editor.editor.paste("/decision ");
+            let newline = Event::Key(KeyEvent::new(K::Enter, modifier));
+            editor.key(newline, &client, &p, &catalog).await;
+            assert_eq!(editor.editor.text(), "/decision \n");
+            assert!(editor.notice.is_empty());
+        }
         let mut editor = ChatEditor::default();
         editor.key(press(K::Esc), &client, &p, &catalog).await;
         assert!(editor.notice.is_empty());
@@ -332,12 +361,234 @@ mod tests {
         assert!(editor.notice.is_empty());
     }
 
-    #[tokio::test]
-    async fn escape_keeps_the_slash_draft_and_only_cancels_the_displayed_running_turn() {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    async fn refreshed_key(
+        editor: &mut ChatEditor,
+        event: Event,
+        displayed: &SessionProjection,
+        responses: Vec<Value>,
+        expect_cancel: bool,
+    ) -> Action {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client = HttpKernelClient::new(
             KernelClientConfig::new(format!("http://{}", listener.local_addr().unwrap()))
+                .with_host_shell_token(format!("achost_{}", "01".repeat(32))),
+        )
+        .unwrap();
+        let catalog = PluginCatalogProjection {
+            revision: "test".into(),
+            plugins: vec![],
+        };
+        let server = async move {
+            for sample in responses
+                .into_iter()
+                .map(Some)
+                .chain(expect_cancel.then_some(None))
+            {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut request = String::new();
+                reader.read_line(&mut request).await.unwrap();
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).await.unwrap();
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = header.to_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let data = if let Some(sample) = sample {
+                    let sid = sample["sessionId"].as_str().unwrap();
+                    assert!(
+                        request.starts_with(&format!(
+                            "GET /api/conversation/sessions/{sid}/projection "
+                        )),
+                        "{request}"
+                    );
+                    sample
+                } else {
+                    assert!(
+                        request
+                            .starts_with("POST /api/conversation/sessions/session:test/commands "),
+                        "{request}"
+                    );
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).await.unwrap();
+                    let command: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(command["type"], "run.cancel");
+                    assert_eq!(command["runId"], "run:test");
+                    json!({"schemaVersion":"achbit.command-reply.v3","sessionId":"session:test",
+                        "commandId":command["commandId"],"status":"accepted","revision":2})
+                };
+                let body = json!({"ok":true,"data":data}).to_string();
+                socket.write_all(format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()
+                ).as_bytes()).await.unwrap();
+            }
+        };
+        let (_, result) = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+            tokio::join!(server, editor.key(event, &client, displayed, &catalog))
+        })
+        .await
+        .unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn escape_skips_a_new_wait_but_ctrl_c_can_still_cancel_it() {
+        let mut sample = projection_value();
+        sample["run"]["status"] = "running".into();
+        let running = serde_json::from_value(sample.clone()).unwrap();
+        let mut editor = ChatEditor::default();
+        let mut waiting = projection_value();
+        waiting["pendingApproval"] = pending_decisions()[2].1.clone();
+        let result = refreshed_key(
+            &mut editor,
+            press(K::Esc),
+            &running,
+            vec![waiting.clone()],
+            false,
+        )
+        .await;
+        assert!(matches!(result, Action::Redraw));
+        assert!(editor.notice.is_empty(), "{}", editor.notice);
+        let ctrl_c = Event::Key(KeyEvent::new(K::Char('c'), M::CONTROL));
+        let displayed = serde_json::from_value(waiting.clone()).unwrap();
+        let result = refreshed_key(&mut editor, ctrl_c, &displayed, vec![waiting], true).await;
+        assert!(matches!(result, Action::Redraw));
+        assert_eq!(editor.notice, language().text("terminal.cancelSent"));
+        let mut editor = ChatEditor::default();
+        let result = refreshed_key(&mut editor, press(K::Esc), &running, vec![sample], true).await;
+        assert!(matches!(result, Action::Redraw));
+        assert_eq!(editor.notice, language().text("cli.cancelCurrent"));
+    }
+
+    #[tokio::test]
+    async fn decision_shortcuts_show_fresh_questions_without_submitting_the_draft() {
+        let displayed = serde_json::from_value(projection_value()).unwrap();
+        let mut question = projection_value();
+        question["pendingInteraction"] = pending_decisions()[1].1.clone();
+        question["interactions"] = json!([question["pendingInteraction"]]);
+        for (key, text, expected) in [
+            (K::F(2), "未提交 draft", "未提交 draft"),
+            (K::Enter, "/decision", ""),
+        ] {
+            let mut editor = ChatEditor::default();
+            editor.editor.paste(text);
+            let action = refreshed_key(
+                &mut editor,
+                press(key),
+                &displayed,
+                vec![question.clone()],
+                false,
+            )
+            .await;
+            assert_eq!(editor.editor.text(), expected);
+            assert!(!matches!(action, Action::Submit(_) | Action::Quit));
+            assert!(editor.notice.is_empty(), "{}", editor.notice);
+            let Action::Decisions(bytes, shown) = action else {
+                panic!("missing decision details")
+            };
+            assert!(shown.pending_interaction.is_some());
+            let details = String::from_utf8(bytes).unwrap();
+            assert!(
+                details.contains("Choose") && details.contains("Option A"),
+                "{details}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn decision_shortcuts_cover_plans_retries_children_and_approval_menus() {
+        let displayed = serde_json::from_value(projection_value()).unwrap();
+        let mut plan = projection_value();
+        let mut published = pending_decisions()[0].1.clone();
+        published["steps"] =
+            json!([{"stepId":"step:test","title":"Check","details":"Inspect changes"}]);
+        plan["pendingPlan"] = published.clone();
+        published.as_object_mut().unwrap().remove("responseMode");
+        plan["plans"] = json!([published]);
+        plan["timeline"] = json!([{
+            "kind":"plan","timelineId":"timeline:plan","sequence":1,
+            "providerRequestId":"request:test","planId":"plan:test","revision":1
+        }]);
+
+        let mut retry = projection_value();
+        retry["run"]["status"] = "cancelled".into();
+        retry["run"]["approvalRecovery"] = "retry".into();
+
+        let mut parent = projection_value();
+        parent["pendingAgentDecisions"] = json!([{
+            "agentSessionId":"session:child", "displayName":"Writer",
+            "runId":"run:test", "interactionIds":["interaction:test"]
+        }]);
+        let mut child = projection_value();
+        child["sessionId"] = "session:child".into();
+        child["pendingInteraction"] = pending_decisions()[1].1.clone();
+        child["interactions"] = json!([child["pendingInteraction"]]);
+
+        let mut editor = ChatEditor::default();
+        editor.editor.paste("y");
+        for (responses, expected) in [
+            (vec![plan], ["Inspect changes", "/reply"]),
+            (
+                vec![retry],
+                [language().text("agent.approval.retry"), "/reassess"],
+            ),
+            (vec![parent, child], ["session:child", "Option A"]),
+        ] {
+            let action =
+                refreshed_key(&mut editor, press(K::F(2)), &displayed, responses, false).await;
+            assert_eq!(editor.editor.text(), "y");
+            let Action::Decisions(bytes, _) = action else {
+                panic!("missing details: {}", editor.notice)
+            };
+            let details = String::from_utf8(bytes).unwrap();
+            assert!(expected.iter().all(|s| details.contains(s)), "{details}");
+        }
+
+        let action = refreshed_key(
+            &mut editor,
+            press(K::F(2)),
+            &displayed,
+            vec![projection_value()],
+            false,
+        )
+        .await;
+        assert!(matches!(action, Action::Redraw));
+        assert_eq!(editor.notice, language().text("tui.noPendingDecision"));
+        assert_eq!(editor.editor.text(), "y");
+        editor.editor.reset_text();
+        assert!(editor.idle());
+        let mut approval = projection_value();
+        approval["pendingApproval"] = pending_decisions()[2].1.clone();
+        let action = refreshed_key(
+            &mut editor,
+            press(K::F(2)),
+            &displayed,
+            vec![approval],
+            false,
+        )
+        .await;
+        assert!(matches!(action, Action::Redraw));
+        assert!(!editor.idle());
+        assert!(editor.approvals.open());
+        assert!(editor.notice.is_empty());
+        for key in [K::Enter, K::Esc] {
+            let action = refreshed_key(&mut editor, press(key), &displayed, vec![], false).await;
+            assert!(matches!(action, Action::Redraw));
+            assert!(editor.notice.is_empty());
+        }
+        assert!(editor.idle());
+    }
+
+    #[tokio::test]
+    async fn escape_keeps_the_slash_draft_and_only_cancels_the_displayed_running_turn() {
+        let client = HttpKernelClient::new(
+            KernelClientConfig::new("http://127.0.0.1:1")
                 .with_host_shell_token(format!("achost_{}", "01".repeat(32))),
         )
         .unwrap();
@@ -363,35 +614,8 @@ mod tests {
         // Another run starts between rendering and pressing Esc. The client must
         // read the fresh projection and never send a cancellation to the new run.
         sample["run"]["runId"] = "run:next".into();
-        let server = async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            drop(listener);
-            let mut lines = BufReader::new(&mut socket).lines();
-            assert!(lines
-                .next_line()
-                .await
-                .unwrap()
-                .unwrap()
-                .starts_with("GET "));
-            while lines
-                .next_line()
-                .await
-                .unwrap()
-                .is_some_and(|line| !line.is_empty())
-            {}
-            let body = serde_json::json!({"ok":true,"data":sample}).to_string();
-            socket.write_all(format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()
-            ).as_bytes()).await.unwrap();
-        };
-        let (_, result) = tokio::time::timeout(std::time::Duration::from_secs(4), async {
-            tokio::join!(
-                server,
-                editor.key(press(K::Esc), &client, &projection, &catalog)
-            )
-        })
-        .await
-        .unwrap();
+        let result =
+            refreshed_key(&mut editor, press(K::Esc), &projection, vec![sample], false).await;
         assert!(matches!(result, Action::Redraw));
         assert!(editor.notice.is_empty(), "{}", editor.notice);
         let ctrl_c = Event::Key(KeyEvent::new(K::Char('c'), M::CONTROL));

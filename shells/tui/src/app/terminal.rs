@@ -33,10 +33,11 @@ impl TuiApp {
             return;
         };
         match self.approval_menu.load(&self.client, p).await {
-            Ok(()) if !self.approval_menu.open() => {
+            Ok(fresh) if !self.approval_menu.open() => {
+                self.replace_projection(Some(fresh));
                 self.submit_line("/decision").await;
             }
-            Ok(()) => {}
+            Ok(_) => {}
             Err(e) => self.status = e,
         }
     }
@@ -151,6 +152,7 @@ impl TuiApp {
                         sid,
                         rid,
                         &new_id("command"),
+                        ctrl_c,
                     )
                     .await
                     {

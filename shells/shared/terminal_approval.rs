@@ -120,7 +120,7 @@ impl ApprovalMenu {
         &mut self,
         c: &HttpKernelClient,
         p: &SessionProjection,
-    ) -> Result<(), String> {
+    ) -> Result<SessionProjection, String> {
         let fresh = c
             .conversation_projection(&p.session_id)
             .await
@@ -135,7 +135,12 @@ impl ApprovalMenu {
                 approval,
             })
             .collect::<Vec<_>>();
-        for route in p.pending_decision_children() {
+        // The first route carries the first approval. Other decisions are read
+        // by the detail view only when there is no approval to pick.
+        for route in p
+            .pending_decision_children()
+            .filter(|route| route.approval.is_some())
+        {
             let child = c
                 .conversation_projection(&route.agent_session_id)
                 .await
@@ -155,7 +160,7 @@ impl ApprovalMenu {
             items,
             ..Self::default()
         };
-        Ok(())
+        Ok(fresh)
     }
     fn choices(&self, l: Language) -> Vec<(&'static str, String)> {
         let target = &self.items[self.request];
