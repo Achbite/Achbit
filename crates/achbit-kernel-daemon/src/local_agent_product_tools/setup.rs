@@ -76,7 +76,7 @@ impl SetupPort {
             .entry(plugin)
             .or_insert_with(|| (generation, query.to_owned()));
         result["details"]["setup"]["tool"] = json!(tool);
-        result["details"]["recovery"] = json!("Use a matching callable tool first. If still needed, invoke the offered setup tool once with this registrationId. Skip any registration already declined or unsuccessfully attempted for this task. The approval card is the only question. Session handles activation on success.");
+        result["details"]["recovery"] = json!("If no callable tool fits, call setup.tool once with just registrationId. Skip unrelated results and further searches. Only the approval card asks the user. Success activates the plugin. Respect a refusal or failed attempt.");
     }
 }
 

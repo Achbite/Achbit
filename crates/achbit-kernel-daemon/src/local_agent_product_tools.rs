@@ -277,9 +277,9 @@ impl ProductTools {
     fn definitions_for(guide_active: bool) -> Vec<(&'static str, String, Value)> {
         let embedded_skills = guide_ids(guide_active);
         let mut tools = vec![
-            ("plugin.search", "Use a matching callable tool first. Otherwise search plugins and Skills by short format or service name before probing commands or writing scripts. Retry an empty exact-ID lookup by operation or format. Check capabilities even when total is zero. If needed invoke details.setup.tool directly with its registrationId. Only its approval card asks the user. Respect denial without asking again. Search grants no permission.".into(), json!({
+            ("plugin.search", "Use a matching callable tool directly. Otherwise search plugins and Skills once per capability before trying commands or scripts. Use one distinctive format, service or operation. Skip parallel synonyms. Check details.setup even with other matches or total zero. If needed call its tool once with its registrationId. Only the approval card asks the user. Respect denial. Search grants no permission.".into(), json!({
                 "type":"object", "additionalProperties":false, "properties":{
-                    "query":{"type":"string","maxLength":240,"description":"Short literal keywords; all must match. Omit to browse the catalog."},
+                    "query":{"type":"string","maxLength":240,"description":"Prefer a single keyword. Every term must match. Omit to browse."},
                     "limit":{"type":"integer","minimum":1,"description":"Page size; defaults to 20. More results remain accessible through nextOffset."},
                     "offset":{"type":"integer","minimum":0,"description":"Use nextOffset from the previous result with the same query; defaults to 0."}
                 }

@@ -63,6 +63,43 @@ fn capability_search_reads_cli_tools_and_mcp_descriptions_without_starting_progr
     );
     assert_eq!(missing["plugins"], json!([]));
     assert!(missing["nextOffset"].is_null());
+    let near = search_plugins(&settings, &[], "warehouse stock forecast", 1, 0, false).unwrap();
+    assert_eq!(near["total"], 0);
+    assert_eq!(near["plugins"], json!([]));
+    assert_eq!(near["related"]["uri"], "plugin://warehouse@cli");
+    assert_eq!(near["related"].as_object().unwrap().len(), 3);
+    assert!(near.get("details").is_none());
+    for query in [
+        "warehouse stock",
+        "warehouse stock stock missing",
+        "warehouse forecast missing",
+        "warehouse stock native:other",
+        "warehouse stock plugin://missing@cli",
+        "warehouse stock forecast sales",
+    ] {
+        let result = search_plugins(&settings, &[], query, 1, 0, false).unwrap();
+        assert!(result.get("related").is_none(), "{query}");
+    }
+    let query = "warehouse stock forecast";
+    let other_page = search_plugins(&settings, &[], query, 1, 1, false).unwrap();
+    assert!(other_page.get("related").is_none());
+    let mut disabled = settings.clone();
+    disabled["plugins.sources"] = json!(json!([{
+        "id":"warehouse", "path":directory.0, "enabled":false
+    }])
+    .to_string());
+    let exact = search_plugins(&disabled, &[], "warehouse stock", 1, 0, false).unwrap();
+    assert_eq!(exact["total"], 0);
+    let hidden = search_plugins(&disabled, &[], query, 1, 0, false).unwrap();
+    assert!(hidden.get("related").is_none());
+    let mut tied = settings.clone();
+    tied["mcp.servers"] = json!(json!([{
+        "id":"logistics", "name":"Other", "description":"Warehouse forecast.",
+        "command":"python3", "args":entry
+    }])
+    .to_string());
+    let ambiguous = search_plugins(&tied, &[], query, 1, 0, false).unwrap();
+    assert!(ambiguous.get("related").is_none());
     assert!(
         !marker.exists(),
         "discovery must not execute a plugin entrypoint"

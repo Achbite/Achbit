@@ -481,6 +481,18 @@ fn search_catalog(
         .split_whitespace()
         .map(|term| (term, term.contains('_').then(|| term.replace('_', "."))))
         .collect::<Vec<_>>();
+    // A single near match may help a free-text search. Keep it outside exact
+    // results, paging, provider selection and setup eligibility.
+    let allow_related = offset == 0
+        && limit > 0
+        && capability.is_none()
+        && (3..=8).contains(&terms.len())
+        && terms.iter().enumerate().all(|(i, (term, _))| {
+            term.chars().count() >= 2
+                && term.chars().all(char::is_alphanumeric)
+                && !terms[..i].iter().any(|(other, _)| other == term)
+        });
+    let mut related = Vec::new();
     let mut matches = Vec::new();
     for entry in sources.into_values() {
         let item = entry.public();
@@ -533,10 +545,18 @@ fn search_catalog(
                 source.operation_names()
             )
             .to_lowercase();
-            if !terms.iter().all(|(term, alias)| {
-                searchable.contains(*term)
-                    || alias.as_ref().is_some_and(|name| searchable.contains(name))
-            }) {
+            let mut missing = terms.iter().filter(|(term, alias)| {
+                !searchable.contains(*term)
+                    && !alias.as_ref().is_some_and(|name| searchable.contains(name))
+            });
+            if missing.next().is_some() {
+                if allow_related
+                    && matches.is_empty()
+                    && related.len() < 2
+                    && missing.next().is_none()
+                {
+                    related.push(source.public);
+                }
                 continue;
             }
         }
@@ -559,11 +579,12 @@ fn search_catalog(
     // Keep catalog order for browsing and ties. Page only after exact matches.
     matches.sort_by_key(|(rank, _)| *rank);
     let total = matches.len();
+    let summary = |item: &PublicPluginCatalogItem| json!({"uri":item.uri,"displayName":item.display_name,"shortDescription":item.short_description});
     let plugins: Vec<_> = matches
         .into_iter()
         .skip(offset)
         .take(limit)
-        .map(|(_, item)| json!({"uri":item.uri,"displayName":item.display_name,"shortDescription":item.short_description}))
+        .map(|(_, item)| summary(&item))
         .collect();
     let end = offset.saturating_add(plugins.len());
     let next_offset = (end < total).then_some(end);
@@ -571,6 +592,8 @@ fn search_catalog(
         json!({"revision":revision,"plugins":plugins,"total":total,"nextOffset":next_offset});
     if let Some(setup) = setup {
         page["details"] = setup.details();
+    } else if total == 0 && related.len() == 1 {
+        page["related"] = summary(&related[0]);
     }
     page
 }
