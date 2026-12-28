@@ -148,6 +148,7 @@ pub struct ApprovalMenu {
     request: usize,
     action: Option<usize>,
     offset: usize,
+    visible_choice: std::cell::Cell<bool>,
 }
 impl ApprovalMenu {
     pub fn open(&self) -> bool {
@@ -238,11 +239,13 @@ impl ApprovalMenu {
         let ix = self.action.as_mut().unwrap_or(&mut self.request);
         *ix = (*ix as isize + n).rem_euclid(count as isize) as usize;
         self.offset = 0;
+        self.visible_choice.set(false);
     }
     pub fn scroll(&mut self, n: isize) {
         self.offset = self.offset.saturating_add_signed(n)
     }
     pub fn rows(&self, l: Language, height: usize, width: u16) -> Vec<String> {
+        self.visible_choice.set(false);
         if !self.open() || height == 0 || width == 0 {
             return vec![];
         }
@@ -355,6 +358,9 @@ impl ApprovalMenu {
         .find(|s| s.width() <= usize::from(width));
         let room =
             height.saturating_sub(rows.len() + option_lines.len() + usize::from(hint.is_some()));
+        if room == 0 || hint.is_none() {
+            return vec![if width >= 5 { "↕ Esc" } else { "↕" }.to_owned()];
+        }
         // Both shells send four lines per PgUp/PgDn. Shorter viewports must not skip warnings.
         let offset = self.offset / 4 * room.min(4);
         rows.extend(
@@ -366,6 +372,7 @@ impl ApprovalMenu {
         );
         rows.extend(option_lines);
         rows.extend(hint.map(str::to_owned));
+        self.visible_choice.set(self.action.is_some());
         rows
     }
     pub async fn enter(
@@ -382,6 +389,10 @@ impl ApprovalMenu {
             self.action = Some(0);
             return Ok(());
         };
+        // A resize or queued key can hide the selected scope before confirmation.
+        if !self.visible_choice.get() {
+            return Ok(());
+        }
         let code = self.choices(l)[ix].0;
         let t = self.items[self.request].clone();
         let origin = std::mem::take(&mut self.origin);
@@ -546,6 +557,32 @@ mod tests {
                     assert!(hint.contains(key), "{rows:?}");
                 }
                 assert!(rows.contains(&format!("> {}", l.text("terminal.allow"))));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn client_repair_hidden_choice_cannot_submit_an_approval() {
+        let client = HttpKernelClient::new(
+            achbit_kernel_client::KernelClientConfig::new("http://127.0.0.1:1")
+                .with_host_shell_token(format!("achost_{}", "01".repeat(32))),
+        )
+        .unwrap();
+        for language in [Language::ZhCn, Language::EnUs] {
+            for (height, width) in [(0, 80), (3, 80), (4, 1)] {
+                let mut m = menu("Write file");
+                m.origin = m.items[0].session.clone();
+                m.rows(language, 12, 80);
+                m.rows(language, height, width);
+                m.enter(language, &client, "session:test", "command:test")
+                    .await
+                    .unwrap();
+                assert!(m.open());
+                let visible = m.rows(language, 12, 80).join("\n");
+                assert!(
+                    visible.contains("Write file")
+                        && visible.contains(language.text("terminal.allow"))
+                );
             }
         }
     }
