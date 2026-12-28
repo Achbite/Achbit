@@ -409,7 +409,86 @@ impl LocalAgentKernel {
             .binding
             .begin_attempt()
             .map_err(|error| format!("{}: {}", error.code, error.message))?;
+        if let Some(output) = self.reuse_batch_search(prepared, request, authority)? {
+            return Ok(KernelToolExecutionResult {
+                invocation_id: request.attempt_id.clone(),
+                outcome: KernelToolExecutionOutcome::Completed,
+                output,
+                error: None,
+            });
+        }
         self.execute_with_lease(prepared, request, authority, cancellation, progress, lease)
+    }
+
+    /// Admission and the binding lease belong to each attempt. Only discovery
+    /// has a shareable observation here. Other local reads may run code or see edits.
+    fn reuse_batch_search(
+        &self,
+        prepared: &PreparedEffect,
+        request: &LocalToolExecutionRequest,
+        authority: &Value,
+    ) -> Result<Option<Value>, String> {
+        let Some(candidate) = &request.same_batch_read_of else {
+            return Ok(None);
+        };
+        if request.tool_name != "plugin.search"
+            || prepared.binding.origin() != "coreBuiltin"
+            || prepared.operation != request.tool_name
+            || authority["source"] != "localRead"
+            || request.non_workspace_authority.is_some()
+            || !request.input.as_object().is_some_and(|o| o.len() == 1)
+            || !request.input["query"]
+                .as_str()
+                .is_some_and(|q| !q.trim().is_empty())
+        {
+            return Ok(None);
+        }
+        let Some((id, attempt)) = self
+            .journal
+            .earlier_batch_call(
+                &request.session_id,
+                &request.run_id,
+                &request.call_id,
+                &request.attempt_id,
+                &request.tool_name,
+                &request.input,
+            )
+            .map_err(|e| e.message)?
+        else {
+            return Ok(None);
+        };
+        if &id != candidate {
+            return Ok(None);
+        }
+        let Some(mut record) = self.records.read(&id).map_err(|e| e.message)? else {
+            return Ok(None);
+        };
+        let effect = &record["preparedEffect"];
+        if record["outcome"] != "completed"
+            || !tool_receipts::record_matches_call(&record, request, &id, &attempt)
+            || record["authority"] != *authority
+            || record["timing"]["clockDomain"] != self.clock.domain
+            || record["timing"]["executor"]["coverage"] != "measured"
+            || effect["origin"] != "coreBuiltin"
+            || effect["operation"] != prepared.operation
+            || effect["providerRef"] != prepared.binding.provider_ref()
+            || effect["canonicalInvocation"] != prepared.canonical_invocation
+        {
+            return Ok(None);
+        }
+        let page = &record["output"];
+        if page.get("details").is_some()
+            || page.get("related").is_some()
+            || page.get("nextOffset") != Some(&Value::Null)
+            || !page["plugins"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty() && page["total"] == items.len())
+        {
+            return Ok(None);
+        }
+        let mut output = record["output"].take();
+        output["reusedFromCallId"] = Value::String(id);
+        Ok(Some(output))
     }
 
     fn execute_with_lease(

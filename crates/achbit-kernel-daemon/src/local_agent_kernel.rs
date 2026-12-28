@@ -420,6 +420,7 @@ pub(crate) struct LocalToolExecutionRequest {
     workspace_bindings: Vec<String>,
     #[serde(default)]
     plan_authorities: Vec<Value>,
+    same_batch_read_of: Option<String>,
     non_workspace_authority: Option<NonWorkspaceAuthority>,
 }
 

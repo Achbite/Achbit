@@ -1,6 +1,59 @@
 use super::*;
 
 impl LocalAgentJournal {
+    /// Only the latest settled batch can still be dispatched. Resolve call identities
+    /// through the journal, never from a model-supplied reference or a run-wide cache.
+    pub(crate) fn earlier_batch_call(
+        &self,
+        session: &str,
+        run: &str,
+        call: &str,
+        attempt: &str,
+        tool: &str,
+        input: &Value,
+    ) -> Result<Option<(String, String)>, LocalAgentStoreError> {
+        let db = self.lock()?;
+        let mut query = db.prepare(
+            "WITH latest AS (
+                SELECT payload_json AS turn FROM session_events
+                WHERE session_id=?1 AND run_id=?2
+                  AND event_type IN ('provider.turn.settled','run.host.rebound','run.tools.prepared')
+                ORDER BY sequence DESC LIMIT 1
+             )
+             SELECT ids.value, req.payload_json->>'toolName', req.payload_json->>'attemptId',
+                    req.payload_json->>'input' = ?3
+             FROM latest CROSS JOIN json_each(turn,'$.orderedCallIds') ids
+             LEFT JOIN session_events req ON req.session_id=?1 AND req.call_id=ids.value
+                AND req.run_id=?2 AND req.event_type='tool.requested'
+             WHERE turn->>'purpose'='agent' AND turn->>'outcome'='completed'
+               AND json_array_length(turn,'$.orderedCallIds')>1
+             ORDER BY ids.key"
+        ).map_err(sql_error("batch_call_lookup_failed"))?;
+        let mut rows = query
+            .query(params![session, run, input.to_string()])
+            .map_err(sql_error("batch_call_lookup_failed"))?;
+        let mut earlier = None;
+        let mut found = false;
+        while let Some(row) = rows.next().map_err(sql_error("batch_call_lookup_failed"))? {
+            // Controls, missing proposals and mixed batches are barriers.
+            if row.get_ref(1).ok().and_then(|v| v.as_str().ok()) != Some(tool) {
+                return Ok(None);
+            }
+            let id: String = row.get(0).map_err(sql_error("batch_call_lookup_failed"))?;
+            let same: bool = row.get(3).map_err(sql_error("batch_call_lookup_failed"))?;
+            if id == call {
+                if !same || row.get_ref(2).ok().and_then(|v| v.as_str().ok()) != Some(attempt) {
+                    return Ok(None);
+                }
+                found = true;
+            } else if !found && same && earlier.is_none() {
+                let source_attempt = row.get(2).map_err(sql_error("batch_call_lookup_failed"))?;
+                earlier = Some((id, source_attempt));
+            }
+        }
+        Ok(earlier.filter(|_| found))
+    }
+
     #[cfg(test)]
     pub(crate) fn read_events(
         &self,

@@ -374,6 +374,23 @@ function connectionPending(preview: EffectPreview, state: SessionState) {
   return (state.publishedPermissions ?? state.permissionOverrides)[permission] !== 'deny';
 }
 
+// An optional hint avoids looking up the journal for ordinary reads. Only Kernel
+// can establish that a prior result belongs to this batch and is safe to share.
+function discoveryPredecessors(snapshot: LoopSnapshot, pending: ToolRequestEvent[]) {
+  if (pending.length < 2 || !pending.every(e => e.payload.toolName === 'plugin.search')) return;
+  const calls = Object.values(snapshot.state.providerTurns).find(turn => turn.runId === pending[0]!.runId
+    && turn.orderedCallIds?.length === pending.length && turn.orderedCallIds.every((id, i) => id === pending[i]!.callId));
+  if (!calls || runtimeTool(runtimeForToolRequest(snapshot, pending[0]!), 'plugin.search').origin !== 'coreBuiltin') return;
+  const first = new Map<string, string>(), predecessors = new Map<string, string>();
+  for (const { callId, payload: { input } } of pending) {
+    if (typeof input.query !== 'string' || !input.query.trim() || Object.keys(input).length !== 1) continue;
+    const previous = first.get(input.query);
+    if (previous) predecessors.set(callId, previous);
+    else first.set(input.query, callId);
+  }
+  return predecessors;
+}
+
 /** Execution is concurrent; all facts still pass through the Actor's serial commit port. */
 export async function dispatchPendingTools(snapshot: LoopSnapshot, deps: AgentLoopDeps, runId: string, signal: AbortSignal, restore?: 'resume' | 'recover'): Promise<LoopResult | undefined> {
   // The turn already captured pending proposals. Execution still obtains current permissions and effects.
@@ -389,6 +406,7 @@ export async function dispatchPendingTools(snapshot: LoopSnapshot, deps: AgentLo
     }
   }
   const parallel = deps.toolExecution === 'parallel';
+  const readSources = restore ? undefined : discoveryPredecessors(snapshot, pending);
   const isRead = (event: ToolRequestEvent) => event.payload.toolName === 'fs.read';
   const isFile = (event: ToolRequestEvent) => event.payload.toolName === 'fs.write' || event.payload.toolName === 'fs.edit';
   const isCommand = (event: ToolRequestEvent) => ['bash', 'powershell'].includes(event.payload.toolName)
@@ -432,7 +450,7 @@ export async function dispatchPendingTools(snapshot: LoopSnapshot, deps: AgentLo
         }
       }
       enteredSegmentEnd = end;
-      const waiting = await executeToolSegment(deps, segment, dependencies, signal, priorWaits);
+      const waiting = await executeToolSegment(deps, segment, dependencies, signal, priorWaits, readSources);
       if (waiting) return waiting;
       // Explicit waits are applied by RunActivity after this batch's actual
       // tool replies have been collected; no sibling needs model resubmission.
@@ -461,7 +479,7 @@ async function markNotExecuted(deps: AgentLoopDeps, signal: AbortSignal, event: 
 }
 
 async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent[], dependencies: Map<string, string[]>,
-  signal: AbortSignal, priorWaits: ReadonlyMap<string, string>): Promise<LoopResult | undefined> {
+  signal: AbortSignal, priorWaits: ReadonlyMap<string, string>, readSources?: ReadonlyMap<string, string>): Promise<LoopResult | undefined> {
   const runId = segment[0]!.runId;
   const controller = new AbortController();
   const onAbort = () => controller.abort(signal.reason);
@@ -493,6 +511,8 @@ async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent
       for (const event of remaining) {
         if (active.has(event.callId)) continue;
         if (controller.signal.aborted) { await markNotExecuted(deps, signal, event); approvals.delete(event.callId); continue; }
+        const source = readSources?.get(event.callId);
+        if (source && pending.has(source)) continue;
         const predecessors = dependencies.get(event.callId) ?? [];
         const failed = deps.toolExecution !== 'parallel'
           && predecessors.find(id => !pending.has(id) && snapshot.state.activities[`tool:${id}`]?.status !== 'completed');
@@ -521,6 +541,7 @@ async function executeToolSegment(deps: AgentLoopDeps, segment: ToolRequestEvent
           // A sibling granted files after this attempt. Recheck with Kernel, never infer coverage.
         }
         const request = executionRequest(snapshot, event, deps);
+        if (source) request.sameBatchReadOf = source;
         const permissions = JSON.stringify(snapshot.state.publishedPermissions ?? snapshot.state.permissionOverrides);
         const grantedFiles = fileGrants(snapshot);
         active.set(event.callId, executeUntilAbort(deps, request, controller.signal).then(reply => {
