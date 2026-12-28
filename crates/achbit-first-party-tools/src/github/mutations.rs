@@ -171,14 +171,21 @@ pub(super) fn submit(api: &impl Api, name: &str, input: &Value) -> ToolResult<Va
     };
     input_object(input, &fields)?;
     let remote = api.send(method, &path, Some(body.clone()))?;
-    let id = remote["id"].as_u64().ok_or_else(unknown)?;
-    if remote["httpStatus"] == 202
-        || !remote["html_url"].is_string()
-        || remote["user"]["login"].is_null()
-    {
+    let id = number(&remote["id"]).map_err(|_| unknown())?;
+    let author = text(&remote["user"], "login").map_err(|_| unknown())?;
+    if remote["httpStatus"] == 202 || text(&remote, "html_url").is_err() {
         return Err(unknown());
     }
-    if matches!(name, "issue.update" | "pr.update") && remote["number"] != input["number"] {
+    // Updates return the original author. A new issue, PR, comment or review
+    // must instead belong to the account approved for this request.
+    let update = matches!(name, "issue.update" | "pr.update");
+    if !update && !author.eq_ignore_ascii_case(login) {
+        return Err(unknown());
+    }
+    // Comments and reviews can omit the parent number but cannot contradict it.
+    if matches!(name, "issue.create" | "pr.create") {
+        number(&remote["number"]).map_err(|_| unknown())?;
+    } else if (update || remote.get("number").is_some()) && remote["number"] != input["number"] {
         return Err(unknown());
     }
     for key in ["title", "body", "state"] {

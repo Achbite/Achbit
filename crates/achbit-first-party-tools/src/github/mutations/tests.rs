@@ -322,3 +322,46 @@ fn review_checks_the_pinned_head_before_submission_and_the_returned_commit_after
         assert_eq!(api.writes(), 0);
     }
 }
+
+#[test]
+fn created_resources_must_confirm_the_author_and_resource_identity_without_retrying() {
+    let input = json!({"repository":"org/repo","account":"tester","title":"Issue","body":"body"});
+    let receipt = json!({"id":5,"number":4,"html_url":"url","user":{"login":"Tester"},"title":"Issue","body":"body"});
+    for invalid in [
+        json!({"user":{"login":"other"}}),
+        json!({"user":{"login":42}}),
+        json!({"id":0}),
+        json!({"html_url":" "}),
+        json!({"number":null}),
+        json!({"number":0}),
+    ] {
+        let mut reply = receipt.clone();
+        reply
+            .as_object_mut()
+            .unwrap()
+            .extend(invalid.as_object().unwrap().clone());
+        let api = Fixture::with(vec![reply]);
+        assert_eq!(
+            submit(&api, "issue.create", &input).unwrap_err().code,
+            "github_write_unconfirmed"
+        );
+        assert_eq!(api.writes(), 1);
+    }
+    let api = Fixture::with(vec![receipt]);
+    assert_eq!(submit(&api, "issue.create", &input).unwrap()["number"], 4);
+    let comment = json!({"repository":"org/repo","account":"tester","number":4,"body":"body"});
+    for number in [json!(null), json!(0), json!(999)] {
+        let api = Fixture::with(vec![
+            json!({"id":8,"number":number,"html_url":"url","user":{"login":"tester"},"body":"body"}),
+        ]);
+        assert_eq!(
+            submit(&api, "comment", &comment).unwrap_err().code,
+            "github_write_unconfirmed"
+        );
+        assert_eq!(api.writes(), 1);
+    }
+    let api = Fixture::with(vec![
+        json!({"id":8,"html_url":"url","user":{"login":"Tester"},"body":"body"}),
+    ]);
+    assert_eq!(submit(&api, "comment", &comment).unwrap()["number"], 4);
+}
