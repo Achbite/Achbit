@@ -126,3 +126,35 @@ test('desktop approvals distinguish capture scopes and screenshot observations i
   const plain = desktop({ action: 'observe', windowId: 8, mode: 'foreground', includeScreenshot: false });
   assert.doesNotMatch(approvalSummary(plain, 'en-US'), /Includes screenshot/);
 });
+
+test('external actions with an empty or service-level target show decision facts in the prompt, automatic details and restart history', async t => {
+  const { ApprovalOperationDetails, approvalSummary } = await loadGuiModule(t, source);
+  for (const [toolName, logicalTargets] of [
+    ['mcp.fixture.dispatch', []], ['mailer.deliver', []],
+    ['mcp.qa-first.dispatch', ['QA first: dispatch']], ['mailer.deliver', ['Mail: deliver']],
+  ]) {
+    for (const language of ['en-US', 'zh-CN']) {
+      for (const [recipient, mode] of [['QA-A', 'preview'], ['QA-B', 'submit']]) {
+        const preview = { summary: 'Run ' + toolName + (logicalTargets.length ? ': ' + logicalTargets[0] : ''), logicalTargets, effects: ['external'],
+          operation: { toolName, arguments: { recipient, mode, dryRun: false, token: 'secret-token', internal: 'internal-id',
+            credentials: { recipient: 'private-user' }, content: 'unrelated-file', apiKey: 'private-key' } } };
+        const original = structuredClone(preview);
+        for (const output of [approvalSummary(preview, language), ...[{ inline: true }, { inline: true, readOnly: true },
+          { inline: false }].map(options => render(ApprovalOperationDetails, preview, language, options))]) {
+          assert.ok(output.includes(recipient) && output.includes(mode), output);
+          assert.doesNotMatch(output, /secret-token|private-key|unrelated-file|private-user|internal-id|apiKey|credentials/);
+        }
+        assert.deepEqual(preview, original);
+      }
+    }
+  }
+  const custom = { summary: 'Review before sending', effects: ['external'], logicalTargets: [],
+    operation: { toolName: 'mailer.send', arguments: { action: 'publish', to: ['Ada', 'Lin'], body: 'Visible message',
+      target: 'https://name:password@example.invalid/?token=private', mode: 'Bearer private', destination: { name: 'private' } } } };
+  const summary = approvalSummary(custom, 'en-US');
+  for (const value of [custom.summary, 'publish', 'Ada', 'Lin']) assert.ok(summary.includes(value), summary);
+  assert.match(summary, /hidden/i);
+  const html = render(ApprovalOperationDetails, custom, 'en-US');
+  assert.match(html, /Visible message/);
+  assert.doesNotMatch(html + summary, /password|private|\[object Object\]/);
+});

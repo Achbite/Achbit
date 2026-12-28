@@ -120,8 +120,46 @@ function standardSummary(preview: EffectPreview, language: UiLanguage): string |
   return format(language);
 }
 
+// A logical target can be just the server and tool name. Project only
+// decision fields, never arbitrary input objects, file contents or credentials.
+const decisionFields = new Map([
+  ['action', 'operation'], ['operation', 'operation'], ['method', 'method'], ['mode', 'mode'],
+  ['dryRun', 'dryRun'], ['dry_run', 'dryRun'], ['recipient', 'recipient'], ['recipients', 'recipient'],
+  ['to', 'recipient'], ['channel', 'channel'], ['target', 'targets'], ['destination', 'destination'],
+  ['resource', 'resource'],
+]);
+const detailFields = new Set(['title', 'body', 'text', 'query', 'command', 'directory', 'path', 'url', 'requestHostPermission']);
+
+function externalFacts(preview: EffectPreview, language: UiLanguage) {
+  const facts: { label: string; value: string }[] = [];
+  if (!preview.operation || !preview.effects?.includes('external')) return facts;
+  const tool = preview.operation.toolName;
+  // These operations already have dedicated approval views.
+  if (tool === 'computer.control' || tool === 'container' || tool.startsWith('browser.') || tool.startsWith('github.')
+    || tool === 'plugin.install' || tool === 'plugin.enable') return facts;
+  let hidden = false;
+  for (const [key, value] of Object.entries(preview.operation.arguments)) {
+    if (detailFields.has(key)) continue;
+    const label = decisionFields.get(key);
+    const values = Array.isArray(value) ? value : [value];
+    if (!label || !values.length || values.length > 10 || !values.every(item =>
+      typeof item === 'boolean' || typeof item === 'number' ||
+      (typeof item === 'string' && item.trim() && item.length <= 256 &&
+        !/[\p{Cc}\p{Cf}]|:\/\/|[?=&]|\b(?:basic|bearer)\s|\b(?:sk-|gh[pousr]_|github_pat_)/iu.test(item)))) {
+      hidden = true;
+      continue;
+    }
+    const content = values.map(item => typeof item === 'boolean'
+      ? t(language, item ? 'agent.approval.on' : 'agent.approval.off') : String(item)).join(', ');
+    facts.push({ label: 'agent.approval.' + label, value: content });
+  }
+  if (hidden) facts.push({ label: 'agent.approval.parameters', value: t(language, 'agent.approval.hiddenArguments') });
+  return facts;
+}
+
 export function approvalSummary(preview: EffectPreview, language: UiLanguage): string {
-  return standardSummary(preview, language) ?? preview.summary;
+  const facts = externalFacts(preview, language).map(row => t(language, row.label) + ' · ' + row.value);
+  return [standardSummary(preview, language) ?? preview.summary, ...facts].join('\n');
 }
 
 export function hasApprovalDetails(preview: EffectPreview): boolean {
@@ -189,6 +227,7 @@ export function ApprovalOperationDetails({ preview, language, inline = false, re
     if (typeof value === 'string' && value) rows.push({ label: t(language, label), value, wide, hint });
   };
 
+  for (const fact of externalFacts(preview, language)) add(fact.label, fact.value);
   const service = tool === 'browser.service' && args.action === 'start';
   const scope = service ? 'host' : operation?.executionScope;
   if (scope) add('agent.tool.shell.environment', scope === 'host' ? t(language, 'agent.approval.host')
