@@ -5,6 +5,7 @@ import { acceptedReply, isTerminal } from './receipts.js';
 import { viewPluginSelections } from './hostBinding.js';
 import { capturedPresentation } from '../codingPrompt.js';
 import { linkedReaderUris, legacySkillEntries, preparedToolView } from '../pluginActivation.js';
+import capabilities from '../pluginCapabilities.json' with { type: 'json' };
 import { recipeForMode } from '../sessionMode.js';
 import { skillScopeInputs } from '../skillDiscovery.js';
 import { appendResourceBindings, directoryBindingEvents } from '../workspaceBindings.js';
@@ -77,10 +78,9 @@ function captureBatch(current: LoopSnapshot, runId: string) {
   const queued = state.queuedInputs.filter(input => input.runId === runId);
   const explicit = queued.flatMap(input => input.pluginSelections);
   const previous = viewPluginSelections(current, runId, activeView);
-  // Project and user plugins can disappear, and another Host can disable a first-party plugin.
-  // Keep explicit choices and stable local registrations required.
+  // Some managed plugins retain a legacy URI. Only inherited selections can be dropped.
   const optional = explicit.length ? previous.filter(selection => selection.previousMcpRegistration !== undefined
-    || (selection.uri.endsWith('@project') || selection.uri.endsWith('@user') || selection.uri.endsWith('@first-party'))
+    || (selection.uri.endsWith('@project') || selection.uri.endsWith('@user') || capabilities.some(plugin => plugin.uri === selection.uri))
       && !explicit.some(item => item.uri === selection.uri)) : [];
   const required = [...previous.filter(selection => !optional.includes(selection)), ...explicit];
   const selections = [...new Map(required.map(selection => [selection.uri, selection])).values()];

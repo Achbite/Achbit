@@ -90,17 +90,19 @@ test('activated plugins survive completed Loops and journal reload, merge explic
     starts[2].payload.runtimeSnapshot.tools.find(tool => tool.name === 'browser.observe').toolBindingRef);
 });
 
-test('queued mentions allow a withdrawn first-party plugin but preserve explicit choices and historical MCP identity', async () => {
+for (const withdrawn of [
+  { selectionId: 'selection:pdf', uri: 'plugin://pdf@first-party', label: 'PDF Reader' },
+  { selectionId: 'selection:documents', uri: 'plugin://documents@builtin', label: 'Documents' },
+]) test(withdrawn.label + ': queued mentions allow a withdrawn first-party plugin but preserve explicit choices and historical MCP identity', async () => {
   const sessionId = 'session:queue', runId = 'run:queue';
-  const pdf = { selectionId: 'selection:pdf', uri: 'plugin://pdf@first-party', label: 'PDF Reader' };
   const scout = { selectionId: 'selection:old', uri: 'plugin://scout@mcp', label: 'Scout' };
   const current = { ...scout, selectionId: 'selection:current', label: 'scout' };
   const notes = { selectionId: 'selection:notes', uri: 'plugin://notes@local', label: 'Notes' };
   const preparation = fakeRunPreparation().port;
-  const { runtimeSnapshot } = await preparation.prepare({ runId, pluginSelections: [pdf, scout] });
+  const { runtimeSnapshot } = await preparation.prepare({ runId, pluginSelections: [withdrawn, scout] });
   runtimeSnapshot.selectedPlugins.plugins[1].capabilityRefs = ['mcp-server:Scout'];
   const events = [
-    { type: 'input.accepted', payload: { messageId: 'message:first', pluginSelections: [pdf, scout] } },
+    { type: 'input.accepted', payload: { messageId: 'message:first', pluginSelections: [withdrawn, scout] } },
     { type: 'run.started', runId, payload: { inputMessageId: 'message:first' } },
   ];
   const applied = [], requests = [];
@@ -115,9 +117,9 @@ test('queued mentions allow a withdrawn first-party plugin but preserve explicit
       appendEvents: async batch => applied.push(...batch),
       async prepareRun(request) {
         requests.push(request);
-        if (request.pluginSelections.some(item => item.uri === pdf.uri)) throw new Error('plugin_selection_disabled');
+        if (request.pluginSelections.some(item => item.uri === withdrawn.uri)) throw new Error('plugin_selection_disabled');
         const prepared = await preparation.prepare({ ...request,
-          inheritedPluginSelections: request.inheritedPluginSelections.filter(item => item.uri !== pdf.uri) });
+          inheritedPluginSelections: request.inheritedPluginSelections.filter(item => item.uri !== withdrawn.uri) });
         prepared.runtimeSnapshot.kernelCatalogSnapshotRef = 'catalog:updated';
         return prepared;
       },
@@ -126,11 +128,11 @@ test('queued mentions allow a withdrawn first-party plugin but preserve explicit
   await accept([notes, current]);
   assert.equal(requests[0].refreshPlugins, false);
   assert.deepEqual(requests[0].pluginSelections, [notes, current]);
-  assert.deepEqual(requests[0].inheritedPluginSelections, [pdf, { ...scout, previousMcpRegistration: 'Scout' }]);
+  assert.deepEqual(requests[0].inheritedPluginSelections, [withdrawn, { ...scout, previousMcpRegistration: 'Scout' }]);
   assert.deepEqual(applied.map(e => e.type), ['run.tools.prepared', 'input.accepted', 'message.committed']);
   assert.deepEqual(applied[2].payload.pluginSelections, [notes, current]);
-  assert.equal(applied[0].payload.toolView.selectedPlugins.plugins.some(p => p.uri === pdf.uri), false);
-  const selectedAgain = { ...pdf, selectionId: 'selection:again' };
+  assert.equal(applied[0].payload.toolView.selectedPlugins.plugins.some(p => p.uri === withdrawn.uri), false);
+  const selectedAgain = { ...withdrawn, selectionId: 'selection:again' };
   await assert.rejects(accept([selectedAgain]), /plugin_selection_disabled/);
   assert.deepEqual(requests[1].pluginSelections, [selectedAgain]);
   assert.deepEqual(requests[1].inheritedPluginSelections, [{ ...scout, previousMcpRegistration: 'Scout' }]);
