@@ -200,6 +200,7 @@ fn document_generation_search_requires_declared_terms_before_offering_setup() {
     let disabled = json!({"plugins.disabled":json!([uri]).to_string()});
     for query in [
         "document generation create markdown file",
+        "documents markdown create file",
         "Markdown document create write",
         "文档生成 Markdown 创建文件",
         "HTML document generation",
@@ -228,6 +229,25 @@ fn document_generation_search_requires_declared_terms_before_offering_setup() {
         let page = search_plugins(&disabled, &[], query, 20, 0, false).unwrap();
         assert!(page.get("details").is_none(), "{query}");
     }
+}
+
+#[test]
+fn document_search_aliases_do_not_grant_setup_or_match_pdf_file_lookup() {
+    let uri = NativePlugin::Documents.uri();
+    let query = "document generation Markdown create document";
+    let found = search_plugins(&json!({}), &[], query, 20, 0, false).unwrap();
+    assert_eq!(found["plugins"][0]["uri"], uri);
+    let disabled = json!({"plugins.disabled":json!([uri]).to_string()});
+    let hidden = search_plugins(&disabled, &[], query, 20, 0, false).unwrap();
+    assert_eq!(hidden["total"], 0);
+    assert!(hidden.get("details").is_none());
+
+    let files = search_plugins(&json!({}), &[], "pdf file", 20, 0, false).unwrap();
+    assert!(!files["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|plugin| plugin["uri"] == uri));
 }
 
 #[test]

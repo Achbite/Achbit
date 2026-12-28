@@ -56,6 +56,7 @@
     "qualifiedQueries": [
       {"query": "document.render", "required": ["document", "generation"], "optional": ["create", "write", "render", "markdown", "html", "pdf", "file"]},
       {"query": "document.render", "required": ["document", "create"], "optional": ["write", "render", "markdown", "html", "pdf", "file"]},
+      {"query": "document.render", "required": ["documents", "create"], "optional": ["generation", "write", "render", "markdown", "html", "pdf", "file"]},
       {"query": "document.render", "required": ["文档生成"], "optional": ["创建", "渲染", "markdown", "html", "pdf", "文件", "创建文件", "生成文件"]}
     ],
     "capabilities": ["host:documents"]

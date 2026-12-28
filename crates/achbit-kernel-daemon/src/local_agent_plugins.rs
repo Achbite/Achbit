@@ -1106,7 +1106,8 @@ fn documents_source(disabled: &[String]) -> Result<Option<PluginCatalogEntry>, S
         plugin_artifact_ref: crate::new_runtime_ref("plugin-artifact")?,
         plugin_instance_ref: String::new(),
         capability_refs: vec!["host:documents".into()],
-        capability_summary: "Create and deliver new HTML, PDF or Markdown documents.".into(),
+        capability_summary:
+            "Create and deliver new HTML, PDF or Markdown documents with local generation.".into(),
         tool_prompt_provider: None,
         implementation: json!({"host":"native","plugin":plugin.slug(),"renderer":executable}),
         contribution: PluginContribution::Document(executable),
